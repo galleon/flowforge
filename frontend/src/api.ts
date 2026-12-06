@@ -78,6 +78,8 @@ export interface GraphNode {
   position: { x: number; y: number };
   inputs: Record<string, string>;
   config: Record<string, unknown>;
+  retries?: number;
+  timeout_s?: number | null;
 }
 
 export interface Graph {
@@ -137,6 +139,48 @@ export interface VersionSummary {
 export interface Version extends VersionSummary {
   graph: Graph;
 }
+
+export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type NodeStatus = "pending" | "running" | "retrying" | "succeeded" | "failed" | "skipped" | "cancelled";
+
+export interface RunSummary {
+  id: string;
+  workflow_id: string;
+  workflow_name: string;
+  workflow_title: string;
+  version: number;
+  status: RunStatus;
+  created_by_email: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface NodeRun {
+  node_id: string;
+  status: NodeStatus;
+  attempt: number;
+  job_id: string | null;
+  inputs: Record<string, unknown> | null;
+  outputs: Record<string, unknown> | null;
+  error: Record<string, any> | null;
+  warnings: string[];
+  progress: number | null;
+  message: string | null;
+  logs: { level: string; message: string }[];
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface Run extends RunSummary {
+  params: Record<string, unknown>;
+  outputs: Record<string, unknown> | null;
+  error: { nodes?: Record<string, string>; outputs?: Record<string, string>; message?: string } | null;
+  graph: Graph;
+  nodes: NodeRun[];
+}
+
+export const TERMINAL: string[] = ["succeeded", "failed", "cancelled"];
 
 // ------------------------------------------------------------------------ transport
 const TOKEN_KEY = "flowforge.token";

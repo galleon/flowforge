@@ -50,6 +50,9 @@ def _alembic_config():
 def _upgrade(conn) -> None:
     from alembic import command
 
+    if conn.dialect.name == "postgresql":
+        # API and worker both migrate at start-up: one at a time (released at commit).
+        conn.exec_driver_sql("SELECT pg_advisory_xact_lock(7274201)")
     cfg = _alembic_config()
     cfg.attributes["connection"] = conn
     tables = set(inspect(conn).get_table_names())

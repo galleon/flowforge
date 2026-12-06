@@ -89,3 +89,27 @@ def s3(s3_server, monkeypatch):
     yield get_storage()
     monkeypatch.undo()
     reset_settings()
+
+
+@pytest_asyncio.fixture
+async def engine(api, monkeypatch):
+    """A local Temporal server plus an in-process worker on a private task queue."""
+    import uuid
+
+    from temporalio.testing import WorkflowEnvironment
+
+    from app.engine import client as engine_client
+    from app.worker import build_worker
+
+    env = await WorkflowEnvironment.start_local()
+    queue = f"test-{uuid.uuid4().hex[:8]}"
+    monkeypatch.setenv("FLOWFORGE_TEMPORAL_TASK_QUEUE", queue)
+    reset_settings()
+    engine_client.set_client(env.client)
+    worker = build_worker(env.client, queue)
+    async with worker:
+        yield env
+    engine_client.set_client(None)
+    await env.shutdown()
+    monkeypatch.undo()
+    reset_settings()
