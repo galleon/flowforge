@@ -6,6 +6,27 @@ export function ModeBadge({ mode }: { mode: Mode }) {
   return <span className={`badge ${mode}`}>{mode}</span>;
 }
 
+const STATUS_CLASS: Record<string, string> = {
+  succeeded: "ok", failed: "err", cancelled: "warn", retrying: "warn", running: "accent", queued: "", pending: "", skipped: "",
+};
+
+export function StatusBadge({ status, attempt }: { status: string; attempt?: number }) {
+  return (
+    <span className={`badge ${STATUS_CLASS[status] ?? ""} ${status === "running" ? "pulse" : ""}`}>
+      {status}{attempt && attempt > 1 ? ` · try ${attempt}` : ""}
+    </span>
+  );
+}
+
+export function duration(start: string | null | undefined, end: string | null | undefined): string {
+  if (!start) return "—";
+  const ms = (end ? new Date(end).getTime() : Date.now()) - new Date(start).getTime();
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  const m = Math.floor(ms / 60_000);
+  return m < 60 ? `${m} min ${Math.round((ms % 60_000) / 1000)} s` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
 export function HealthDot({ health }: { health: string | null }) {
   const label = health === "ok" ? "healthy" : health === "down" ? "unreachable" : "not checked";
   return <span className={`dot ${health ?? ""}`} title={label} aria-label={label} />;
@@ -121,6 +142,7 @@ const PATHS: Record<string, string> = {
   eye: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   file: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5",
   download: "M12 4v12M7 11l5 5 5-5M5 20h14",
+  runs: "M5 4l14 8-14 8zM5 4v16",
   sliders: "M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4",
 };
 
