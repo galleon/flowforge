@@ -1,0 +1,175 @@
+# Flowforge Service Contract — v1
+
+Every node in a Flowforge workflow is a **service**. A service can be a remote API, a
+container, an MCP tool, a gRPC endpoint or a piece of Python code written in the UI.
+Whatever its nature, the platform sees it through **one contract**:
+
+1. a **manifest** that describes what the service does and what data it accepts/returns;
+2. a small **HTTP protocol** (`describe`, `invoke`, `jobs`, `stream`, `cancel`).
+
+Services written with the Python SDK (`flowforge_sdk`) implement the protocol natively.
+Other kinds of services are wrapped by **adapters** inside the platform, which translate the
+same contract into REST calls, `docker run`, MCP `tools/call`, gRPC, etc.
+
+---
+
+## 1. Manifest
+
+```json
+{
+  "contract_version": "1",
+  "name": "text-stats",
+  "version": "1.0.0",
+  "title": "Text statistics",
+  "description": "Counts characters, words and lines; returns the most frequent words.",
+  "mode": "sync",
+  "input_schema":  { "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] },
+  "output_schema": { "type": "object", "properties": { "words": { "type": "integer" } } },
+  "config_schema": { "type": "object", "properties": { "top_n": { "type": "integer", "default": 5 } } },
+  "tags": ["text", "demo"]
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `contract_version` | yes | Always `"1"` for this spec. |
+| `name` | yes | Lower-case slug `[a-z0-9][a-z0-9-_.]*`. Unique together with `version`. |
+| `version` | yes | Semantic version. Workflows pin a precise version. |
+| `title`, `description`, `tags` | no | Shown in the UI palette. |
+| `mode` | yes | `sync`, `async` or `stream` (see §3). |
+| `input_schema` | yes | JSON Schema (draft 2020-12) of the node **inputs** — the data flowing in from upstream nodes. Must be `type: object`. |
+| `output_schema` | yes | JSON Schema of the node **outputs** — what downstream nodes can map from. Must be `type: object`. |
+| `config_schema` | no | JSON Schema of the **configuration** set once per node / per workflow instance (endpoints, thresholds, model names…). |
+
+### Secrets
+
+A config property marked `"x-secret": true` (or `"format": "password"`) is a secret. The
+platform stores it encrypted, never shows it back in the UI or in run logs, and only
+decrypts it at the moment of calling the service.
+
+### Files (artifacts)
+
+Large or binary data never travels inline. A property that holds a file uses the
+`artifact` shape:
+
+```json
+{ "$artifact": "s3://flowforge-artifacts/runs/8f2…/frame-001.png",
+  "content_type": "image/png", "size": 182733, "filename": "frame-001.png" }
+```
+
+In a schema, declare it with `"format": "artifact"` (optionally `"x-content-type": "image/*"`).
+The platform gives each invocation pre-signed URLs to read inputs and write outputs
+(`context.artifacts`, §2.2).
+
+---
+
+## 2. HTTP protocol
+
+All bodies are JSON (`application/json`) except the event stream (`text/event-stream`).
+If the service was registered with a token, the platform sends
+`Authorization: Bearer <token>` on every call.
+
+### 2.1 `GET /describe`
+Returns the manifest. Used by the platform to import and refresh a service.
+
+### 2.2 `POST /invoke`
+
+```json
+{
+  "inputs":  { "text": "hello world" },
+  "config":  { "top_n": 3 },
+  "context": {
+    "run_id": "c1b0…", "node_id": "stats_1", "attempt": 1,
+    "artifacts": { "upload_url": "https://…", "prefix": "runs/c1b0…/stats_1/" }
+  }
+}
+```
+
+- **`sync` service** → `200` with the final result:
+  ```json
+  { "status": "succeeded", "outputs": { "words": 2 } }
+  ```
+- **`async` / `stream` service** → `202` with a job handle:
+  ```json
+  { "status": "queued", "job_id": "4e1f…" }
+  ```
+- Errors → `4xx/5xx` with
+  ```json
+  { "status": "failed", "error": { "code": "invalid_input", "message": "…", "retryable": false } }
+  ```
+  `retryable: true` tells the engine it may retry (timeouts, overload, transient failures).
+
+### 2.3 `GET /jobs/{job_id}`
+
+```json
+{ "job_id": "4e1f…", "status": "running", "progress": 0.42, "message": "frame 42/100",
+  "outputs": null, "error": null }
+```
+`status` ∈ `queued | running | succeeded | failed | cancelled`. `outputs` is set when
+`succeeded`; `error` when `failed`.
+
+### 2.4 `GET /jobs/{job_id}/stream` (Server-Sent Events)
+
+Mandatory for `stream` services, optional for `async` ones. Each event has an
+incremental `id` so a client can resume with `Last-Event-ID` (or `?from=<id>`).
+
+| `event:` | `data:` | Meaning |
+|---|---|---|
+| `progress` | `{"progress":0.5,"message":"…"}` | Progress update. |
+| `data` | `{"data": <any>}` | A chunk of streamed output (token, frame ref, record…). Downstream streaming nodes consume these. |
+| `log` | `{"level":"info","message":"…"}` | Log line shown in the run view. |
+| `result` | `{"outputs": {…}}` | Terminal: success. |
+| `error` | `{"error": {…}}` | Terminal: failure. |
+| `cancelled` | `{}` | Terminal: cancelled. |
+
+The stream closes after a terminal event.
+
+### 2.5 `POST /jobs/{job_id}/cancel`
+Best-effort cancellation. Returns the job status. Idempotent.
+
+### 2.6 `GET /health`
+`200 {"status":"ok"}` when the service can accept work.
+
+---
+
+## 3. Modes
+
+| Mode | `invoke` returns | Platform behaviour |
+|---|---|---|
+| `sync` | the outputs | One HTTP call. Suitable for < ~30 s. |
+| `async` | a job id | Polls `GET /jobs/{id}` (or listens to the stream if available) until terminal. Survives platform restarts (Temporal). |
+| `stream` | a job id | Consumes the SSE stream, forwards `data` events to the UI and to downstream streaming nodes, takes `result` as final outputs. |
+
+---
+
+## 4. Adapters (non-native services)
+
+When registering a service, the user picks an **adapter** and gives its settings. The
+adapter produces the manifest (fully or partly from the user) and implements §2 on the
+platform side.
+
+| Adapter | Settings | How it maps the contract |
+|---|---|---|
+| `native` | `base_url`, optional token | Direct pass-through. |
+| `rest` | `base_url`, `method`, `path`, body/query JMESPath mapping, OpenAPI URL (optional) | `invoke` → one HTTP call; response mapped to outputs with JMESPath. Always `sync`. |
+| `docker` | `image`, command, resources (CPU/GPU/memory), network on/off | `invoke` → container started with inputs on stdin / `/io/inputs.json`; outputs read from `/io/outputs.json`; stdout lines → `log` events. `async`. |
+| `mcp` | server URL / transport, tool name | `describe` built from the tool's `inputSchema`; `invoke` → `tools/call`. |
+| `grpc` | target, proto / reflection, method | Unary → `sync`, server-streaming → `stream`. |
+| `python` | code written in the UI, requirements | Runs as a `docker` service in an ephemeral sandbox, **network disabled by default**. |
+
+---
+
+## 5. Data mapping between nodes
+
+In a workflow, each input field of a node is filled with a **JMESPath** expression evaluated
+on a context object:
+
+```json
+{ "params": { …workflow run parameters… },
+  "nodes":  { "stats_1": { "outputs": { … } }, … },
+  "item":   …current element when inside a loop… }
+```
+
+Examples: `params.text`, `nodes.stats_1.outputs.words`, `nodes.ocr.outputs.pages[*].text`.
+The editor checks at design time that the JSON Schema of the source is compatible with
+the target input.

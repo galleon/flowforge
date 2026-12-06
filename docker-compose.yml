@@ -1,0 +1,46 @@
+name: flowforge
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: flowforge
+      POSTGRES_PASSWORD: flowforge
+      POSTGRES_DB: flowforge
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flowforge"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: ./backend
+    env_file: .env
+    environment:
+      FLOWFORGE_DATABASE_URL: postgresql+asyncpg://flowforge:flowforge@postgres:5432/flowforge
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ---- demo services (SDK-based) -------------------------------------------
+  text-stats:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args: { SERVICE: text_stats }
+    ports:
+      - "8101:8000"
+
+  slow-counter:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args: { SERVICE: slow_counter }
+    ports:
+      - "8102:8000"
+
+volumes:
+  pgdata:
