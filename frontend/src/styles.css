@@ -310,3 +310,29 @@ td select { width: auto; min-height: 28px; padding: 2px 6px; }
 .file-meta { display: grid; min-width: 0; flex: 1; }
 .file-name { font-weight: 500; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-preview { max-width: 100%; max-height: 220px; object-fit: contain; border-radius: 5px; background: var(--sunken); justify-self: start; }
+
+/* ---------------------------------------------------------------------- runs */
+.badge.pulse { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { .badge.pulse { animation: none; } }
+.ff-node.run-running { border-color: var(--accent); }
+.ff-node.run-succeeded { border-color: var(--ok); }
+.ff-node.run-failed { border-color: var(--err); box-shadow: 0 0 0 2px var(--err-soft), var(--shadow); }
+.ff-node.run-retrying, .ff-node.run-cancelled { border-color: var(--warn); }
+.ff-node.run-skipped, .ff-node.run-pending { opacity: 0.6; border-style: dashed; }
+.ff-node-progress { height: 3px; background: var(--sunken); }
+.ff-node-progress > div { height: 100%; background: var(--accent); transition: width 0.3s; }
+.run-body { display: grid; grid-template-columns: minmax(0, 1fr) 400px; min-height: 0; }
+.run-side { overflow: auto; border-left: 1px solid var(--line); background: var(--panel-2); min-height: 0; }
+.run-side section { padding: 14px 16px; border-bottom: 1px solid var(--line); display: grid; gap: 10px; }
+.node-list { display: grid; gap: 4px; }
+.node-item { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; }
+.node-item:hover { background: var(--sunken); }
+.node-item.active { border-color: var(--accent); background: var(--panel); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12.5px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; }
+@media (max-width: 860px) {
+  .run-body { grid-template-columns: 1fr; grid-template-rows: minmax(320px, 1fr) auto; }
+  .run-side { border-left: 0; border-top: 1px solid var(--line); }
+}

@@ -1,13 +1,14 @@
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { memo } from "react";
 import { isRequired, properties } from "../../lib/schema";
-import { ModeBadge } from "../ui";
+import { ModeBadge, StatusBadge } from "../ui";
 import { useEditor, type NodeData } from "./context";
 
 export type FFNode = Node<NodeData, "service">;
 
 export const FlowNode = memo(function FlowNode({ data, selected }: NodeProps<FFNode>) {
-  const { services, issuesByNode } = useEditor();
+  const { services, issuesByNode, runState } = useEditor();
+  const run = runState?.get(data.node.id);
   const n = data.node;
   const svc = services.get(n.service_id);
   const issues = issuesByNode.get(n.id) ?? [];
@@ -16,13 +17,13 @@ export const FlowNode = memo(function FlowNode({ data, selected }: NodeProps<FFN
   const inputs = properties(svc?.manifest.input_schema);
 
   return (
-    <div className={`ff-node ${selected ? "selected" : ""} ${errors ? "has-error" : ""}`}>
+    <div className={`ff-node ${selected ? "selected" : ""} ${errors && !run ? "has-error" : ""} ${run ? `run-${run.status}` : ""}`}>
       <Handle type="target" position={Position.Left} />
       <div className="ff-node-head">
         <span className="title" title={n.label || n.id}>{n.label || n.id}</span>
         {errors > 0 && <span className="badge err" title={`${errors} error(s)`}>{errors}</span>}
         {warnings > 0 && <span className="badge warn" title={`${warnings} warning(s)`}>{warnings}</span>}
-        {svc && <ModeBadge mode={svc.mode} />}
+        {run ? <StatusBadge status={run.status} attempt={run.attempt} /> : svc && <ModeBadge mode={svc.mode} />}
       </div>
       <div className="ff-node-sub">
         {n.label ? `${n.id} · ` : ""}{svc ? `${svc.name}@${svc.version}` : <span style={{ color: "var(--err)" }}>{n.service ?? "missing service"}</span>}
@@ -40,6 +41,9 @@ export const FlowNode = memo(function FlowNode({ data, selected }: NodeProps<FFN
             );
           })}
         </div>
+      )}
+      {run?.status === "running" && (
+        <div className="ff-node-progress"><div style={{ width: `${Math.round((run.progress ?? 0) * 100)}%` }} /></div>
       )}
       <Handle type="source" position={Position.Right} />
     </div>

@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     # Largest file accepted by POST /api/artifacts and by service uploads.
     max_artifact_mb: int = 1024
 
+    # Workflow execution (Temporal). Leave empty to run without the engine.
+    temporal_address: str | None = None
+    temporal_namespace: str = "default"
+    temporal_task_queue: str = "flowforge"
+
 
 @lru_cache
 def get_settings() -> Settings:

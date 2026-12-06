@@ -42,6 +42,8 @@ class Node(BaseModel):
     position: Position = Field(default_factory=Position)
     inputs: dict[str, str] = Field(default_factory=dict, description="input property -> JMESPath expression")
     config: dict[str, Any] = Field(default_factory=dict, description="non-secret config defaults")
+    retries: int = Field(2, ge=0, le=20, description="extra attempts after a retryable failure")
+    timeout_s: float | None = Field(None, gt=0, le=7 * 86400, description="limit for one attempt (default: 24 h)")
 
 
 class Edge(BaseModel):

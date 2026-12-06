@@ -2,12 +2,12 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from jmespath.exceptions import JMESPathError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
 from ..deps import can_edit, current_user, require
-from ..models import Role, Service, User, Workflow, WorkflowVersion
+from ..models import NodeRun, Role, Run, Service, User, Workflow, WorkflowVersion
 from ..schemas import (
     DraftOut,
     EvaluateIn,
@@ -156,6 +156,11 @@ async def update_workflow(workflow_id: uuid.UUID, body: WorkflowUpdate, db: Asyn
 async def delete_workflow(workflow_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require(Role.editor))):
     w = await get_workflow(db, workflow_id)
     check_edit(user, w)
+    for r in (await db.execute(select(Run).where(Run.workflow_id == w.id))).scalars():
+        if r.status in ("queued", "running"):
+            raise HTTPException(409, "this workflow has runs in progress: cancel them first")
+    await db.execute(delete(NodeRun).where(NodeRun.run_id.in_(select(Run.id).where(Run.workflow_id == w.id))))
+    await db.execute(delete(Run).where(Run.workflow_id == w.id))
     for v in (await db.execute(select(WorkflowVersion).where(WorkflowVersion.workflow_id == w.id))).scalars():
         await db.delete(v)
     await db.delete(w)

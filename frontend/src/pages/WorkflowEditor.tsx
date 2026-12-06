@@ -27,10 +27,11 @@ import {
   type VersionSummary,
   type Workflow,
 } from "../api";
-import { canEdit, useAuth } from "../auth";
+import { atLeast, canEdit, useAuth } from "../auth";
 import { EditorContext } from "../components/editor/context";
 import { FlowNode, type FFNode } from "../components/editor/FlowNode";
 import { NodePanel, VersionsPanel, WorkflowPanel, type EditorActions } from "../components/editor/Inspector";
+import { RunDialog } from "../components/RunDialog";
 import { Dialog, ErrorText, Icon, ModeBadge, useToast } from "../components/ui";
 import { wouldCycle } from "../lib/graph";
 import { exampleValue, NODE_ID, properties, renameRefs, uniqueId } from "../lib/schema";
@@ -83,6 +84,7 @@ function Editor() {
   const [versions, setVersions] = useState<VersionSummary[]>();
   const [viewing, setViewing] = useState<Version | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
 
   // Sample params follow the params schema until the user edits them.
@@ -92,7 +94,11 @@ function Editor() {
 
   const graph: Graph = useMemo(() => ({
     params_schema: paramsSchema,
-    nodes: nodes.map((n) => ({ ...n.data.node, position: { x: Math.round(n.position.x), y: Math.round(n.position.y) } })),
+    // Same defaults as the server (app/workflow.py Node), so saved and local graphs compare equal.
+    nodes: nodes.map((n) => ({
+      ...n.data.node, retries: n.data.node.retries ?? 2, timeout_s: n.data.node.timeout_s ?? null,
+      position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+    })),
     edges: edges.map((e) => ({ source: e.source, target: e.target })),
     outputs,
   }), [nodes, edges, paramsSchema, outputs]);
@@ -346,6 +352,11 @@ function Editor() {
           <button className={panel === "versions" ? "primary" : ""} onClick={() => setPanel(panel === "versions" ? "inspect" : "versions")}>
             <Icon name="history" /> Versions
           </button>
+          <Link className="btn" to={`/runs?workflow=${wf.id}`}><Icon name="runs" /> Runs</Link>
+          {atLeast(user, "editor") && (
+            <button onClick={() => setRunning(true)} disabled={!wf.latest_version}
+              title={wf.latest_version ? "Run a published version" : "Publish a version first"}><Icon name="play" /> Run</button>
+          )}
           {owner && (
             <>
               <button onClick={save} disabled={!dirty || busy} title="Save draft (⌘S)"><Icon name="save" /> Save</button>
@@ -430,6 +441,7 @@ function Editor() {
         </div>
       </div>
 
+      {running && wf.latest_version && <RunDialog workflowId={wf.id} latest={wf.latest_version} onClose={() => setRunning(false)} />}
       {publishing && (
         <PublishDialog
           onClose={() => setPublishing(false)}

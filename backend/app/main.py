@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from . import db
 from .config import get_settings
 from .models import Role, User
-from .routers import artifacts, auth, services, users, workflows
+from .routers import artifacts, auth, runs, services, users, workflows
 from .security import hash_password
 from .storage import StorageError, get_storage
 
@@ -59,7 +59,7 @@ def create_app() -> FastAPI:
         CORSMiddleware, allow_origins=get_settings().cors_origins, allow_credentials=True,
         allow_methods=["*"], allow_headers=["*"],
     )
-    for r in (auth.router, users.router, services.router, workflows.router, artifacts.router):
+    for r in (auth.router, users.router, services.router, workflows.router, artifacts.router, runs.router):
         app.include_router(r, prefix="/api")
 
     @app.get("/api/health", tags=["meta"])

@@ -7,6 +7,8 @@ import { AuthProvider, atLeast, useAuth } from "./auth";
 import { Icon, ToastProvider } from "./components/ui";
 import { Account } from "./pages/Account";
 import { Login } from "./pages/Login";
+import { Runs } from "./pages/Runs";
+import { RunView } from "./pages/RunView";
 import { ServiceDetail } from "./pages/ServiceDetail";
 import { Services } from "./pages/Services";
 import { Users } from "./pages/Users";
@@ -26,6 +28,7 @@ function Shell() {
         </div>
         <NavLink to="/services" className="nav-link"><Icon name="services" /> Services</NavLink>
         <NavLink to="/workflows" className="nav-link"><Icon name="workflows" /> Workflows</NavLink>
+        <NavLink to="/runs" className="nav-link"><Icon name="runs" /> Runs</NavLink>
         {atLeast(user, "admin") && <NavLink to="/users" className="nav-link"><Icon name="users" /> Users</NavLink>}
         <div className="sidebar-foot">
           <div className="whoami">
@@ -55,6 +58,8 @@ const router = createBrowserRouter([
       { path: "/services/:id", element: <ServiceDetail /> },
       { path: "/workflows", element: <Workflows /> },
       { path: "/workflows/:id", element: <WorkflowEditor /> },
+      { path: "/runs", element: <Runs /> },
+      { path: "/runs/:id", element: <RunView /> },
       { path: "/users", element: <Users /> },
       { path: "/account", element: <Account /> },
       { path: "*", element: <Navigate to="/services" replace /> },

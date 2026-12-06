@@ -216,3 +216,47 @@ class EvaluateIn(BaseModel):
 
 class EvaluateOut(BaseModel):
     result: Any
+
+
+# ----------------------------------------------------------------------------- runs
+class RunCreate(BaseModel):
+    version: int | None = Field(None, description="Published version to run (default: the latest)")
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class NodeRunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    node_id: str
+    status: str
+    attempt: int
+    job_id: str | None
+    inputs: dict[str, Any] | None
+    outputs: dict[str, Any] | None
+    error: dict[str, Any] | None
+    warnings: list[str]
+    progress: float | None
+    message: str | None
+    logs: list[dict[str, Any]]
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class RunSummary(BaseModel):
+    id: uuid.UUID
+    workflow_id: uuid.UUID
+    workflow_name: str
+    workflow_title: str
+    version: int
+    status: str
+    created_by_email: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class RunOut(RunSummary):
+    params: dict[str, Any]
+    outputs: dict[str, Any] | None
+    error: dict[str, Any] | None
+    graph: Graph
+    nodes: list[NodeRunOut]

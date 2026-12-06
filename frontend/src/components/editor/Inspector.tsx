@@ -134,6 +134,23 @@ export function NodePanel({ node, ...c }: Common & { node: GraphNode }) {
         </section>
       )}
 
+      <section>
+        <h3>Execution</h3>
+        <div className="two-col" style={{ gap: 10 }}>
+          <label className="field">
+            <span className="field-label">Retries</span>
+            <input type="number" min={0} max={20} value={node.retries ?? 2} disabled={c.readOnly}
+              onChange={(e) => c.actions.updateNode(node.id, { retries: Math.max(0, Math.min(20, Number(e.target.value) || 0)) })} />
+          </label>
+          <label className="field">
+            <span className="field-label">Timeout (s)</span>
+            <input type="number" min={1} placeholder="24 h" value={node.timeout_s ?? ""} disabled={c.readOnly}
+              onChange={(e) => c.actions.updateNode(node.id, { timeout_s: e.target.value ? Number(e.target.value) : null })} />
+          </label>
+        </div>
+        <p className="field-help">Retries apply to failures the service marks as retryable (timeouts, unreachable, overload). The timeout bounds one attempt.</p>
+      </section>
+
       {svc?.manifest.config_schema && (
         <section>
           <h3>Config</h3>

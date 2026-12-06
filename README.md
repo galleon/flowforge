@@ -4,11 +4,12 @@ A web platform to register services (local or remote), assemble them into workfl
 instantiate and run those workflows. Think n8n, but built around a **typed service contract**
 so that any kind of service (REST API, container, MCP tool, gRPC, Python code) plugs in the same way.
 
-> **Status: step 2 of 5.** Users and roles, the service contract, the service registry, the native
+> **Status: step 3a of 5.** Users and roles, the service contract, the service registry, the native
 > adapter, the Python SDK and two demo services (step 1), plus the web UI: service catalogue and
 > test console, visual workflow editor with typed JMESPath mappings, and workflow versions (step 2),
-> and files as service inputs and outputs, stored over the S3 API (SeaweedFS by default).
-> Running workflows (Temporal) and the other adapters come next (see Roadmap).
+> files as service inputs and outputs, stored over the S3 API (SeaweedFS by default), and
+> running published workflows on Temporal (step 3a). Instances with secrets, live run views,
+> conditions and loops come next (see Roadmap).
 
 ## Architecture
 
@@ -22,7 +23,7 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 │  auth (JWT, roles) · service registry · workflows · instances · runs  │
 │  adapters: native ✅ · rest · docker · mcp · grpc · python (sandbox)   │
 └──────┬───────────────────────────────┬────────────────────────────────┘
-       │ SQLAlchemy                     │ Temporal (step 3)
+       │ SQLAlchemy                     │ Temporal
    PostgreSQL                     workers ─ call services via adapters ─▶ remote services
                                                                          S3 API: SeaweedFS (files)
 ```
@@ -39,6 +40,12 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 - **Files** (`backend/app/storage.py`): services exchange artifact references
   (`{"$artifact": "s3://…"}`); the bytes live in any S3-compatible store. Services get pre-signed
   URLs, browsers go through the API. See the contract, *Files (artifacts)*.
+- **Engine** (`backend/app/engine`, `python -m app.worker`): each run is a Temporal workflow.
+  Nodes start as soon as their parents succeed (independent branches run in parallel); a failed
+  node skips its descendants. Each node is one activity that resolves its JMESPath inputs, calls
+  the service, follows its job and records state. Retryable failures are retried (per-node
+  `retries`, `timeout_s`); a crashed worker's job is picked up by the next attempt instead of
+  being started again; cancelling a run cancels the service jobs.
 - **UI** (`frontend/`): React, TypeScript, Vite and React Flow.
 
 ## Quick start (Docker Compose)
@@ -53,6 +60,8 @@ docker compose up -d --build
 - Demo services: `text-stats` (sync) on :8101, `slow-counter` (stream) on :8102 and
   `gzip-file` (file in, file out) on :8103
 - File storage: SeaweedFS, reachable only inside the compose network (S3 API on `seaweedfs:8333`)
+- Workflow engine: Temporal dev server (UI on http://localhost:8233) and one `worker`
+  (`docker compose up -d --scale worker=3` for more)
 
 Register the demo services from the UI (**Services → Register service**, URL `http://text-stats:8000`
 and `http://slow-counter:8000`), or with curl. Inside the compose network they are reachable by name:
@@ -117,8 +126,12 @@ app = svc.app        # uvicorn mymodule:app
 4. **Save** (⌘S) keeps the draft, even with errors. **Publish** freezes it as an immutable version
    once there are no errors. **Versions** lets you view an old version or restore it into the draft.
 
+5. **Run** (in the editor) picks a published version and asks for its parameters (files included).
+   The run page shows each node's state on the canvas; click a node for its resolved inputs,
+   outputs, logs and errors. **Runs** lists every run; a running one can be cancelled.
+
 Secret config fields (`x-secret` / `format: password`) cannot be stored in a workflow: they are
-given per workflow instance (step 3).
+given per workflow instance (step 3b).
 
 ## API overview
 
@@ -136,6 +149,9 @@ given per workflow instance (step 3).
 | `POST /api/workflows` | editor+ |
 | `PATCH`, `DELETE`, `PUT …/draft`, `POST …/versions` (publish), `POST …/versions/{n}/restore` | owner or admin |
 
+| `POST /api/workflows/{id}/runs` (`{version?, params}`) | editor+ |
+| `GET /api/runs?workflow_id=&status=`, `GET /api/runs/{id}` (with node states) | viewer+ |
+| `POST /api/runs/{id}/cancel` | who started it, workflow owner, admin |
 | `POST /api/artifacts` (multipart upload, returns an artifact reference) | editor+ |
 | `POST /api/artifacts/link` (short-lived download link) | viewer+ |
 
@@ -149,7 +165,7 @@ The first admin is created at start-up from `FLOWFORGE_ADMIN_EMAIL` / `FLOWFORGE
 ```bash
 pip install -r backend/requirements-dev.txt -e sdk
 cd sdk && pytest -q           # SDK + demo services
-cd backend && pytest -q       # API (SQLite, demo services mounted in-process)
+cd backend && pytest -q       # API (SQLite, in-process services, moto S3, local Temporal server)
 
 cd frontend && npm install
 npm run dev                   # http://localhost:5173, /api proxied to localhost:8000 (FLOWFORGE_API to change)
@@ -165,7 +181,11 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
 1. ✅ Foundations: auth, service contract, registry, native adapter, SDK, demo services
 2. ✅ React UI: service catalogue and test console, visual workflow editor (React Flow),
    schema-aware JMESPath mapping between nodes, workflow versions. Alembic migrations.
-3. Instances (input parameters + config + encrypted secrets) and execution on **Temporal**:
-   DAG, conditions, loops, parallel branches, retries, crash recovery.
+3. Execution on **Temporal**:
+   - 3a ✅ run published versions: DAG with parallel branches, retries, timeouts, cancellation,
+     crash recovery, run history and run page
+   - 3b instances: saved parameters, config overrides and encrypted secrets
+   - 3c live run view (events instead of polling), per-node logs streaming
+   - 3d conditions and loops (`item`)
 4. Streaming between nodes (Redis Streams to WebSocket), cron schedules, run history, per-node logs.
 5. Adapters: `rest` (OpenAPI), `docker`, `mcp`, `grpc`, `python` (sandboxed container, no network by default).

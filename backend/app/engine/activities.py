@@ -1,0 +1,271 @@
+"""Temporal activities: everything that does I/O (database, services, storage).
+
+`run_node` is one attempt at one node. It heartbeats while it works so that Temporal notices a
+dead worker and delivers cancellation; the heartbeat carries the service job id, so a retry after
+a worker crash follows the job that is already running instead of starting the work again.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+import jmespath
+from sqlalchemy import select, update
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
+
+from .. import db, invocation
+from ..adapters import AdapterError
+from ..contract import validate_instance
+from ..models import NodeRun, Run, RunStatus, Service
+from ..routers.services import adapter_for
+from .scheduler import full_context, resolve_outputs
+
+MAX_LOGS = 200
+FLUSH_EVERY_S = 1.0
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+async def _set_node(run_id: str, node_id: str, **values: Any) -> None:
+    async with db.SessionLocal() as s:
+        await s.execute(update(NodeRun).where(NodeRun.run_id == uuid.UUID(run_id), NodeRun.node_id == node_id).values(**values))
+        await s.commit()
+
+
+def _fail(message: str, code: str, retryable: bool, details: dict | None = None) -> ApplicationError:
+    return ApplicationError(message, details or {"code": code, "message": message}, type=code, non_retryable=not retryable)
+
+
+# ----------------------------------------------------------------------- run state
+@activity.defn(name="flowforge.run_started")
+async def run_started(run_id: str) -> None:
+    async with db.SessionLocal() as s:
+        await s.execute(update(Run).where(Run.id == uuid.UUID(run_id), Run.status == RunStatus.queued.value)
+                        .values(status=RunStatus.running.value, started_at=now()))
+        await s.commit()
+
+
+@activity.defn(name="flowforge.run_finished")
+async def run_finished(run_id: str, result: dict, params: dict, output_exprs: dict[str, str]) -> dict:
+    """Record the final state; evaluate the workflow outputs. Returns them."""
+    outputs, out_errors = resolve_outputs(output_exprs, full_context(params, result.get("outputs") or {}), jmespath.search)
+    status = result["status"]
+    error = None
+    if result.get("errors") or out_errors:
+        error = {"nodes": result.get("errors") or {}, "outputs": out_errors}
+    async with db.SessionLocal() as s:
+        run = await s.get(Run, uuid.UUID(run_id))
+        if run is None:
+            return outputs
+        run.status = status
+        run.outputs = invocation.strip_urls(outputs) if status == "succeeded" else (invocation.strip_urls(outputs) or None)
+        run.error = error
+        run.finished_at = now()
+        run.started_at = run.started_at or run.finished_at
+        # Nodes that never ran.
+        final = result.get("nodes") or {}
+        rows = (await s.execute(select(NodeRun).where(NodeRun.run_id == run.id))).scalars().all()
+        for nr in rows:
+            if nr.status in ("pending", "running", "retrying") and final.get(nr.node_id) in ("skipped", "cancelled", "failed"):
+                nr.status = final[nr.node_id]
+                nr.finished_at = nr.finished_at or now()
+        await s.commit()
+    return outputs
+
+
+# ------------------------------------------------------------------------ one node
+class _Progress:
+    """Collects progress/log events from a job and writes them to the database at most once a second."""
+
+    def __init__(self, run_id: str, node_id: str):
+        self.run_id, self.node_id = run_id, node_id
+        self.progress: float | None = None
+        self.message: str | None = None
+        self.logs: list[dict] = []
+        self.dirty = False
+        self.last = 0.0
+
+    def event(self, kind: str, data: dict) -> None:
+        if kind == "progress":
+            self.progress, self.message = data.get("progress", self.progress), data.get("message", self.message)
+        elif kind == "log":
+            self.logs = (self.logs + [{"level": data.get("level", "info"), "message": data.get("message", "")}])[-MAX_LOGS:]
+        else:
+            return
+        self.dirty = True
+
+    async def flush(self, force: bool = False) -> None:
+        if self.dirty and (force or time.monotonic() - self.last >= FLUSH_EVERY_S):
+            self.dirty, self.last = False, time.monotonic()
+            await _set_node(self.run_id, self.node_id, progress=self.progress, message=self.message, logs=self.logs)
+
+
+async def _heartbeat(details: dict) -> None:
+    while True:
+        activity.heartbeat(details.get("job_id"))
+        await asyncio.sleep(5)
+
+
+def resolve_inputs(node: dict, context: dict) -> dict:
+    inputs = {}
+    for name, expr in (node.get("inputs") or {}).items():
+        if not expr or not expr.strip():
+            continue
+        try:
+            value = jmespath.search(expr, context)
+        except Exception as e:  # noqa: BLE001
+            raise _fail(f"input '{name}': {str(e).splitlines()[0]}", "invalid_mapping", False) from e
+        if value is not None:
+            inputs[name] = value
+    return inputs
+
+
+async def _follow(adapter, mode: str, job_id: str, progress: _Progress) -> dict:
+    """Wait for a service job to finish; returns its outputs."""
+    if mode == "stream":
+        final: dict | None = None
+        async for ev in adapter.stream(job_id, None):
+            if ev.event in ("progress", "log"):
+                progress.event(ev.event, ev.data)
+                await progress.flush()
+            elif ev.event == "result":
+                final = {"status": "succeeded", "outputs": ev.data.get("outputs") or {}}
+            elif ev.event == "error":
+                final = {"status": "failed", "error": ev.data.get("error") or {}}
+            elif ev.event == "cancelled":
+                final = {"status": "cancelled"}
+        if final is None:  # stream closed early: ask for the status
+            st = await adapter.get_job(job_id)
+            final = {"status": st.status, "outputs": st.outputs, "error": st.error}
+    else:
+        while True:
+            st = await adapter.get_job(job_id)
+            if st.progress is not None or st.message:
+                progress.event("progress", {"progress": st.progress, "message": st.message})
+                await progress.flush()
+            if st.status in ("succeeded", "failed", "cancelled"):
+                final = {"status": st.status, "outputs": st.outputs, "error": st.error}
+                break
+            await asyncio.sleep(1)
+    if final["status"] == "succeeded":
+        return final.get("outputs") or {}
+    if final["status"] == "cancelled":
+        raise _fail("the service cancelled the job", "job_cancelled", False)
+    err = final.get("error") or {}
+    raise _fail(err.get("message") or "the service job failed", err.get("code") or "job_failed",
+                bool(err.get("retryable")), err)
+
+
+@activity.defn(name="flowforge.run_node")
+async def run_node(run_id: str, node: dict, context: dict, max_attempts: int) -> dict:
+    info = activity.info()
+    node_id = node["id"]
+    hb_details: dict = {"job_id": info.heartbeat_details[0] if info.heartbeat_details else None}
+    hb = asyncio.create_task(_heartbeat(hb_details))
+    progress = _Progress(run_id, node_id)
+    adapter = None
+    try:
+        async with db.SessionLocal() as s:
+            service = await s.get(Service, uuid.UUID(node["service_id"]))
+            if service is None:
+                raise _fail(f"service {node.get('service') or node['service_id']} is not registered", "service_missing", False)
+            manifest = service.manifest
+            adapter = adapter_for(service)
+
+        inputs = resolve_inputs(node, context)
+        errors = validate_instance(manifest.get("input_schema"), inputs)
+        if errors:
+            await _set_node(run_id, node_id, inputs=invocation.strip_urls(inputs))
+            raise _fail("invalid inputs: " + "; ".join(errors), "invalid_inputs", False)
+        try:
+            call_inputs, artifacts = await invocation.prepare(inputs, run_id, node_id)
+        except invocation.InvalidArtifact as e:
+            raise _fail(str(e), "invalid_artifact", False) from e
+
+        await _set_node(run_id, node_id, status="running", attempt=info.attempt, inputs=inputs, error=None,
+                        started_at=now(), finished_at=None, progress=None, message=None)
+        config = node.get("config") or {}
+        call_ctx = {"run_id": run_id, "node_id": node_id, "attempt": info.attempt, "artifacts": artifacts}
+
+        job_id = await _resumable_job(adapter, run_id, node_id, hb_details["job_id"], info.attempt)
+        if job_id:
+            hb_details["job_id"] = job_id
+            activity.logger.info("resuming job %s of node %s", job_id, node_id)
+            outputs = await _follow(adapter, manifest.get("mode", "sync"), job_id, progress)
+        else:
+            res = await adapter.invoke(call_inputs, config, call_ctx)
+            if res.job_id:
+                hb_details["job_id"] = res.job_id
+                activity.heartbeat(res.job_id)
+                await _set_node(run_id, node_id, job_id=res.job_id)
+                outputs = await _follow(adapter, manifest.get("mode", "sync"), res.job_id, progress)
+            else:
+                outputs = res.outputs or {}
+
+        outputs = invocation.strip_urls(outputs)
+        warnings = validate_instance(manifest.get("output_schema"), outputs)
+        warnings += await invocation.check_outputs(outputs, inputs, artifacts.get("prefix"))
+        await progress.flush(force=True)
+        await _set_node(run_id, node_id, status="succeeded", outputs=outputs, warnings=warnings,
+                        progress=1.0, finished_at=now())
+        return outputs
+
+    except asyncio.CancelledError:
+        if adapter is not None and hb_details["job_id"]:
+            try:
+                await asyncio.shield(adapter.cancel(hb_details["job_id"]))
+            except Exception:  # noqa: BLE001  (best effort)
+                pass
+        await asyncio.shield(_set_node(run_id, node_id, status="cancelled", finished_at=now()))
+        raise
+    except AdapterError as e:
+        err = _fail(e.message, e.code, e.retryable, e.to_dict())
+        await _record_failure(run_id, node_id, err, info.attempt, max_attempts, progress)
+        raise err from e
+    except ApplicationError as e:
+        await _record_failure(run_id, node_id, e, info.attempt, max_attempts, progress)
+        raise
+    except Exception as e:  # noqa: BLE001
+        err = _fail(f"internal error: {e!r}", "internal_error", True)
+        await _record_failure(run_id, node_id, err, info.attempt, max_attempts, progress)
+        raise err from e
+    finally:
+        hb.cancel()
+
+
+async def _resumable_job(adapter, run_id: str, node_id: str, from_heartbeat: str | None, attempt: int) -> str | None:
+    """On a retry, the service job of the previous attempt if it is still worth following.
+
+    Heartbeats are throttled, so the job id may not have reached Temporal before a worker died:
+    the database (written as soon as the service answers) is the reliable source.
+    """
+    job_id = from_heartbeat
+    if not job_id and attempt > 1:
+        async with db.SessionLocal() as s:
+            job_id = (await s.execute(select(NodeRun.job_id).where(
+                NodeRun.run_id == uuid.UUID(run_id), NodeRun.node_id == node_id))).scalar_one_or_none()
+    if not job_id:
+        return None
+    try:
+        st = await adapter.get_job(job_id)
+    except AdapterError:
+        return None  # the service no longer knows it (restarted?): start again
+    return job_id if st.status in ("queued", "running", "succeeded") else None
+
+
+async def _record_failure(run_id: str, node_id: str, err: ApplicationError, attempt: int, max_attempts: int,
+                          progress: _Progress) -> None:
+    final = err.non_retryable or attempt >= max_attempts
+    details = err.details[0] if err.details else {"code": err.type, "message": err.message}
+    await progress.flush(force=True)
+    await _set_node(run_id, node_id, status="failed" if final else "retrying", attempt=attempt,
+                    error={**details, "attempt": attempt, "final": final}, finished_at=now() if final else None)
+
+
+ALL = [run_started, run_finished, run_node]
