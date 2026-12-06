@@ -14,13 +14,14 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from dataclasses import asdict, dataclass
+from fnmatch import fnmatch
 from typing import Any, Literal
 
 import jmespath
 from jmespath.exceptions import JMESPathError
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from .contract import EMPTY_OBJECT, check_object_schema, secret_fields, validate_instance
+from .contract import EMPTY_OBJECT, check_object_schema, is_artifact_schema, secret_fields, validate_instance
 
 NODE_ID_PATTERN = r"^[a-z_][a-z0-9_]*$"  # a bare JMESPath identifier: nodes.<id>.outputs…
 CONTEXT_ROOTS = ("params", "nodes", "item")
@@ -94,9 +95,14 @@ class ServiceInfo:
 
 # ----------------------------------------------------------------------- schema helpers
 def _types(schema: Any) -> set[str] | None:
-    """The JSON types a schema allows, or None when unknown/unconstrained."""
+    """The JSON types a schema allows, or None when unknown/unconstrained.
+
+    Files are their own type, "artifact", so they only map onto file inputs.
+    """
     if not isinstance(schema, dict):
         return None
+    if is_artifact_schema(schema):
+        return {"artifact"}
     t = schema.get("type")
     if isinstance(t, str):
         return {t}
@@ -131,7 +137,9 @@ def _describe(schema: Any) -> str:
         return "any"
     out = []
     for x in sorted(t):
-        if x == "array" and isinstance(schema.get("items"), dict) and _types(schema["items"]):
+        if x == "artifact":
+            out.append(f"file<{_content_type(schema)}>" if _content_type(schema) else "file")
+        elif x == "array" and isinstance(schema.get("items"), dict) and _types(schema["items"]):
             out.append(f"array<{_describe(schema['items'])}>")
         else:
             out.append(x)
@@ -143,6 +151,8 @@ def compatible(src: Any, dst: Any) -> bool:
     s, d = _types(src), _types(dst)
     if s is None or d is None:
         return True
+    if s == {"artifact"} and d == {"artifact"}:
+        return _content_types_match(_content_type(src), _content_type(dst))
     for t in s - {"null"}:
         if t in d or (t == "integer" and "number" in d):
             continue
@@ -150,6 +160,22 @@ def compatible(src: Any, dst: Any) -> bool:
     if "array" in s and "array" in d and isinstance(src, dict) and isinstance(dst, dict):
         return compatible(src.get("items"), dst.get("items"))
     return True
+
+
+def _content_type(schema: dict) -> str | None:
+    if schema.get("x-content-type"):
+        return schema["x-content-type"]
+    for alt in schema.get("anyOf") or schema.get("oneOf") or []:
+        if isinstance(alt, dict) and alt.get("x-content-type"):
+            return alt["x-content-type"]
+    return None
+
+
+def _content_types_match(src: str | None, dst: str | None) -> bool:
+    """image/png fits image/*; unknown on either side passes."""
+    if not src or not dst:
+        return True
+    return fnmatch(src, dst) or fnmatch(dst, src)
 
 
 _FUNCTION_TYPES = {

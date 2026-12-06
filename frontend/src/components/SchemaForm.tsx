@@ -2,7 +2,8 @@
 // (primitives, enums, nested objects, arrays) and falls back to a JSON editor otherwise.
 import { useEffect, useState } from "react";
 import type { JSONSchema } from "../api";
-import { defaultValue, isRequired, properties, typeLabel, types } from "../lib/schema";
+import { defaultValue, isArtifact, isRequired, properties, typeLabel, types } from "../lib/schema";
+import { FileInput } from "./Files";
 import { Icon } from "./ui";
 
 interface Props {
@@ -66,6 +67,7 @@ function Field(props: {
 }
 
 function Input({ schema, value, onChange, disabled, name }: { schema: JSONSchema; value: any; onChange: (v: any) => void; disabled?: boolean; name: string }) {
+  if (isArtifact(schema)) return <FileInput schema={schema} value={value} onChange={onChange} disabled={disabled} />;
   const t = (types(schema) ?? []).filter((x) => x !== "null");
   const kind = t.length === 1 ? t[0] : schema.properties ? "object" : null;
 
@@ -135,7 +137,7 @@ function Input({ schema, value, onChange, disabled, name }: { schema: JSONSchema
               </div>
             ))}
             <div>
-              <button className="small" disabled={disabled} onClick={() => set([...list, defaultValue(items) ?? (itemKind === "object" ? {} : undefined)])}>
+              <button className="small" disabled={disabled} onClick={() => set([...list, defaultValue(items) ?? (itemKind === "object" ? {} : null)])}>
                 <Icon name="plus" size={14} /> Add item
               </button>
             </div>

@@ -34,7 +34,71 @@ class Manifest(BaseModel):
     @field_validator("input_schema", "output_schema", "config_schema")
     @classmethod
     def _valid_schema(cls, v: dict | None, info):
-        return v if v is None else check_object_schema(v, info.field_name)
+        return v if v is None else check_object_schema(inline_refs(v), info.field_name)
+
+
+def inline_refs(schema: dict, max_depth: int = 12) -> dict:
+    """Replace local "$ref": "#/$defs/X" with the definition itself.
+
+    Tools such as Pydantic put nested models in $defs; the editor and the validator need the
+    full shape in place. Recursive definitions are left as a $ref past max_depth.
+    """
+    defs = {**(schema.get("definitions") or {}), **(schema.get("$defs") or {})}
+
+    def walk(node: Any, depth: int) -> Any:
+        if isinstance(node, list):
+            return [walk(x, depth) for x in node]
+        if not isinstance(node, dict):
+            return node
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith(("#/$defs/", "#/definitions/")) and depth < max_depth:
+            target = defs.get(ref.rsplit("/", 1)[1])
+            if isinstance(target, dict):
+                siblings = {k: v for k, v in node.items() if k != "$ref"}
+                # The definition's title names the type ("Artifact"), not this field.
+                body = {k: v for k, v in target.items() if k != "title"}
+                return walk({**body, **siblings}, depth + 1)
+        return {k: walk(v, depth) for k, v in node.items() if k not in ("$defs", "definitions") or depth > 0}
+
+    out = walk(schema, 0)
+    if '"$ref": "#/' in __import__("json").dumps(out):  # recursive: keep the definitions
+        out = {**out, "$defs": schema.get("$defs") or {}, **({"definitions": schema["definitions"]} if "definitions" in schema else {})}
+    return out
+
+
+# ----------------------------------------------------------------------------- files
+ARTIFACT_KEY = "$artifact"
+
+
+def is_artifact_schema(schema: Any) -> bool:
+    """A file field: {"format": "artifact"} (possibly wrapped in anyOf with null)."""
+    if not isinstance(schema, dict):
+        return False
+    if schema.get("format") == "artifact":
+        return True
+    alts = [a for a in (schema.get("anyOf") or schema.get("oneOf") or []) if isinstance(a, dict) and a.get("type") != "null"]
+    return len(alts) == 1 and is_artifact_schema(alts[0])
+
+
+def is_artifact_ref(value: Any) -> bool:
+    return isinstance(value, dict) and isinstance(value.get(ARTIFACT_KEY), str)
+
+
+def map_artifacts(data: Any, fn) -> Any:
+    """Return a copy of `data` where every artifact reference is replaced by fn(ref)."""
+    if is_artifact_ref(data):
+        return fn(data)
+    if isinstance(data, dict):
+        return {k: map_artifacts(v, fn) for k, v in data.items()}
+    if isinstance(data, list):
+        return [map_artifacts(v, fn) for v in data]
+    return data
+
+
+def find_artifacts(data: Any) -> list[dict]:
+    found: list[dict] = []
+    map_artifacts(data, lambda ref: found.append(ref) or ref)
+    return found
 
 
 def validate_instance(schema: dict | None, data: Any) -> list[str]:

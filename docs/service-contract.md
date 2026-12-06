@@ -49,17 +49,39 @@ decrypts it at the moment of calling the service.
 
 ### Files (artifacts)
 
-Large or binary data never travels inline. A property that holds a file uses the
-`artifact` shape:
+Large or binary data never travels inline. A property that holds a file is an **artifact
+reference**:
 
 ```json
-{ "$artifact": "s3://flowforge-artifacts/runs/8f2…/frame-001.png",
+{ "$artifact": "s3://flowforge-artifacts/runs/8f2…/stats_1/frame-001.png",
   "content_type": "image/png", "size": 182733, "filename": "frame-001.png" }
 ```
 
-In a schema, declare it with `"format": "artifact"` (optionally `"x-content-type": "image/*"`).
-The platform gives each invocation pre-signed URLs to read inputs and write outputs
-(`context.artifacts`, §2.2).
+In a schema, declare it with `"format": "artifact"`, optionally narrowed with
+`"x-content-type": "image/*"` (the editor checks it when mapping one file to another).
+With the SDK, use the `Artifact` type. Local `$ref`s (Pydantic's `$defs`) are inlined by the
+platform when a service is registered.
+
+Files live in an S3-compatible store (SeaweedFS in the default deployment; AWS S3, Garage…
+work too: the platform only uses the S3 API). Services never get storage credentials:
+
+- **Input files** reach the service with a pre-signed download `url` added to each reference
+  (valid `FLOWFORGE_ARTIFACT_URL_TTL_S`, one hour by default).
+- **Output files** are uploaded with the pre-signed POST policy in `context.artifacts.upload`,
+  which only accepts keys under the call's own prefix `runs/<run_id>/<node_id>/`. The service
+  returns references to them in its outputs. The platform checks that they exist and strips
+  every `url` before storing or showing outputs.
+
+```python
+@svc.handler
+def run(inputs: In, config: Config, ctx: Context) -> Out:
+    data = ctx.read_artifact(inputs.document)                    # bytes
+    out = ctx.write_artifact(process(data), "result.pdf", "application/pdf")
+    return Out(result=out)
+```
+
+Users upload files through the API (`POST /api/artifacts`, multipart) and get short-lived signed
+download links (`POST /api/artifacts/link`), so the store does not need to be reachable from browsers.
 
 ---
 
@@ -80,7 +102,12 @@ Returns the manifest. Used by the platform to import and refresh a service.
   "config":  { "top_n": 3 },
   "context": {
     "run_id": "c1b0…", "node_id": "stats_1", "attempt": 1,
-    "artifacts": { "upload_url": "https://…", "prefix": "runs/c1b0…/stats_1/" }
+    "artifacts": {
+      "bucket": "flowforge-artifacts",
+      "prefix": "runs/c1b0…/stats_1/",
+      "upload": { "url": "http://seaweedfs:8333/flowforge-artifacts", "fields": { "policy": "…", "x-amz-signature": "…" },
+                  "prefix": "runs/c1b0…/stats_1/", "max_bytes": 1073741824 }
+    }
   }
 }
 ```

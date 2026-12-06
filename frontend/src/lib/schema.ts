@@ -1,8 +1,34 @@
 // JSON Schema helpers: labels, sample data, path suggestions and type compatibility.
 import type { JSONSchema } from "../api";
 
+/** A file field: {"format": "artifact"}, possibly wrapped in anyOf with null. */
+export function isArtifact(schema: JSONSchema | undefined | null): boolean {
+  if (!schema || typeof schema !== "object") return false;
+  if (schema.format === "artifact") return true;
+  const alts = (schema.anyOf ?? schema.oneOf ?? []).filter((a: JSONSchema) => a?.type !== "null");
+  return alts.length === 1 && isArtifact(alts[0]);
+}
+
+export function contentType(schema: JSONSchema | undefined | null): string | null {
+  if (!schema) return null;
+  return schema["x-content-type"] ?? (schema.anyOf ?? schema.oneOf ?? []).find((a: JSONSchema) => a?.["x-content-type"])?.["x-content-type"] ?? null;
+}
+
+export function isArtifactRef(v: unknown): v is { $artifact: string; filename?: string; content_type?: string; size?: number } {
+  return !!v && typeof v === "object" && typeof (v as any).$artifact === "string";
+}
+
+/** Every artifact reference inside a value. */
+export function findArtifacts(v: unknown, path = ""): { path: string; ref: any }[] {
+  if (isArtifactRef(v)) return [{ path, ref: v }];
+  if (Array.isArray(v)) return v.flatMap((x, i) => findArtifacts(x, `${path}[${i}]`));
+  if (v && typeof v === "object") return Object.entries(v).flatMap(([k, x]) => findArtifacts(x, path ? `${path}.${k}` : k));
+  return [];
+}
+
 export function types(schema: JSONSchema | undefined | null): string[] | null {
   if (!schema || typeof schema !== "object") return null;
+  if (isArtifact(schema)) return ["artifact"];
   const t = schema.type;
   if (typeof t === "string") return [t];
   if (Array.isArray(t) && t.length) return t;
@@ -22,7 +48,7 @@ export function typeLabel(schema: JSONSchema | undefined | null): string {
   const t = types(schema);
   if (!t) return "any";
   return t
-    .map((x) => (x === "array" && schema?.items && types(schema.items) ? `${typeLabel(schema.items)}[]` : x))
+    .map((x) => (x === "artifact" ? (contentType(schema) ? `file<${contentType(schema)}>` : "file") : x === "array" && schema?.items && types(schema.items) ? `${typeLabel(schema.items)}[]` : x))
     .join(" | ");
 }
 
@@ -31,6 +57,7 @@ export function compatible(src: JSONSchema | null | undefined, dst: JSONSchema |
   const s = types(src);
   const d = types(dst);
   if (!s || !d) return true;
+  if (s[0] === "artifact" && d[0] === "artifact") return globMatch(contentType(src), contentType(dst));
   for (const t of s) {
     if (t === "null") continue;
     if (d.includes(t) || (t === "integer" && d.includes("number"))) continue;
@@ -38,6 +65,12 @@ export function compatible(src: JSONSchema | null | undefined, dst: JSONSchema |
   }
   if (s.includes("array") && d.includes("array")) return compatible(src?.items, dst?.items);
   return true;
+}
+
+function globMatch(a: string | null, b: string | null): boolean {
+  if (!a || !b) return true;
+  const re = (g: string) => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+  return re(b).test(a) || re(a).test(b);
 }
 
 export function properties(schema: JSONSchema | null | undefined): [string, JSONSchema][] {
@@ -71,6 +104,10 @@ export function defaultValue(schema: JSONSchema | null | undefined): any {
 /** Plausible sample data for a schema (used for mapping previews). */
 export function exampleValue(schema: JSONSchema | null | undefined, depth = 0): any {
   if (!schema || depth > 6) return null;
+  if (isArtifact(schema)) {
+    const ct = contentType(schema)?.replace("*", "png") ?? "application/octet-stream";
+    return { $artifact: "s3://flowforge-artifacts/example/file", filename: "file", content_type: ct, size: 1024 };
+  }
   if (Array.isArray(schema.examples) && schema.examples.length) return structuredClone(schema.examples[0]);
   if ("default" in schema) return structuredClone(schema.default);
   if ("const" in schema) return schema.const;

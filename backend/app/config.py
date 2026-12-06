@@ -19,6 +19,21 @@ class Settings(BaseSettings):
     # Timeouts when talking to services
     service_timeout_s: float = 30.0
 
+    # File storage: any S3-compatible API (SeaweedFS in docker compose, AWS S3, Garage…).
+    # Leave s3_endpoint empty to run without file support.
+    s3_endpoint: str | None = None
+    # Endpoint used in the pre-signed URLs handed to services, if they reach storage at
+    # another address than the API does. Defaults to s3_endpoint.
+    s3_service_endpoint: str | None = None
+    s3_bucket: str = "flowforge-artifacts"
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    s3_region: str = "us-east-1"
+    # How long pre-signed URLs given to services stay valid.
+    artifact_url_ttl_s: int = 3600
+    # Largest file accepted by POST /api/artifacts and by service uploads.
+    max_artifact_mb: int = 1024
+
 
 @lru_cache
 def get_settings() -> Settings:
