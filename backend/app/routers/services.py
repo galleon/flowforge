@@ -13,7 +13,7 @@ from ..adapters import AdapterError, ServiceTarget, adapter_config_schema, adapt
 from ..contract import Manifest, validate_instance
 from ..db import get_db
 from ..deps import can_edit, current_user, require
-from ..models import Role, Service, User
+from ..models import Role, Service, User, Workflow, WorkflowVersion
 from ..schemas import (
     ServiceCreate,
     ServiceImport,
@@ -74,6 +74,19 @@ async def get_service(db: AsyncSession, service_id: uuid.UUID) -> Service:
 def check_edit(user: User, s: Service) -> None:
     if not can_edit(user, s.owner_id):
         raise HTTPException(403, "only the owner or an admin can modify this service")
+
+
+async def workflows_using(db: AsyncSession, service_id: uuid.UUID) -> list[str]:
+    """Names of workflows whose draft or any published version uses the service."""
+    sid = str(service_id)
+
+    def uses(graph: dict | None) -> bool:
+        return any(n.get("service_id") == sid for n in (graph or {}).get("nodes") or [])
+
+    names = {w.name for w in (await db.execute(select(Workflow))).scalars() if uses(w.draft)}
+    rows = await db.execute(select(Workflow.name, WorkflowVersion.graph).join(Workflow, Workflow.id == WorkflowVersion.workflow_id))
+    names |= {name for name, graph in rows if uses(graph)}
+    return sorted(names)
 
 
 # ---------------------------------------------------------------------------- catalogue
@@ -184,6 +197,8 @@ async def refresh_manifest(service_id: uuid.UUID, db: AsyncSession = Depends(get
 async def delete_service(service_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require(Role.editor))):
     s = await get_service(db, service_id)
     check_edit(user, s)
+    if users := await workflows_using(db, s.id):
+        raise HTTPException(409, f"used by workflow(s): {', '.join(users)}. Remove it from them first")
     await db.delete(s)
     await db.commit()
 

@@ -1,0 +1,362 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router";
+import type { Graph, GraphNode, Issue, JSONSchema, Service, VersionSummary } from "../../api";
+import { ancestors, descendants } from "../../lib/graph";
+import { exampleValue, isRequired, properties, schemaPaths, secretFields, typeLabel } from "../../lib/schema";
+import { JsonInput, SchemaForm } from "../SchemaForm";
+import { Icon, ModeBadge, timeAgo } from "../ui";
+import { MappingField, type OptionGroup } from "./MappingField";
+
+export interface EditorActions {
+  updateNode: (id: string, patch: Partial<GraphNode>) => void;
+  renameNode: (from: string, to: string) => string | null;
+  removeNode: (id: string) => void;
+  addEdge: (source: string, target: string) => void;
+  setParamsSchema: (s: JSONSchema) => void;
+  setOutputs: (o: Record<string, string>) => void;
+  select: (id: string | null) => void;
+}
+
+interface Common {
+  graph: Graph;
+  services: Map<string, Service>;
+  issues: Issue[];
+  readOnly: boolean;
+  actions: EditorActions;
+  sampleParams: unknown;
+}
+
+function sampleContext(graph: Graph, services: Map<string, Service>, params: unknown) {
+  const nodes: Record<string, unknown> = {};
+  for (const n of graph.nodes) nodes[n.id] = { outputs: exampleValue(services.get(n.service_id)?.manifest.output_schema) };
+  return { params, nodes };
+}
+
+/** Suggestion groups: params, then every node that can feed `forNode` without a cycle. */
+function optionGroups(graph: Graph, services: Map<string, Service>, forNode: string | null): OptionGroup[] {
+  const groups: OptionGroup[] = [{ label: "Parameters", options: schemaPaths(graph.params_schema, "params") }];
+  const below = forNode ? descendants(graph.edges, forNode) : new Set<string>();
+  const above = forNode ? ancestors(graph.edges, forNode) : null;
+  for (const n of graph.nodes) {
+    if (n.id === forNode || below.has(n.id)) continue;
+    const svc = services.get(n.service_id);
+    const label = `${n.label || n.id}${above && !above.has(n.id) ? " · adds an edge" : ""}`;
+    groups.push({ label, nodeId: n.id, options: schemaPaths(svc?.manifest.output_schema, `nodes.${n.id}.outputs`) });
+  }
+  return groups.filter((g) => g.options.length);
+}
+
+const fixFor = (actions: EditorActions, nodeId: string | null) => (i: Issue) => {
+  const m = /node '([a-z0-9_]+)' is not upstream/.exec(i.message);
+  return m && nodeId ? () => actions.addEdge(m[1], nodeId) : null;
+};
+
+// ------------------------------------------------------------------------ node panel
+export function NodePanel({ node, ...c }: Common & { node: GraphNode }) {
+  const svc = c.services.get(node.service_id);
+  const [idDraft, setIdDraft] = useState(node.id);
+  const [idError, setIdError] = useState<string | null>(null);
+  useEffect(() => { setIdDraft(node.id); setIdError(null); }, [node.id]);
+
+  const groups = useMemo(() => optionGroups(c.graph, c.services, node.id), [c.graph, c.services, node.id]);
+  const above = useMemo(() => ancestors(c.graph.edges, node.id), [c.graph.edges, node.id]);
+  const mine = c.issues.filter((i) => i.node_id === node.id);
+  const general = mine.filter((i) => !i.field || i.field === "edges");
+  const secrets = secretFields(svc?.manifest.config_schema);
+  const relaxedConfig = svc?.manifest.config_schema ? { ...svc.manifest.config_schema, required: [] } : null;
+  const configIssues = mine.filter((i) => i.field?.startsWith("config"));
+
+  const commitId = () => {
+    if (idDraft === node.id) return;
+    setIdError(c.actions.renameNode(node.id, idDraft));
+  };
+
+  return (
+    <>
+      <section>
+        <div className="row">
+          <h3>Node</h3>
+          <span className="spacer" />
+          {!c.readOnly && (
+            <button className="ghost small danger" onClick={() => c.actions.removeNode(node.id)}><Icon name="trash" size={13} /> Remove</button>
+          )}
+        </div>
+        <label className="field">
+          <span className="field-label">Id <span className="faint">used in mappings as <code>nodes.{node.id}</code></span></span>
+          <input className="code-input" value={idDraft} disabled={c.readOnly} onChange={(e) => setIdDraft(e.target.value)}
+            onBlur={commitId} onKeyDown={(e) => e.key === "Enter" && commitId()} />
+          {idError && <span className="error-text small-text">{idError}</span>}
+        </label>
+        <label className="field">
+          <span className="field-label">Label</span>
+          <input value={node.label} disabled={c.readOnly} placeholder={node.id} onChange={(e) => c.actions.updateNode(node.id, { label: e.target.value })} />
+        </label>
+        <div className="row small-text">
+          {svc ? (
+            <>
+              <ModeBadge mode={svc.mode} />
+              <Link to={`/services/${svc.id}`}><code>{svc.name}@{svc.version}</code></Link>
+            </>
+          ) : (
+            <span className="error-text">Service {node.service ?? node.service_id} is not registered.</span>
+          )}
+        </div>
+        {general.map((i, k) => (
+          <div key={k} className={`issue ${i.level}`}><Icon name="alert" size={14} /><span>{i.message}</span></div>
+        ))}
+      </section>
+
+      {svc && (
+        <section>
+          <h3>Inputs</h3>
+          {properties(svc.manifest.input_schema).length === 0 && <p className="muted small-text">This service takes no inputs.</p>}
+          {properties(svc.manifest.input_schema).map(([name, prop]) => (
+            <MappingField
+              key={name}
+              label={name}
+              required={isRequired(svc.manifest.input_schema, name)}
+              target={prop}
+              description={prop.description}
+              value={node.inputs[name] ?? ""}
+              readOnly={c.readOnly}
+              groups={groups}
+              issues={mine.filter((i) => i.field === `inputs.${name}`)}
+              onChange={(v) => {
+                const inputs = { ...node.inputs, [name]: v };
+                if (!v) delete inputs[name];
+                c.actions.updateNode(node.id, { inputs });
+              }}
+              onPick={(g) => g.nodeId && !above.has(g.nodeId) && c.actions.addEdge(g.nodeId, node.id)}
+              onFix={fixFor(c.actions, node.id)}
+              sampleContext={() => sampleContext(c.graph, c.services, c.sampleParams)}
+            />
+          ))}
+        </section>
+      )}
+
+      {svc?.manifest.config_schema && (
+        <section>
+          <h3>Config</h3>
+          <p className="field-help">Defaults for this node. Required values and secrets can also come from the workflow instance (step 3).</p>
+          <SchemaForm schema={relaxedConfig} value={node.config} disabled={c.readOnly}
+            hidden={secrets} hiddenNote="Secret: set on the workflow instance, never stored in the workflow."
+            onChange={(v) => c.actions.updateNode(node.id, { config: v ?? {} })} />
+          {configIssues.map((i, k) => (
+            <div key={k} className={`issue ${i.level}`}><Icon name="alert" size={14} /><span>{i.message}</span></div>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}
+
+// -------------------------------------------------------------------- workflow panel
+export function WorkflowPanel(c: Common & {
+  title: string;
+  description: string;
+  onMeta: (patch: { title?: string; description?: string }) => void;
+  canEditMeta: boolean;
+  setSampleParams: (v: unknown) => void;
+}) {
+  const groups = useMemo(() => optionGroups(c.graph, c.services, null), [c.graph, c.services]);
+  const [title, setTitle] = useState(c.title);
+  const [description, setDescription] = useState(c.description);
+  useEffect(() => { setTitle(c.title); setDescription(c.description); }, [c.title, c.description]);
+  const outputs = Object.entries(c.graph.outputs);
+  const [newOut, setNewOut] = useState("");
+
+  return (
+    <>
+      <section>
+        <h3>Workflow</h3>
+        <label className="field">
+          <span className="field-label">Title</span>
+          <input value={title} disabled={!c.canEditMeta} onChange={(e) => setTitle(e.target.value)} onBlur={() => title !== c.title && c.onMeta({ title })} />
+        </label>
+        <label className="field">
+          <span className="field-label">Description</span>
+          <textarea rows={2} value={description} disabled={!c.canEditMeta} onChange={(e) => setDescription(e.target.value)}
+            onBlur={() => description !== c.description && c.onMeta({ description })} />
+        </label>
+        {!c.readOnly && <p className="field-help">Drag services from the left onto the canvas, connect them, then click a node to map its inputs.</p>}
+      </section>
+
+      <IssuesSection issues={c.issues} select={c.actions.select} />
+
+      <section>
+        <h3>Run parameters</h3>
+        <p className="field-help">What a run of this workflow takes as input. Reference them as <code>params.&lt;name&gt;</code>.</p>
+        <ParamsEditor schema={c.graph.params_schema} onChange={c.actions.setParamsSchema} readOnly={c.readOnly} />
+      </section>
+
+      <section>
+        <h3>Workflow outputs</h3>
+        <p className="field-help">Optional: what a run returns, picked from node outputs.</p>
+        {outputs.map(([name, expr]) => (
+          <MappingField key={name} label={name} value={expr} readOnly={c.readOnly} groups={groups}
+            issues={c.issues.filter((i) => i.field === `outputs.${name}`)}
+            onChange={(v) => c.actions.setOutputs({ ...c.graph.outputs, [name]: v })}
+            sampleContext={() => sampleContext(c.graph, c.services, c.sampleParams)}
+            extra={!c.readOnly && (
+              <button className="ghost icon" aria-label={`Remove output ${name}`} onClick={() => {
+                const o = { ...c.graph.outputs };
+                delete o[name];
+                c.actions.setOutputs(o);
+              }}><Icon name="x" size={14} /></button>
+            )} />
+        ))}
+        {!c.readOnly && (
+          <form className="row" onSubmit={(e) => {
+            e.preventDefault();
+            const n = newOut.trim();
+            if (!n || n in c.graph.outputs) return;
+            c.actions.setOutputs({ ...c.graph.outputs, [n]: "" });
+            setNewOut("");
+          }}>
+            <input className="code-input" placeholder="output name" value={newOut} onChange={(e) => setNewOut(e.target.value)} />
+            <button className="small" disabled={!newOut.trim()}><Icon name="plus" size={13} /> Add</button>
+          </form>
+        )}
+      </section>
+
+      <section>
+        <h3>Sample parameters</h3>
+        <p className="field-help">Used by “Preview with sample data”. Node outputs are sampled from their schemas.</p>
+        <JsonInput value={c.sampleParams} onChange={c.setSampleParams} rows={4} />
+      </section>
+    </>
+  );
+}
+
+function IssuesSection({ issues, select }: { issues: Issue[]; select: (id: string | null) => void }) {
+  if (!issues.length) {
+    return (
+      <section>
+        <div className="row small-text" style={{ color: "var(--ok)" }}><Icon name="check" /> No issues: ready to publish.</div>
+      </section>
+    );
+  }
+  return (
+    <section>
+      <h3>Issues ({issues.length})</h3>
+      {issues.map((i, k) => (
+        <div key={k} className={`issue ${i.level} ${i.node_id ? "clickable" : ""}`} onClick={() => i.node_id && select(i.node_id)}>
+          <Icon name="alert" size={14} />
+          <span>{i.node_id && <strong>{i.node_id}</strong>}{i.node_id && i.field ? ` · ${i.field}` : !i.node_id && i.field ? <strong>{i.field}</strong> : ""}{(i.node_id || i.field) && ": "}{i.message}</span>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ params editor
+const PARAM_TYPES = ["string", "integer", "number", "boolean", "array", "object"];
+
+function ParamsEditor({ schema, onChange, readOnly }: { schema: JSONSchema; onChange: (s: JSONSchema) => void; readOnly: boolean }) {
+  const [asJson, setAsJson] = useState(false);
+  const [newName, setNewName] = useState("");
+  const props = properties(schema);
+  const required: string[] = Array.isArray(schema.required) ? schema.required : [];
+
+  const setProp = (name: string, patch: JSONSchema | null, rename?: string) => {
+    const next: Record<string, JSONSchema> = {};
+    for (const [k, p] of props) {
+      if (k !== name) next[k] = p;
+      else if (patch) next[rename ?? k] = { ...p, ...patch };
+    }
+    let req = required.filter((r) => r !== name || (patch && !rename));
+    if (rename && required.includes(name)) req = [...req, rename];
+    const out: JSONSchema = { ...schema, type: "object", properties: next };
+    if (req.length) out.required = req;
+    else delete out.required;
+    onChange(out);
+  };
+
+  if (asJson) {
+    return (
+      <div className="stack tight">
+        <JsonInput value={schema} onChange={(v) => v && onChange(v)} rows={8} disabled={readOnly} />
+        <div><button className="ghost small" onClick={() => setAsJson(false)}>Back to the field list</button></div>
+      </div>
+    );
+  }
+  return (
+    <div className="stack tight">
+      {props.map(([name, p]) => (
+        <div key={name} className="stack tight" style={{ gap: 4 }}>
+          <div className="param-row">
+            <code title={p.description}>{name}</code>
+            <select value={typeof p.type === "string" ? p.type : ""} disabled={readOnly} aria-label={`Type of ${name}`}
+              onChange={(e) => setProp(name, { type: e.target.value })}>
+              {typeof p.type !== "string" && <option value="">{typeLabel(p)}</option>}
+              {PARAM_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
+            <label className="row small-text" title="required">
+              <input type="checkbox" checked={required.includes(name)} disabled={readOnly} onChange={(e) => {
+                const req = e.target.checked ? [...required, name] : required.filter((r) => r !== name);
+                const out: JSONSchema = { ...schema, required: req };
+                if (!req.length) delete out.required;
+                onChange(out);
+              }} /> req.
+            </label>
+            {!readOnly ? <button className="ghost icon" aria-label={`Remove ${name}`} onClick={() => setProp(name, null)}><Icon name="x" size={14} /></button> : <span />}
+          </div>
+          <input placeholder="description" value={p.description ?? ""} disabled={readOnly} style={{ minHeight: 28, fontSize: 12 }}
+            onChange={(e) => setProp(name, { description: e.target.value || undefined })} />
+        </div>
+      ))}
+      {!readOnly && (
+        <form className="row" onSubmit={(e) => {
+          e.preventDefault();
+          const n = newName.trim();
+          if (!n || props.some(([k]) => k === n)) return;
+          onChange({ ...schema, type: "object", properties: { ...(schema.properties ?? {}), [n]: { type: "string" } } });
+          setNewName("");
+        }}>
+          <input className="code-input" placeholder="parameter name" value={newName} onChange={(e) => setNewName(e.target.value)} />
+          <button className="small" disabled={!newName.trim()}><Icon name="plus" size={13} /> Add</button>
+        </form>
+      )}
+      <div><button className="ghost small" onClick={() => setAsJson(true)}>Edit as JSON Schema</button></div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------- versions
+export function VersionsPanel(p: {
+  versions: VersionSummary[] | undefined;
+  latest: number | null;
+  viewing: number | null;
+  canRestore: boolean;
+  onView: (v: number | null) => void;
+  onRestore: (v: number) => void;
+}) {
+  return (
+    <section>
+      <h3>Versions</h3>
+      <p className="field-help">Published versions are immutable; runs (step 3) use one of them. Restoring copies a version into the draft.</p>
+      <div className="versions">
+        <div className={`version ${p.viewing === null ? "current" : ""}`}>
+          <span className="badge accent">draft</span>
+          <span className="small-text muted">editable</span>
+          {p.viewing !== null && <button className="small" onClick={() => p.onView(null)}>Back to draft</button>}
+        </div>
+        {p.versions?.map((v) => (
+          <div key={v.version} className={`version ${p.viewing === v.version ? "current" : ""}`}>
+            <span className={`badge ${v.version === p.latest ? "ok" : ""}`}>v{v.version}</span>
+            <div style={{ minWidth: 0 }}>
+              <div className="small-text" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{v.comment || <span className="faint">no comment</span>}</div>
+              <div className="faint small-text">{v.created_by_email ?? "—"} · {timeAgo(v.created_at)}</div>
+            </div>
+            <div className="row">
+              {p.viewing !== v.version && <button className="small" onClick={() => p.onView(v.version)}>View</button>}
+              {p.canRestore && <button className="small" onClick={() => p.onRestore(v.version)}>Restore</button>}
+            </div>
+          </div>
+        ))}
+        {p.versions?.length === 0 && <p className="muted small-text">Nothing published yet.</p>}
+      </div>
+    </section>
+  );
+}
+

@@ -1,0 +1,97 @@
+import { useState } from "react";
+import { Navigate } from "react-router";
+import { api, type Role, type User } from "../api";
+import { atLeast, useAuth } from "../auth";
+import { Dialog, ErrorText, Icon, timeAgo, useLoad, useToast } from "../components/ui";
+
+export function Users() {
+  const { user: me } = useAuth();
+  const toast = useToast();
+  const { data, error, reload, setData } = useLoad(() => api.get<User[]>("/users"), []);
+  const [creating, setCreating] = useState(false);
+  if (!atLeast(me, "admin")) return <Navigate to="/services" replace />;
+
+  const patch = async (u: User, body: Partial<User>) => {
+    try {
+      const updated = await api.patch<User>(`/users/${u.id}`, body);
+      setData(data?.map((x) => (x.id === u.id ? updated : x)));
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
+  };
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>Users</h1>
+          <p><strong>Admins</strong> manage everything, <strong>editors</strong> create services and workflows and edit their own, <strong>viewers</strong> read.</p>
+        </div>
+        <button className="primary" onClick={() => setCreating(true)}><Icon name="plus" /> Add user</button>
+      </div>
+      <ErrorText error={error} />
+      <div className="panel" style={{ overflowX: "auto" }}>
+        <table>
+          <thead><tr><th>User</th><th>Role</th><th>Active</th><th>Created</th><th /></tr></thead>
+          <tbody>
+            {data?.map((u) => (
+              <tr key={u.id}>
+                <td><strong>{u.full_name || u.email}</strong>{u.full_name && <div className="muted small-text">{u.email}</div>}</td>
+                <td>
+                  <select value={u.role} onChange={(e) => patch(u, { role: e.target.value as Role })} aria-label={`Role of ${u.email}`}>
+                    <option value="viewer">viewer</option>
+                    <option value="editor">editor</option>
+                    <option value="admin">admin</option>
+                  </select>
+                </td>
+                <td><input type="checkbox" checked={u.is_active} disabled={u.id === me?.id} onChange={(e) => patch(u, { is_active: e.target.checked })} aria-label="Active" /></td>
+                <td className="muted">{timeAgo(u.created_at)}</td>
+                <td style={{ textAlign: "right" }}>
+                  {u.id !== me?.id && (
+                    <button className="ghost small danger" onClick={async () => {
+                      if (!confirm(`Delete ${u.email}?`)) return;
+                      try {
+                        await api.del(`/users/${u.id}`);
+                        reload();
+                      } catch (e) {
+                        toast((e as Error).message, "error");
+                      }
+                    }}>Delete</button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {creating && <CreateUser onClose={() => setCreating(false)} onDone={reload} />}
+    </div>
+  );
+}
+
+function CreateUser({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [form, setForm] = useState({ email: "", full_name: "", password: "", role: "editor" as Role });
+  const [error, setError] = useState<unknown>();
+  const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
+  const submit = async () => {
+    try {
+      await api.post("/users", { ...form, full_name: form.full_name || null });
+      onDone();
+      onClose();
+    } catch (e) {
+      setError(e);
+    }
+  };
+  return (
+    <Dialog title="Add user" onClose={onClose} footer={<><button onClick={onClose}>Cancel</button><button className="primary" onClick={submit}>Create</button></>}>
+      <label className="field"><span className="field-label">Email</span><input type="email" value={form.email} onChange={set("email")} autoFocus /></label>
+      <label className="field"><span className="field-label">Full name</span><input value={form.full_name} onChange={set("full_name")} /></label>
+      <label className="field"><span className="field-label">Password</span><input type="password" value={form.password} onChange={set("password")} autoComplete="new-password" /><span className="field-help">At least 8 characters.</span></label>
+      <label className="field">
+        <span className="field-label">Role</span>
+        <select value={form.role} onChange={set("role")}><option value="viewer">viewer</option><option value="editor">editor</option><option value="admin">admin</option></select>
+      </label>
+      <ErrorText error={error} />
+    </Dialog>
+  );
+}

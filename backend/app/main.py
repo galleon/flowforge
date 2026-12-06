@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from . import db
 from .config import get_settings
 from .models import Role, User
-from .routers import auth, services, users
+from .routers import auth, services, users, workflows
 from .security import hash_password
 
 log = logging.getLogger("flowforge")
@@ -27,8 +27,7 @@ async def bootstrap_admin() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # Step 1: tables are created at start-up. Alembic migrations come with the workflow models.
-    await db.create_all()
+    await db.migrate()
     await bootstrap_admin()
     yield
 
@@ -39,7 +38,7 @@ def create_app() -> FastAPI:
         CORSMiddleware, allow_origins=get_settings().cors_origins, allow_credentials=True,
         allow_methods=["*"], allow_headers=["*"],
     )
-    for r in (auth.router, users.router, services.router):
+    for r in (auth.router, users.router, services.router, workflows.router):
         app.include_router(r, prefix="/api")
 
     @app.get("/api/health", tags=["meta"])

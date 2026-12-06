@@ -130,3 +130,89 @@ class TestInvokeOut(BaseModel):
     job_id: str | None = None
     output_warnings: list[str] = Field(default_factory=list)
     duration_ms: int
+
+
+# ------------------------------------------------------------------------ workflows
+from .workflow import Graph  # noqa: E402
+
+WORKFLOW_NAME = r"^[a-z0-9][a-z0-9\-_.]*$"
+
+
+class IssueOut(BaseModel):
+    level: str
+    message: str
+    node_id: str | None = None
+    field: str | None = None
+
+
+class WorkflowCreate(BaseModel):
+    name: str = Field(pattern=WORKFLOW_NAME, max_length=100)
+    title: str | None = None
+    description: str = ""
+    graph: Graph | None = None
+
+
+class WorkflowUpdate(BaseModel):
+    title: str | None = None
+    description: str | None = None
+
+
+class WorkflowSummary(BaseModel):
+    id: uuid.UUID
+    name: str
+    title: str
+    description: str
+    latest_version: int | None
+    node_count: int
+    owner_email: str | None
+    updated_at: datetime
+
+
+class WorkflowOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    title: str
+    description: str
+    draft: Graph
+    latest_version: int | None
+    draft_changed: bool = Field(description="True when the draft differs from the latest version")
+    issues: list[IssueOut]
+    owner_id: uuid.UUID | None
+    owner_email: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class DraftOut(BaseModel):
+    draft: Graph
+    issues: list[IssueOut]
+    draft_changed: bool
+    updated_at: datetime
+
+
+class PublishIn(BaseModel):
+    comment: str = ""
+
+
+class VersionSummary(BaseModel):
+    version: int
+    comment: str
+    created_by_email: str | None
+    created_at: datetime
+
+
+class VersionOut(VersionSummary):
+    graph: Graph
+
+
+class ValidateOut(BaseModel):
+    issues: list[IssueOut]
+
+
+class EvaluateIn(BaseModel):
+    expression: str
+    context: Any = None
+
+
+class EvaluateOut(BaseModel):
+    result: Any
