@@ -1,0 +1,132 @@
+import uuid
+from datetime import datetime
+from typing import Any
+
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from .contract import Manifest
+from .models import Role
+
+_EMAIL_RE = __import__("re").compile(r"^[^@\s]+@[^@\s]+$")
+
+
+def _email(v: str) -> str:
+    v = v.strip().lower()
+    if not _EMAIL_RE.match(v):
+        raise ValueError("not a valid email address")
+    return v
+
+
+# Lenient on purpose: on-prem deployments often use internal domains (.local, .corp, .lan).
+Email = Annotated[str, AfterValidator(_email)]
+
+
+# ----------------------------------------------------------------------- auth/users
+class LoginIn(BaseModel):
+    email: Email
+    password: str
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    email: str
+    full_name: str | None
+    role: Role
+    is_active: bool
+    created_at: datetime
+
+
+class UserCreate(BaseModel):
+    email: Email
+    password: str = Field(min_length=8)
+    full_name: str | None = None
+    role: Role = Role.viewer
+
+
+class UserUpdate(BaseModel):
+    full_name: str | None = None
+    role: Role | None = None
+    is_active: bool | None = None
+    password: str | None = Field(None, min_length=8)
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8)
+
+
+# ------------------------------------------------------------------------- services
+class ServiceCreate(BaseModel):
+    adapter: str = "native"
+    adapter_config: dict[str, Any]
+    auth_token: str | None = Field(None, description="Bearer token sent to the service (stored encrypted)")
+    manifest: Manifest | None = Field(None, description="Omit for native services: fetched from GET /describe")
+
+
+class ServiceImport(BaseModel):
+    """Shortcut to register a native service from its URL."""
+
+    base_url: str
+    auth_token: str | None = None
+
+
+class ServiceUpdate(BaseModel):
+    adapter_config: dict[str, Any] | None = None
+    auth_token: str | None = Field(None, description="Empty string removes the token")
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None
+
+
+class ServiceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    name: str
+    version: str
+    title: str
+    description: str
+    mode: str
+    tags: list[str]
+    adapter: str
+    adapter_config: dict[str, Any]
+    has_auth_token: bool
+    manifest: dict[str, Any]
+    owner_id: uuid.UUID | None
+    owner_email: str | None
+    last_health: str | None
+    last_checked_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ServiceSummary(BaseModel):
+    id: uuid.UUID
+    name: str
+    version: str
+    title: str
+    description: str
+    mode: str
+    tags: list[str]
+    adapter: str
+    last_health: str | None
+
+
+class TestInvokeIn(BaseModel):
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class TestInvokeOut(BaseModel):
+    status: str
+    outputs: dict[str, Any] | None = None
+    job_id: str | None = None
+    output_warnings: list[str] = Field(default_factory=list)
+    duration_ms: int

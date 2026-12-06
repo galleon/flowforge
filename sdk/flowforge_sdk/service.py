@@ -1,0 +1,393 @@
+"""Build a Flowforge-native service in a few lines.
+
+    from pydantic import BaseModel
+    from flowforge_sdk import Service, Context
+
+    class In(BaseModel):
+        text: str
+
+    class Out(BaseModel):
+        words: int
+
+    svc = Service(name="word-count", version="1.0.0", mode="sync", inputs=In, outputs=Out)
+
+    @svc.handler
+    def run(inputs: In, config: dict, ctx: Context) -> Out:
+        return Out(words=len(inputs.text.split()))
+
+    app = svc.app   # uvicorn module:app
+
+The handler may be a plain function (run in a worker thread) or a coroutine.
+"""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import re
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any, Callable, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ValidationError
+
+CONTRACT_VERSION = "1"
+Mode = Literal["sync", "async", "stream"]
+TERMINAL = {"succeeded", "failed", "cancelled"}
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9\-_.]*$")
+
+
+class ServiceError(Exception):
+    """Raise from a handler to return a structured error."""
+
+    def __init__(self, message: str, code: str = "service_error", retryable: bool = False):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.retryable = retryable
+
+    def to_dict(self) -> dict:
+        return {"code": self.code, "message": self.message, "retryable": self.retryable}
+
+
+class Cancelled(Exception):
+    """Raised by ctx.check_cancelled() when the job was cancelled."""
+
+
+# --------------------------------------------------------------------------- jobs
+
+
+@dataclass
+class Job:
+    id: str
+    loop: asyncio.AbstractEventLoop
+    status: str = "queued"
+    progress: float | None = None
+    message: str | None = None
+    outputs: dict | None = None
+    error: dict | None = None
+    events: list[dict] = field(default_factory=list)
+    cancel_flag: threading.Event = field(default_factory=threading.Event)
+    task: asyncio.Task | None = None
+    finished_at: float | None = None
+    _changed: asyncio.Event = field(default_factory=asyncio.Event)
+
+    # Must run on the event loop thread.
+    def _push(self, event: str, data: dict) -> None:
+        if self.status in TERMINAL and event not in TERMINAL_EVENTS:
+            return
+        self.events.append({"id": len(self.events) + 1, "event": event, "data": data})
+        if event == "progress":
+            self.progress = data.get("progress", self.progress)
+            self.message = data.get("message", self.message)
+        self._changed.set()
+        self._changed = asyncio.Event()
+
+    def push(self, event: str, data: dict) -> None:
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self.loop:
+            self._push(event, data)
+        else:
+            self.loop.call_soon_threadsafe(self._push, event, data)
+
+    def finish(self, status: str, *, outputs: dict | None = None, error: dict | None = None) -> None:
+        if self.status in TERMINAL:
+            return
+        self.status = status
+        self.outputs = outputs
+        self.error = error
+        self.finished_at = time.time()
+        if status == "succeeded":
+            self.progress = 1.0
+            self._push("result", {"outputs": outputs})
+        elif status == "failed":
+            self._push("error", {"error": error})
+        else:
+            self._push("cancelled", {})
+
+    def snapshot(self) -> dict:
+        return {
+            "job_id": self.id,
+            "status": self.status,
+            "progress": self.progress,
+            "message": self.message,
+            "outputs": self.outputs,
+            "error": self.error,
+        }
+
+
+TERMINAL_EVENTS = {"result", "error", "cancelled"}
+
+
+class Context:
+    """Passed to handlers. Safe to use from worker threads."""
+
+    def __init__(self, payload: dict, job: Job | None):
+        self.run_id: str | None = payload.get("run_id")
+        self.node_id: str | None = payload.get("node_id")
+        self.attempt: int = payload.get("attempt", 1)
+        self.artifacts: dict = payload.get("artifacts") or {}
+        self.raw: dict = payload
+        self._job = job
+
+    @property
+    def job_id(self) -> str | None:
+        return self._job.id if self._job else None
+
+    @property
+    def cancelled(self) -> bool:
+        return bool(self._job and self._job.cancel_flag.is_set())
+
+    def check_cancelled(self) -> None:
+        if self.cancelled:
+            raise Cancelled()
+
+    def progress(self, progress: float, message: str | None = None) -> None:
+        if self._job:
+            self._job.push("progress", {"progress": max(0.0, min(1.0, float(progress))), "message": message})
+
+    def emit(self, data: Any) -> None:
+        """Send a chunk of streamed output (stream mode)."""
+        if self._job:
+            self._job.push("data", {"data": _jsonable(data)})
+
+    def log(self, message: str, level: str = "info") -> None:
+        if self._job:
+            self._job.push("log", {"level": level, "message": message})
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    return value
+
+
+# ------------------------------------------------------------------------ service
+
+
+SchemaLike = type[BaseModel] | dict | None
+
+
+def _schema_of(spec: SchemaLike) -> dict:
+    if spec is None:
+        return {"type": "object", "properties": {}}
+    if isinstance(spec, dict):
+        return spec
+    return spec.model_json_schema()
+
+
+class Service:
+    def __init__(
+        self,
+        *,
+        name: str,
+        version: str,
+        mode: Mode = "sync",
+        inputs: SchemaLike = None,
+        outputs: SchemaLike = None,
+        config: SchemaLike = None,
+        title: str | None = None,
+        description: str | None = None,
+        tags: list[str] | None = None,
+        token: str | None = None,
+        max_jobs: int = 1000,
+    ):
+        if not NAME_RE.match(name):
+            raise ValueError(f"invalid service name {name!r}")
+        if mode not in ("sync", "async", "stream"):
+            raise ValueError(f"invalid mode {mode!r}")
+        self.name, self.version, self.mode = name, version, mode
+        self.inputs, self.outputs, self.config = inputs, outputs, config
+        self.title, self.description, self.tags = title, description, tags or []
+        self.token = token
+        self.max_jobs = max_jobs
+        self.jobs: OrderedDict[str, Job] = OrderedDict()
+        self._handler: Callable | None = None
+        self._app: FastAPI | None = None
+
+    # -- manifest ---------------------------------------------------------------
+    def manifest(self) -> dict:
+        m = {
+            "contract_version": CONTRACT_VERSION,
+            "name": self.name,
+            "version": self.version,
+            "title": self.title or self.name,
+            "description": self.description or "",
+            "mode": self.mode,
+            "input_schema": _schema_of(self.inputs),
+            "output_schema": _schema_of(self.outputs),
+            "tags": self.tags,
+        }
+        if self.config is not None:
+            m["config_schema"] = _schema_of(self.config)
+        return m
+
+    def handler(self, fn: Callable) -> Callable:
+        self._handler = fn
+        return fn
+
+    # -- validation -------------------------------------------------------------
+    @staticmethod
+    def _parse(spec: SchemaLike, data: Any, what: str) -> Any:
+        data = data if data is not None else {}
+        if isinstance(spec, type) and issubclass(spec, BaseModel):
+            try:
+                return spec.model_validate(data)
+            except ValidationError as e:
+                raise ServiceError(f"invalid {what}: {e.errors(include_url=False)}", code=f"invalid_{what}")
+        if isinstance(spec, dict):
+            import jsonschema
+
+            try:
+                jsonschema.validate(data, spec)
+            except jsonschema.ValidationError as e:
+                raise ServiceError(f"invalid {what}: {e.message}", code=f"invalid_{what}")
+        return data
+
+    def _dump_outputs(self, result: Any) -> dict:
+        if result is None:
+            result = {}
+        result = _jsonable(result)
+        parsed = self._parse(self.outputs, result, "outputs")
+        return _jsonable(parsed)
+
+    async def _call(self, inputs: Any, config: Any, ctx: Context) -> dict:
+        assert self._handler is not None, "no handler registered: use @service.handler"
+        if inspect.iscoroutinefunction(self._handler):
+            result = await self._handler(inputs, config, ctx)
+        else:
+            result = await asyncio.to_thread(self._handler, inputs, config, ctx)
+        return self._dump_outputs(result)
+
+    # -- jobs -------------------------------------------------------------------
+    def _register(self, job: Job) -> None:
+        self.jobs[job.id] = job
+        while len(self.jobs) > self.max_jobs:
+            # evict the oldest finished job
+            for jid, j in self.jobs.items():
+                if j.status in TERMINAL:
+                    del self.jobs[jid]
+                    break
+            else:
+                break
+
+    async def _run_job(self, job: Job, inputs: Any, config: Any, ctx: Context) -> None:
+        job.status = "running"
+        job._push("progress", {"progress": 0.0, "message": "started"})
+        try:
+            outputs = await self._call(inputs, config, ctx)
+            if job.cancel_flag.is_set():
+                job.finish("cancelled")
+            else:
+                job.finish("succeeded", outputs=outputs)
+        except (Cancelled, asyncio.CancelledError):
+            job.finish("cancelled")
+        except ServiceError as e:
+            job.finish("failed", error=e.to_dict())
+        except Exception as e:  # noqa: BLE001
+            job.finish("failed", error={"code": "internal_error", "message": repr(e), "retryable": True})
+
+    def _get_job(self, job_id: str) -> Job:
+        job = self.jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, detail={"code": "job_not_found", "message": job_id})
+        return job
+
+    # -- app --------------------------------------------------------------------
+    @property
+    def app(self) -> FastAPI:
+        if self._app is None:
+            self._app = self._build_app()
+        return self._app
+
+    def _build_app(self) -> FastAPI:
+        app = FastAPI(title=self.title or self.name, version=self.version)
+
+        async def auth(request: Request) -> None:
+            if self.token and request.headers.get("authorization") != f"Bearer {self.token}":
+                raise HTTPException(401, detail={"code": "unauthorized", "message": "bad token"})
+
+        @app.exception_handler(ServiceError)
+        async def _service_error(_: Request, exc: ServiceError):
+            status = 400 if exc.code.startswith("invalid_") else 500
+            return JSONResponse({"status": "failed", "error": exc.to_dict()}, status_code=status)
+
+        @app.get("/health")
+        async def health():
+            return {"status": "ok"}
+
+        @app.get("/describe", dependencies=[Depends(auth)])
+        async def describe():
+            return self.manifest()
+
+        @app.post("/invoke", dependencies=[Depends(auth)])
+        async def invoke(body: dict):
+            inputs = self._parse(self.inputs, body.get("inputs"), "inputs")
+            config = self._parse(self.config, body.get("config"), "config")
+            if self.mode == "sync":
+                ctx = Context(body.get("context") or {}, None)
+                try:
+                    outputs = await self._call(inputs, config, ctx)
+                except ServiceError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    raise ServiceError(repr(e), code="internal_error", retryable=True)
+                return {"status": "succeeded", "outputs": outputs}
+            job = Job(id=uuid.uuid4().hex, loop=asyncio.get_running_loop())
+            ctx = Context(body.get("context") or {}, job)
+            self._register(job)
+            job.task = asyncio.create_task(self._run_job(job, inputs, config, ctx))
+            return JSONResponse({"status": "queued", "job_id": job.id}, status_code=202)
+
+        @app.get("/jobs/{job_id}", dependencies=[Depends(auth)])
+        async def get_job(job_id: str):
+            return self._get_job(job_id).snapshot()
+
+        @app.post("/jobs/{job_id}/cancel", dependencies=[Depends(auth)])
+        async def cancel_job(job_id: str):
+            job = self._get_job(job_id)
+            if job.status not in TERMINAL:
+                job.cancel_flag.set()
+                # coroutine handlers are interrupted; thread handlers must poll ctx.cancelled
+                if job.task and inspect.iscoroutinefunction(self._handler):
+                    job.task.cancel()
+                job.finish("cancelled")
+            return job.snapshot()
+
+        @app.get("/jobs/{job_id}/stream", dependencies=[Depends(auth)])
+        async def stream_job(job_id: str, request: Request):
+            job = self._get_job(job_id)
+            last = request.headers.get("last-event-id")
+            cursor = int(last) if last and last.isdigit() else 0
+            if request.query_params.get("from", "").isdigit():
+                cursor = int(request.query_params["from"])
+
+            async def gen():
+                nonlocal cursor
+                while True:
+                    waiter = job._changed
+                    while cursor < len(job.events):
+                        ev = job.events[cursor]
+                        cursor += 1
+                        yield f"id: {ev['id']}\nevent: {ev['event']}\ndata: {json.dumps(ev['data'])}\n\n"
+                        if ev["event"] in TERMINAL_EVENTS:
+                            return
+                    if await request.is_disconnected():
+                        return
+                    try:
+                        await asyncio.wait_for(waiter.wait(), timeout=15)
+                    except asyncio.TimeoutError:
+                        yield ": keep-alive\n\n"
+
+            return StreamingResponse(gen(), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+        return app
