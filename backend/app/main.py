@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -8,8 +9,9 @@ from sqlalchemy import func, select
 from . import db
 from .config import get_settings
 from .models import Role, User
-from .routers import auth, services, users, workflows
+from .routers import artifacts, auth, services, users, workflows
 from .security import hash_password
+from .storage import StorageError, get_storage
 
 log = logging.getLogger("flowforge")
 
@@ -25,11 +27,30 @@ async def bootstrap_admin() -> None:
             log.warning("created initial admin %s — change its password", s.admin_email)
 
 
+async def prepare_storage() -> None:
+    """Create the artifact bucket; storage may start after the API, so retry for a while."""
+    st = get_storage()
+    if st is None:
+        log.warning("file storage disabled: set FLOWFORGE_S3_ENDPOINT to enable artifacts")
+        return
+    for attempt in range(30):
+        try:
+            await st.ensure_bucket()
+            log.info("file storage ready (bucket %s)", st.bucket)
+            return
+        except StorageError as e:
+            if attempt == 29:
+                log.error("file storage unavailable: %s", e)
+            await asyncio.sleep(2)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await db.migrate()
     await bootstrap_admin()
+    task = asyncio.create_task(prepare_storage())
     yield
+    task.cancel()
 
 
 def create_app() -> FastAPI:
@@ -38,7 +59,7 @@ def create_app() -> FastAPI:
         CORSMiddleware, allow_origins=get_settings().cors_origins, allow_credentials=True,
         allow_methods=["*"], allow_headers=["*"],
     )
-    for r in (auth.router, users.router, services.router, workflows.router):
+    for r in (auth.router, users.router, services.router, workflows.router, artifacts.router):
         app.include_router(r, prefix="/api")
 
     @app.get("/api/health", tags=["meta"])

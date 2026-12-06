@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseBlock } from "../api";
-import { compatible, defaultValue, exampleValue, referencedNodes, renameRefs, schemaPaths, typeLabel, uniqueId } from "./schema";
+import { findArtifacts, compatible, defaultValue, exampleValue, referencedNodes, renameRefs, schemaPaths, typeLabel, uniqueId } from "./schema";
 
 const out = {
   type: "object",
@@ -28,6 +28,17 @@ describe("schema helpers", () => {
     expect(compatible({ type: "number" }, { type: "integer" })).toBe(false);
     expect(compatible({ type: "array", items: { type: "string" } }, { type: "array", items: { type: "integer" } })).toBe(false);
     expect(compatible({}, { type: "string" })).toBe(true);
+  });
+
+  it("treats files as their own type", () => {
+    const file = { type: "object", format: "artifact", properties: { $artifact: { type: "string" } } };
+    const img = { ...file, "x-content-type": "image/*" };
+    expect(typeLabel(file)).toBe("file");
+    expect(typeLabel({ anyOf: [img, { type: "null" }] })).toBe("file<image/*>");
+    expect(compatible(file, { type: "string" })).toBe(false);
+    expect(compatible({ ...file, "x-content-type": "image/png" }, img)).toBe(true);
+    expect(compatible({ ...file, "x-content-type": "application/pdf" }, img)).toBe(false);
+    expect(findArtifacts({ a: [{ $artifact: "s3://b/1" }], b: { $artifact: "s3://b/2" } }).map((x) => x.path)).toEqual(["a[0]", "b"]);
   });
 
   it("builds defaults and examples", () => {

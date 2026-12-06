@@ -34,6 +34,7 @@ async def api(tmp_path):
     adapter_http.MOUNTS.clear()
     adapter_http.MOUNTS["http://text-stats"] = httpx.ASGITransport(app=load_service("text_stats").app)
     adapter_http.MOUNTS["http://slow-counter"] = httpx.ASGITransport(app=load_service("slow_counter").app)
+    adapter_http.MOUNTS["http://gzip-file"] = httpx.ASGITransport(app=load_service("gzip_file").app)
 
     app = create_app()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api") as c:
@@ -51,3 +52,40 @@ async def login(c: httpx.AsyncClient, email="admin@test.io", password="admin-pas
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+def reset_settings():
+    from app import storage
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    storage._storage.cache_clear()
+
+
+@pytest.fixture(scope="session")
+def s3_server():
+    """An in-process S3 API (moto): the platform only speaks S3, so any implementation works."""
+    from moto.server import ThreadedMotoServer
+
+    server = ThreadedMotoServer(ip_address="127.0.0.1", port=0)
+    server.start()
+    host, port = server.get_host_and_port()
+    yield f"http://{host}:{port}"
+    server.stop()
+
+
+@pytest.fixture
+def s3(s3_server, monkeypatch):
+    """Enable file storage for one test, in a fresh bucket."""
+    import uuid
+
+    monkeypatch.setenv("FLOWFORGE_S3_ENDPOINT", s3_server)
+    monkeypatch.setenv("FLOWFORGE_S3_BUCKET", f"test-{uuid.uuid4().hex[:12]}")
+    monkeypatch.setenv("FLOWFORGE_S3_ACCESS_KEY", "testing")
+    monkeypatch.setenv("FLOWFORGE_S3_SECRET_KEY", "testing")
+    reset_settings()
+    from app.storage import get_storage
+
+    yield get_storage()
+    monkeypatch.undo()
+    reset_settings()

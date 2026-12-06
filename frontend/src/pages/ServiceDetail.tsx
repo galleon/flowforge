@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { api, readEvents, type JobStatus, type Service, type StreamEvent, type TestResult } from "../api";
 import { atLeast, canEdit, useAuth } from "../auth";
 import { JsonInput, SchemaForm, SchemaTable } from "../components/SchemaForm";
+import { OutputFiles } from "../components/Files";
 import { ErrorText, HealthDot, Icon, JsonView, ModeBadge, timeAgo, useLoad, useToast } from "../components/ui";
 import { defaultValue } from "../lib/schema";
 
@@ -224,6 +225,7 @@ function TestConsole({ service: s }: { service: Service }) {
             <JsonView value={outputs} />
           </div>
         )}
+        {outputs && <OutputFiles outputs={outputs} />}
         {run && run.events.length > 0 && (
           <div className="stack tight">
             <strong className="small-text">Events <span className="faint">({dataEvents.length} data)</span></strong>

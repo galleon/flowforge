@@ -6,7 +6,8 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 
 > **Status: step 2 of 5.** Users and roles, the service contract, the service registry, the native
 > adapter, the Python SDK and two demo services (step 1), plus the web UI: service catalogue and
-> test console, visual workflow editor with typed JMESPath mappings, and workflow versions (step 2).
+> test console, visual workflow editor with typed JMESPath mappings, and workflow versions (step 2),
+> and files as service inputs and outputs, stored over the S3 API (SeaweedFS by default).
 > Running workflows (Temporal) and the other adapters come next (see Roadmap).
 
 ## Architecture
@@ -23,7 +24,7 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 └──────┬───────────────────────────────┬────────────────────────────────┘
        │ SQLAlchemy                     │ Temporal (step 3)
    PostgreSQL                     workers ─ call services via adapters ─▶ remote services
-                                                                         MinIO (artifacts)
+                                                                         S3 API: SeaweedFS (files)
 ```
 
 - **Service contract**: [`docs/service-contract.md`](docs/service-contract.md). It covers the manifest
@@ -35,6 +36,9 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
   Node inputs are JMESPath expressions over `{params, nodes.<id>.outputs, item}`. The validator checks
   the graph at design time: cycles, required inputs, references to nodes that are not upstream,
   JMESPath syntax, and source/target JSON Schema type compatibility.
+- **Files** (`backend/app/storage.py`): services exchange artifact references
+  (`{"$artifact": "s3://…"}`); the bytes live in any S3-compatible store. Services get pre-signed
+  URLs, browsers go through the API. See the contract, *Files (artifacts)*.
 - **UI** (`frontend/`): React, TypeScript, Vite and React Flow.
 
 ## Quick start (Docker Compose)
@@ -46,7 +50,9 @@ docker compose up -d --build
 
 - **UI: http://localhost:3000** (log in with `FLOWFORGE_ADMIN_EMAIL` / `FLOWFORGE_ADMIN_PASSWORD`)
 - API and Swagger UI: http://localhost:8000/docs (log in, then use **Authorize** with the token)
-- Demo services: `text-stats` (sync) on :8101 and `slow-counter` (stream) on :8102
+- Demo services: `text-stats` (sync) on :8101, `slow-counter` (stream) on :8102 and
+  `gzip-file` (file in, file out) on :8103
+- File storage: SeaweedFS, reachable only inside the compose network (S3 API on `seaweedfs:8333`)
 
 Register the demo services from the UI (**Services → Register service**, URL `http://text-stats:8000`
 and `http://slow-counter:8000`), or with curl. Inside the compose network they are reachable by name:
@@ -93,6 +99,9 @@ app = svc.app        # uvicorn mymodule:app
 - `mode="async"` or `"stream"`: `invoke` returns a job. Use `ctx.progress(0.4, "msg")`,
   `ctx.emit(chunk)` (stream), `ctx.log("…")` and `ctx.cancelled` / `ctx.check_cancelled()`.
 - Raise `ServiceError(message, code=…, retryable=True)` for structured errors.
+- Files: declare fields with the `Artifact` type, read them with `ctx.read_artifact(ref)` and
+  produce them with `ctx.write_artifact(data, filename, content_type)` (async: `aread_artifact`,
+  `awrite_artifact`). See `services/gzip_file/app.py`.
 - Pass `token="…"` to require a bearer token. Register it on the platform with `auth_token`, which is stored encrypted.
 - `sdk/` is pip-installable: `pip install ./sdk`. `services/Dockerfile` is a generic image for SDK services.
 
@@ -127,6 +136,9 @@ given per workflow instance (step 3).
 | `POST /api/workflows` | editor+ |
 | `PATCH`, `DELETE`, `PUT …/draft`, `POST …/versions` (publish), `POST …/versions/{n}/restore` | owner or admin |
 
+| `POST /api/artifacts` (multipart upload, returns an artifact reference) | editor+ |
+| `POST /api/artifacts/link` (short-lived download link) | viewer+ |
+
 A service used by a workflow (draft or any version) cannot be deleted.
 
 Roles are **admin** (everything, including users), **editor** (creates services and workflows, and edits its own) and **viewer** (read-only).
@@ -154,6 +166,6 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
 2. ✅ React UI: service catalogue and test console, visual workflow editor (React Flow),
    schema-aware JMESPath mapping between nodes, workflow versions. Alembic migrations.
 3. Instances (input parameters + config + encrypted secrets) and execution on **Temporal**:
-   DAG, conditions, loops, parallel branches, retries, crash recovery. MinIO artifacts.
+   DAG, conditions, loops, parallel branches, retries, crash recovery.
 4. Streaming between nodes (Redis Streams to WebSocket), cron schedules, run history, per-node logs.
 5. Adapters: `rest` (OpenAPI), `docker`, `mcp`, `grpc`, `python` (sandboxed container, no network by default).

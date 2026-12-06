@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import invocation
 from ..adapters import AdapterError, ServiceTarget, adapter_config_schema, adapter_kinds, build_adapter
 from ..contract import Manifest, validate_instance
 from ..db import get_db
@@ -222,23 +223,31 @@ async def test_invoke(service_id: uuid.UUID, body: TestInvokeIn, db: AsyncSessio
     errors += [f"config.{e}" for e in validate_instance(s.manifest.get("config_schema"), body.config)]
     if errors:
         raise HTTPException(422, detail={"code": "invalid_inputs", "errors": errors})
-    context = {"run_id": f"test-{uuid.uuid4().hex[:12]}", "node_id": "test", "attempt": 1, "user": user.email}
+    run_id = f"test-{uuid.uuid4().hex[:12]}"
+    try:
+        inputs, artifacts = await invocation.prepare(body.inputs, run_id, "test")
+    except invocation.InvalidArtifact as e:
+        raise HTTPException(422, detail={"code": "invalid_artifact", "message": str(e)})
+    context = {"run_id": run_id, "node_id": "test", "attempt": 1, "user": user.email, "artifacts": artifacts}
     t0 = time.perf_counter()
     try:
-        res = await adapter_for(s).invoke(body.inputs, body.config, context)
+        res = await adapter_for(s).invoke(inputs, body.config, context)
     except AdapterError as e:
         raise adapter_error(e)
     ms = int((time.perf_counter() - t0) * 1000)
-    warnings = validate_instance(s.manifest.get("output_schema"), res.outputs) if res.outputs is not None else []
-    return TestInvokeOut(status=res.status, outputs=res.outputs, job_id=res.job_id, output_warnings=warnings, duration_ms=ms)
+    outputs = invocation.strip_urls(res.outputs)
+    warnings = validate_instance(s.manifest.get("output_schema"), outputs) if outputs is not None else []
+    warnings += await invocation.check_outputs(outputs, body.inputs, artifacts.get("prefix"))
+    return TestInvokeOut(status=res.status, outputs=outputs, job_id=res.job_id, output_warnings=warnings, duration_ms=ms)
 
 
 @router.get("/{service_id}/jobs/{job_id}")
 async def job_status(service_id: uuid.UUID, job_id: str, db: AsyncSession = Depends(get_db), _: User = Depends(current_user)):
     try:
-        return (await adapter_for(await get_service(db, service_id)).get_job(job_id)).__dict__
+        st = (await adapter_for(await get_service(db, service_id)).get_job(job_id)).__dict__
     except AdapterError as e:
         raise adapter_error(e)
+    return {**st, "outputs": invocation.strip_urls(st.get("outputs"))}
 
 
 @router.post("/{service_id}/jobs/{job_id}/cancel")

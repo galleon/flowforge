@@ -36,6 +36,9 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ValidationError
 
+from . import artifacts as _art
+from .artifacts import Artifact
+
 CONTRACT_VERSION = "1"
 Mode = Literal["sync", "async", "stream"]
 TERMINAL = {"succeeded", "failed", "cancelled"}
@@ -163,10 +166,25 @@ class Context:
         if self._job:
             self._job.push("log", {"level": level, "message": message})
 
+    # -- files ------------------------------------------------------------------
+    def read_artifact(self, artifact: Artifact | dict) -> bytes:
+        """Download an input file (blocking: use aread_artifact in coroutine handlers)."""
+        return _art.read(artifact)
+
+    async def aread_artifact(self, artifact: Artifact | dict) -> bytes:
+        return await _art.aread(artifact)
+
+    def write_artifact(self, data: bytes, filename: str, content_type: str | None = None) -> Artifact:
+        """Upload an output file and return its reference, to put in the outputs."""
+        return _art.write(self.artifacts, data, filename, content_type)
+
+    async def awrite_artifact(self, data: bytes, filename: str, content_type: str | None = None) -> Artifact:
+        return await _art.awrite(self.artifacts, data, filename, content_type)
+
 
 def _jsonable(value: Any) -> Any:
     if isinstance(value, BaseModel):
-        return value.model_dump(mode="json")
+        return value.model_dump(mode="json", by_alias=True)
     return value
 
 

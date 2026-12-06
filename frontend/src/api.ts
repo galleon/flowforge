@@ -280,3 +280,39 @@ export function parseBlock(block: string): StreamEvent | null {
   const raw = data.join("\n");
   return { id, event, data: safeJson(raw) };
 }
+
+// --------------------------------------------------------------------------- files
+export interface ArtifactRef {
+  $artifact: string;
+  filename?: string;
+  content_type?: string;
+  size?: number;
+}
+
+/** Upload a file through the API (XHR for progress). Resolves to its artifact reference. */
+export function uploadFile(file: File, onProgress?: (fraction: number) => void, signal?: AbortSignal): Promise<ArtifactRef> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/artifacts");
+    const t = getToken();
+    if (t) xhr.setRequestHeader("Authorization", `Bearer ${t}`);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
+    xhr.onload = () => {
+      const data = safeJson(xhr.responseText) as any;
+      if (xhr.status === 401) unauthorized.dispatchEvent(new Event("unauthorized"));
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new ApiError(xhr.status, data?.detail ?? xhr.responseText));
+    };
+    xhr.onerror = () => reject(new ApiError(0, "network error during upload"));
+    xhr.onabort = () => reject(new ApiError(0, "upload cancelled"));
+    signal?.addEventListener("abort", () => xhr.abort());
+    const form = new FormData();
+    form.append("file", file);
+    xhr.send(form);
+  });
+}
+
+/** A short-lived URL to show or download an artifact. */
+export async function artifactLink(ref: ArtifactRef): Promise<string> {
+  return (await api.post<{ url: string }>("/artifacts/link", { ref })).url;
+}
