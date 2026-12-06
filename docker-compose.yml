@@ -25,6 +25,13 @@ services:
       postgres:
         condition: service_healthy
 
+  ui:
+    build: ./frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - api
+
   # ---- demo services (SDK-based) -------------------------------------------
   text-stats:
     build:

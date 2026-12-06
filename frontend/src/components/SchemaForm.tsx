@@ -1,0 +1,206 @@
+// A form generated from a JSON Schema: covers the shapes services usually declare
+// (primitives, enums, nested objects, arrays) and falls back to a JSON editor otherwise.
+import { useEffect, useState } from "react";
+import type { JSONSchema } from "../api";
+import { defaultValue, isRequired, properties, typeLabel, types } from "../lib/schema";
+import { Icon } from "./ui";
+
+interface Props {
+  schema: JSONSchema | null | undefined;
+  value: any;
+  onChange: (v: any) => void;
+  disabled?: boolean;
+  /** Property names rendered read-only with a note instead of an input. */
+  hidden?: Set<string>;
+  hiddenNote?: string;
+}
+
+export function SchemaForm({ schema, value, onChange, disabled, hidden, hiddenNote }: Props) {
+  const props = properties(schema);
+  if (!props.length) return <p className="muted small-text">No fields.</p>;
+  const obj = value && typeof value === "object" ? value : {};
+  return (
+    <div className="schema-form">
+      {props.map(([name, prop]) => (
+        <Field
+          key={name}
+          name={name}
+          schema={prop}
+          required={isRequired(schema, name)}
+          value={obj[name]}
+          disabled={disabled || hidden?.has(name)}
+          note={hidden?.has(name) ? hiddenNote : undefined}
+          onChange={(v) => {
+            const next = { ...obj };
+            if (v === undefined) delete next[name];
+            else next[name] = v;
+            onChange(next);
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function Field(props: {
+  name: string;
+  schema: JSONSchema;
+  required: boolean;
+  value: any;
+  disabled?: boolean;
+  note?: string;
+  onChange: (v: any) => void;
+}) {
+  const { name, schema, required } = props;
+  return (
+    <div className="field">
+      <div className="field-label" style={{ marginBottom: 5 }}>
+        <span>{schema.title ?? name}</span>
+        {required && <span className="req" title="required">*</span>}
+        <span className="type">{typeLabel(schema)}</span>
+      </div>
+      {props.note ? <p className="field-help">{props.note}</p> : <Input {...props} />}
+      {schema.description && <p className="field-help" style={{ marginTop: 4 }}>{schema.description}</p>}
+    </div>
+  );
+}
+
+function Input({ schema, value, onChange, disabled, name }: { schema: JSONSchema; value: any; onChange: (v: any) => void; disabled?: boolean; name: string }) {
+  const t = (types(schema) ?? []).filter((x) => x !== "null");
+  const kind = t.length === 1 ? t[0] : schema.properties ? "object" : null;
+
+  if (Array.isArray(schema.enum)) {
+    return (
+      <select value={value === undefined ? "" : JSON.stringify(value)} disabled={disabled}
+        onChange={(e) => onChange(e.target.value === "" ? undefined : JSON.parse(e.target.value))}>
+        <option value="">—</option>
+        {schema.enum.map((v: unknown) => (
+          <option key={JSON.stringify(v)} value={JSON.stringify(v)}>{String(v)}</option>
+        ))}
+      </select>
+    );
+  }
+  switch (kind) {
+    case "string": {
+      const secret = schema.format === "password" || schema["x-secret"];
+      const short = secret || schema.format || (schema.maxLength && schema.maxLength <= 120);
+      return short ? (
+        <input type={secret ? "password" : "text"} value={value ?? ""} disabled={disabled} aria-label={name}
+          placeholder={schema.examples?.[0] ?? ""} onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value)} />
+      ) : (
+        <textarea rows={2} value={value ?? ""} disabled={disabled} aria-label={name}
+          placeholder={schema.examples?.[0] ?? ""} onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value)} />
+      );
+    }
+    case "integer":
+    case "number":
+      return (
+        <input type="number" step={kind === "integer" ? 1 : "any"} value={value ?? ""} disabled={disabled} aria-label={name}
+          min={schema.minimum} max={schema.maximum} placeholder={schema.default !== undefined ? String(schema.default) : ""}
+          onChange={(e) => onChange(e.target.value === "" ? undefined : Number(e.target.value))} />
+      );
+    case "boolean":
+      return (
+        <label className="row small-text">
+          <input type="checkbox" checked={!!value} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+          {value ? "true" : "false"}
+        </label>
+      );
+    case "object":
+      if (properties(schema).length) {
+        return (
+          <div className="schema-object">
+            <SchemaForm schema={schema} value={value ?? {}} disabled={disabled}
+              onChange={(v) => onChange(Object.keys(v).length ? v : undefined)} />
+          </div>
+        );
+      }
+      break;
+    case "array": {
+      const items = schema.items as JSONSchema | undefined;
+      const itemKind = types(items)?.[0];
+      if (items && itemKind && itemKind !== "array") {
+        const list: any[] = Array.isArray(value) ? value : [];
+        const set = (next: any[]) => onChange(next.length ? next : undefined);
+        return (
+          <div className="stack tight">
+            {list.map((item, i) => (
+              <div key={i} className="array-item">
+                <Input schema={items} value={item} disabled={disabled} name={`${name}[${i}]`}
+                  onChange={(v) => set(list.map((x, j) => (j === i ? v : x)))} />
+                <button className="ghost icon" disabled={disabled} aria-label="Remove item"
+                  onClick={() => set(list.filter((_, j) => j !== i))}>
+                  <Icon name="x" />
+                </button>
+              </div>
+            ))}
+            <div>
+              <button className="small" disabled={disabled} onClick={() => set([...list, defaultValue(items) ?? (itemKind === "object" ? {} : undefined)])}>
+                <Icon name="plus" size={14} /> Add item
+              </button>
+            </div>
+          </div>
+        );
+      }
+      break;
+    }
+  }
+  return <JsonInput value={value} onChange={onChange} disabled={disabled} />;
+}
+
+/** Free JSON editing, committed only when the text parses. */
+export function JsonInput({ value, onChange, disabled, rows = 4 }: { value: any; onChange: (v: any) => void; disabled?: boolean; rows?: number }) {
+  const [text, setText] = useState(() => (value === undefined ? "" : JSON.stringify(value, null, 2)));
+  const [bad, setBad] = useState(false);
+  useEffect(() => {
+    // Follow outside changes unless the user is mid-edit with invalid JSON.
+    if (!bad) setText(value === undefined ? "" : JSON.stringify(value, null, 2));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(value)]);
+  return (
+    <div className="stack tight">
+      <textarea className="code-input" rows={rows} value={text} disabled={disabled}
+        onChange={(e) => {
+          setText(e.target.value);
+          if (!e.target.value.trim()) {
+            setBad(false);
+            onChange(undefined);
+            return;
+          }
+          try {
+            onChange(JSON.parse(e.target.value));
+            setBad(false);
+          } catch {
+            setBad(true);
+          }
+        }} />
+      {bad && <span className="error-text small-text">Not valid JSON yet</span>}
+    </div>
+  );
+}
+
+/** Read-only table of a schema's top-level fields. */
+export function SchemaTable({ schema }: { schema: JSONSchema | null | undefined }) {
+  const props = properties(schema);
+  if (!props.length) return <p className="muted small-text">None.</p>;
+  return (
+    <table className="field-table">
+      <tbody>
+        {props.map(([name, p]) => (
+          <tr key={name}>
+            <td>
+              <code>{name}</code>
+              {isRequired(schema, name) && <span className="req"> *</span>}
+            </td>
+            <td><span className="type">{typeLabel(p)}</span></td>
+            <td className="muted small-text">
+              {p.description}
+              {p.default !== undefined && <span className="faint"> (default {JSON.stringify(p.default)})</span>}
+              {(p["x-secret"] || p.format === "password") && <span className="badge warn" style={{ marginLeft: 6 }}>secret</span>}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}

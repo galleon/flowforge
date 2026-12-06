@@ -4,14 +4,15 @@ A web platform to register services (local or remote), assemble them into workfl
 instantiate and run those workflows. Think n8n, but built around a **typed service contract**
 so that any kind of service (REST API, container, MCP tool, gRPC, Python code) plugs in the same way.
 
-> **Status: step 1 of 5.** Backend foundations: users and roles, the service contract, the
-> service registry, the native adapter and the Python SDK, plus two demo services.
-> The workflow editor, the Temporal execution engine and the other adapters come next (see Roadmap).
+> **Status: step 2 of 5.** Users and roles, the service contract, the service registry, the native
+> adapter, the Python SDK and two demo services (step 1), plus the web UI: service catalogue and
+> test console, visual workflow editor with typed JMESPath mappings, and workflow versions (step 2).
+> Running workflows (Temporal) and the other adapters come next (see Roadmap).
 
 ## Architecture
 
 ```
-            ┌──────────── React UI (step 2) ────────────┐
+            ┌──────────────── React UI ─────────────────┐
             │  service catalogue · workflow editor · runs │
             └───────────────────────┬────────────────────┘
                                     │ REST + SSE / WebSocket
@@ -30,6 +31,11 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
   (`/describe`, `/invoke`, `/jobs/{id}`, `/jobs/{id}/stream`, `/jobs/{id}/cancel`, `/health`).
 - **SDK** (`sdk/flowforge_sdk`): write a compliant service in ~20 lines with Pydantic models.
 - **Adapters** (`backend/app/adapters`): each adapter makes one kind of service look like the contract.
+- **Workflows** (`backend/app/workflow.py`): a DAG of nodes, each pinned to a service `name@version`.
+  Node inputs are JMESPath expressions over `{params, nodes.<id>.outputs, item}`. The validator checks
+  the graph at design time: cycles, required inputs, references to nodes that are not upstream,
+  JMESPath syntax, and source/target JSON Schema type compatibility.
+- **UI** (`frontend/`): React, TypeScript, Vite and React Flow.
 
 ## Quick start (Docker Compose)
 
@@ -38,10 +44,12 @@ cp .env.example .env          # set FLOWFORGE_SECRET_KEY and the admin password
 docker compose up -d --build
 ```
 
+- **UI: http://localhost:3000** (log in with `FLOWFORGE_ADMIN_EMAIL` / `FLOWFORGE_ADMIN_PASSWORD`)
 - API and Swagger UI: http://localhost:8000/docs (log in, then use **Authorize** with the token)
 - Demo services: `text-stats` (sync) on :8101 and `slow-counter` (stream) on :8102
 
-Register the demo services. Inside the compose network they are reachable by name:
+Register the demo services from the UI (**Services → Register service**, URL `http://text-stats:8000`
+and `http://slow-counter:8000`), or with curl. Inside the compose network they are reachable by name:
 
 ```bash
 TOKEN=$(curl -s localhost:8000/api/auth/login -H 'content-type: application/json' \
@@ -88,7 +96,22 @@ app = svc.app        # uvicorn mymodule:app
 - Pass `token="…"` to require a bearer token. Register it on the platform with `auth_token`, which is stored encrypted.
 - `sdk/` is pip-installable: `pip install ./sdk`. `services/Dockerfile` is a generic image for SDK services.
 
-## API overview (step 1)
+## Building a workflow
+
+1. **Workflows → New workflow**, then add run parameters in the right panel (e.g. `text: string`).
+2. Drag services from the palette onto the canvas (or double-click them). An input whose name
+   matches a parameter is pre-mapped to `params.<name>`.
+3. Click a node to map its inputs. Suggestions list the parameters and the outputs of every node
+   that can feed it, with their types; mismatches are shown in red. Picking an output from a node
+   that is not connected yet adds the edge. **Preview with sample data** evaluates the expression
+   on data generated from the schemas.
+4. **Save** (⌘S) keeps the draft, even with errors. **Publish** freezes it as an immutable version
+   once there are no errors. **Versions** lets you view an old version or restore it into the draft.
+
+Secret config fields (`x-secret` / `format: password`) cannot be stored in a workflow: they are
+given per workflow instance (step 3).
+
+## API overview
 
 | Endpoint | Role |
 |---|---|
@@ -99,6 +122,12 @@ app = svc.app        # uvicorn mymodule:app
 | `PATCH`, `DELETE`, `POST …/refresh` on a service | owner or admin |
 | `POST /api/services/{id}/test`, `…/jobs/{job}/cancel` | editor+ |
 | `GET …/jobs/{job}`, `GET …/jobs/{job}/stream` (SSE relay), `POST …/health` | viewer+ |
+| `GET /api/workflows`, `GET /api/workflows/{id}`, `…/versions`, `…/versions/{n}` | viewer+ |
+| `POST /api/workflows/validate`, `POST /api/workflows/mapping/evaluate` (JMESPath preview) | viewer+ |
+| `POST /api/workflows` | editor+ |
+| `PATCH`, `DELETE`, `PUT …/draft`, `POST …/versions` (publish), `POST …/versions/{n}/restore` | owner or admin |
+
+A service used by a workflow (draft or any version) cannot be deleted.
 
 Roles are **admin** (everything, including users), **editor** (creates services and workflows, and edits its own) and **viewer** (read-only).
 The first admin is created at start-up from `FLOWFORGE_ADMIN_EMAIL` / `FLOWFORGE_ADMIN_PASSWORD`.
@@ -109,12 +138,20 @@ The first admin is created at start-up from `FLOWFORGE_ADMIN_EMAIL` / `FLOWFORGE
 pip install -r backend/requirements-dev.txt -e sdk
 cd sdk && pytest -q           # SDK + demo services
 cd backend && pytest -q       # API (SQLite, demo services mounted in-process)
+
+cd frontend && npm install
+npm run dev                   # http://localhost:5173, /api proxied to localhost:8000 (FLOWFORGE_API to change)
+npm test && npm run build     # unit tests, then type-check and production build
 ```
+
+**Migrations** (Alembic, `backend/migrations`). The API runs `upgrade head` at start-up. A database
+created by step 1 (no `alembic_version` table) is stamped at the baseline revision first.
+After changing `app/models.py`: `cd backend && alembic revision --autogenerate -m "…"`.
 
 ## Roadmap
 
 1. ✅ Foundations: auth, service contract, registry, native adapter, SDK, demo services
-2. React UI: service catalogue and test console, visual workflow editor (React Flow),
+2. ✅ React UI: service catalogue and test console, visual workflow editor (React Flow),
    schema-aware JMESPath mapping between nodes, workflow versions. Alembic migrations.
 3. Instances (input parameters + config + encrypted secrets) and execution on **Temporal**:
    DAG, conditions, loops, parallel branches, retries, crash recovery. MinIO artifacts.

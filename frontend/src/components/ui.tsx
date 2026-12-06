@@ -1,0 +1,153 @@
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import type { Mode } from "../api";
+
+// ------------------------------------------------------------------------- badges
+export function ModeBadge({ mode }: { mode: Mode }) {
+  return <span className={`badge ${mode}`}>{mode}</span>;
+}
+
+export function HealthDot({ health }: { health: string | null }) {
+  const label = health === "ok" ? "healthy" : health === "down" ? "unreachable" : "not checked";
+  return <span className={`dot ${health ?? ""}`} title={label} aria-label={label} />;
+}
+
+export function JsonView({ value }: { value: unknown }) {
+  return <pre className="json">{JSON.stringify(value, null, 2)}</pre>;
+}
+
+export function ErrorText({ error }: { error: unknown }) {
+  if (!error) return null;
+  return <p className="error-text small-text">{error instanceof Error ? error.message : String(error)}</p>;
+}
+
+export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="panel empty">
+      <strong>{title}</strong>
+      {children}
+    </div>
+  );
+}
+
+export function timeAgo(iso: string | null | undefined): string {
+  if (!iso) return "never";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+// ------------------------------------------------------------------------- dialog
+export function Dialog(props: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+  wide?: boolean;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && props.onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [props.onClose]);
+  return (
+    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div className="panel dialog" role="dialog" aria-label={props.title} style={props.wide ? { width: "min(760px, 100%)" } : undefined}>
+        <div className="panel-head">
+          <h2>{props.title}</h2>
+          <span className="spacer" />
+          <button className="ghost icon" onClick={props.onClose} aria-label="Close">
+            <Icon name="x" />
+          </button>
+        </div>
+        <div className="panel-body">{props.children}</div>
+        {props.footer && <div className="dialog-foot">{props.footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------------- toasts
+interface Toast {
+  id: number;
+  text: string;
+  kind: "info" | "error";
+}
+const ToastCtx = createContext<(text: string, kind?: Toast["kind"]) => void>(() => {});
+export const useToast = () => useContext(ToastCtx);
+
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const push = useCallback((text: string, kind: Toast["kind"] = "info") => {
+    const id = Math.random();
+    setToasts((t) => [...t, { id, text, kind }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === "error" ? 7000 : 3000);
+  }, []);
+  return (
+    <ToastCtx.Provider value={push}>
+      {children}
+      <div className="toast-wrap" role="status">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.kind}`}>
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </ToastCtx.Provider>
+  );
+}
+
+// -------------------------------------------------------------------------- icons
+const PATHS: Record<string, string> = {
+  services: "M4 5h16v5H4zM4 14h16v5H4zM7.5 7.5h.01M7.5 16.5h.01",
+  workflows: "M6 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM18 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6 8v3a3 3 0 0 0 3 3h6a3 3 0 0 1 3 3",
+  users: "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 7.5M22 21a7 7 0 0 0-4-6.3",
+  account: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0",
+  logout: "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h11",
+  plus: "M12 5v14M5 12h14",
+  x: "M6 6l12 12M18 6L6 18",
+  play: "M7 5l12 7-12 7z",
+  stop: "M6 6h12v12H6z",
+  refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
+  heart: "M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z",
+  trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
+  save: "M5 4h11l3 3v13H5zM8 4v5h7V4M8 14h8v6H8z",
+  upload: "M12 16V4M7 9l5-5 5 5M5 20h14",
+  history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2",
+  check: "M5 12l5 5 9-10",
+  alert: "M12 8v5M12 16.5h.01M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6A2 2 0 0 0 22 18L13.7 3.9a2 2 0 0 0-3.4 0z",
+  link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+  eye: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  sliders: "M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4",
+};
+
+export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={PATHS[name] ?? ""} />
+    </svg>
+  );
+}
+
+// ------------------------------------------------------------------- data loading
+export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
+  const [data, setData] = useState<T | undefined>();
+  const [error, setError] = useState<unknown>();
+  const [loading, setLoading] = useState(true);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    load()
+      .then((d) => live && (setData(d), setError(undefined)))
+      .catch((e) => live && setError(e))
+      .finally(() => live && setLoading(false));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, tick]);
+  return { data, error, loading, reload: () => setTick((t) => t + 1), setData };
+}

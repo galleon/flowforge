@@ -10,3 +10,4 @@ jmespath>=1.0
 bcrypt>=4.1
 PyJWT>=2.8
 cryptography>=42
+alembic>=1.13

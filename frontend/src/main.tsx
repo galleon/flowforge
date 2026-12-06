@@ -1,0 +1,73 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider, useLocation } from "react-router";
+import "@xyflow/react/dist/style.css";
+import "./styles.css";
+import { AuthProvider, atLeast, useAuth } from "./auth";
+import { Icon, ToastProvider } from "./components/ui";
+import { Account } from "./pages/Account";
+import { Login } from "./pages/Login";
+import { ServiceDetail } from "./pages/ServiceDetail";
+import { Services } from "./pages/Services";
+import { Users } from "./pages/Users";
+import { WorkflowEditor } from "./pages/WorkflowEditor";
+import { Workflows } from "./pages/Workflows";
+
+function Shell() {
+  const { user, ready, logout } = useAuth();
+  const location = useLocation();
+  if (!ready) return null;
+  if (!user) return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  return (
+    <div className="shell">
+      <nav className="sidebar" aria-label="Main">
+        <div className="brand">
+          <span className="brand-mark">F</span> Flowforge
+        </div>
+        <NavLink to="/services" className="nav-link"><Icon name="services" /> Services</NavLink>
+        <NavLink to="/workflows" className="nav-link"><Icon name="workflows" /> Workflows</NavLink>
+        {atLeast(user, "admin") && <NavLink to="/users" className="nav-link"><Icon name="users" /> Users</NavLink>}
+        <div className="sidebar-foot">
+          <div className="whoami">
+            <strong>{user.full_name || user.email}</strong>
+            {user.role}
+          </div>
+          <NavLink to="/account" className="nav-link"><Icon name="account" /> Account</NavLink>
+          <button className="nav-link ghost" style={{ width: "100%", justifyContent: "flex-start", height: "auto" }} onClick={logout}>
+            <Icon name="logout" /> Sign out
+          </button>
+        </div>
+      </nav>
+      <main className="main">
+        <Outlet />
+      </main>
+    </div>
+  );
+}
+
+const router = createBrowserRouter([
+  { path: "/login", element: <Login /> },
+  {
+    element: <Shell />,
+    children: [
+      { index: true, element: <Navigate to="/services" replace /> },
+      { path: "/services", element: <Services /> },
+      { path: "/services/:id", element: <ServiceDetail /> },
+      { path: "/workflows", element: <Workflows /> },
+      { path: "/workflows/:id", element: <WorkflowEditor /> },
+      { path: "/users", element: <Users /> },
+      { path: "/account", element: <Account /> },
+      { path: "*", element: <Navigate to="/services" replace /> },
+    ],
+  },
+]);
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <ToastProvider>
+      <AuthProvider>
+        <RouterProvider router={router} />
+      </AuthProvider>
+    </ToastProvider>
+  </StrictMode>,
+);

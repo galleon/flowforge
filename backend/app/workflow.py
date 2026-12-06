@@ -1,0 +1,454 @@
+"""Workflow graph format and design-time validation.
+
+A graph is a DAG of nodes. Each node calls one registered service (pinned by id, i.e. by
+name@version). Node inputs are JMESPath expressions evaluated on the run context
+(see docs/service-contract.md §5):
+
+    {"params": {...}, "nodes": {"<node_id>": {"outputs": {...}}}, "item": ...}
+
+Validation never raises: it returns a list of issues. Errors block publishing a version;
+warnings are shown in the editor but do not block.
+"""
+from __future__ import annotations
+
+import uuid
+from collections import defaultdict
+from dataclasses import asdict, dataclass
+from typing import Any, Literal
+
+import jmespath
+from jmespath.exceptions import JMESPathError
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from .contract import EMPTY_OBJECT, check_object_schema, secret_fields, validate_instance
+
+NODE_ID_PATTERN = r"^[a-z_][a-z0-9_]*$"  # a bare JMESPath identifier: nodes.<id>.outputs…
+CONTEXT_ROOTS = ("params", "nodes", "item")
+
+
+# ------------------------------------------------------------------------------ format
+class Position(BaseModel):
+    x: float = 0
+    y: float = 0
+
+
+class Node(BaseModel):
+    id: str = Field(pattern=NODE_ID_PATTERN, max_length=64)
+    service_id: uuid.UUID
+    # "name@version", filled in by the server so a version stays readable if the service goes away.
+    service: str | None = None
+    label: str = ""
+    position: Position = Field(default_factory=Position)
+    inputs: dict[str, str] = Field(default_factory=dict, description="input property -> JMESPath expression")
+    config: dict[str, Any] = Field(default_factory=dict, description="non-secret config defaults")
+
+
+class Edge(BaseModel):
+    source: str
+    target: str
+
+
+class Graph(BaseModel):
+    params_schema: dict = Field(default_factory=lambda: dict(EMPTY_OBJECT),
+                                description="JSON Schema of the workflow run parameters")
+    nodes: list[Node] = Field(default_factory=list)
+    edges: list[Edge] = Field(default_factory=list)
+    outputs: dict[str, str] = Field(default_factory=dict, description="workflow output -> JMESPath expression")
+
+    @field_validator("params_schema")
+    @classmethod
+    def _params(cls, v: dict) -> dict:
+        return check_object_schema(v, "params_schema")
+
+    @model_validator(mode="after")
+    def _dedupe_edges(self) -> "Graph":
+        seen, edges = set(), []
+        for e in self.edges:
+            if (e.source, e.target) not in seen:
+                seen.add((e.source, e.target))
+                edges.append(e)
+        self.edges = edges
+        return self
+
+
+@dataclass
+class Issue:
+    level: Literal["error", "warning"]
+    message: str
+    node_id: str | None = None
+    field: str | None = None  # "inputs.<name>", "config.<name>", "outputs.<name>", "edges", "params_schema"
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class ServiceInfo:
+    """What the validator needs to know about a service."""
+
+    ref: str  # name@version
+    input_schema: dict
+    output_schema: dict
+    config_schema: dict | None
+
+
+# ----------------------------------------------------------------------- schema helpers
+def _types(schema: Any) -> set[str] | None:
+    """The JSON types a schema allows, or None when unknown/unconstrained."""
+    if not isinstance(schema, dict):
+        return None
+    t = schema.get("type")
+    if isinstance(t, str):
+        return {t}
+    if isinstance(t, list) and t:
+        return set(t)
+    if "const" in schema:
+        return {_json_type(schema["const"])}
+    if "enum" in schema and schema["enum"]:
+        return {_json_type(v) for v in schema["enum"]}
+    return None
+
+
+def _json_type(v: Any) -> str:
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "boolean"
+    if isinstance(v, int):
+        return "integer"
+    if isinstance(v, float):
+        return "number"
+    if isinstance(v, str):
+        return "string"
+    if isinstance(v, list):
+        return "array"
+    return "object"
+
+
+def _describe(schema: Any) -> str:
+    t = _types(schema)
+    if not t:
+        return "any"
+    out = []
+    for x in sorted(t):
+        if x == "array" and isinstance(schema.get("items"), dict) and _types(schema["items"]):
+            out.append(f"array<{_describe(schema['items'])}>")
+        else:
+            out.append(x)
+    return " | ".join(out)
+
+
+def compatible(src: Any, dst: Any) -> bool:
+    """Can a value matching `src` be given where `dst` is expected? Unknown types pass."""
+    s, d = _types(src), _types(dst)
+    if s is None or d is None:
+        return True
+    for t in s - {"null"}:
+        if t in d or (t == "integer" and "number" in d):
+            continue
+        return False
+    if "array" in s and "array" in d and isinstance(src, dict) and isinstance(dst, dict):
+        return compatible(src.get("items"), dst.get("items"))
+    return True
+
+
+_FUNCTION_TYPES = {
+    "length": "integer", "to_string": "string", "join": "string", "type": "string",
+    "to_number": "number", "sum": "number", "avg": "number", "abs": "number", "ceil": "number", "floor": "number",
+    "contains": "boolean", "starts_with": "boolean", "ends_with": "boolean", "not_null": None,
+    "keys": "array", "values": "array", "sort": "array", "reverse": "array", "to_array": "array",
+}
+
+
+class _Missing:
+    def __init__(self, path: str):
+        self.path = path
+
+
+def _prop(schema: Any, name: str, path: str) -> Any:
+    if not isinstance(schema, dict):
+        return None
+    props = schema.get("properties")
+    if isinstance(props, dict) and name in props:
+        return props[name]
+    # Only report a missing field when the schema clearly closes the object.
+    if isinstance(props, dict) and schema.get("additionalProperties") is False:
+        return _Missing(path)
+    if isinstance(schema.get("additionalProperties"), dict):
+        return schema["additionalProperties"]
+    return None
+
+
+def _items(schema: Any) -> Any:
+    return schema.get("items") if isinstance(schema, dict) and isinstance(schema.get("items"), dict) else None
+
+
+def infer(ast: dict, schema: Any, path: str = "") -> Any:
+    """Infer the JSON Schema of a JMESPath AST applied to data matching `schema`.
+
+    Returns a schema dict, None (unknown) or _Missing (a field that cannot exist).
+    """
+    if isinstance(schema, _Missing):
+        return schema
+    kind, kids = ast.get("type"), ast.get("children") or []
+    if kind == "field":
+        return _prop(schema, ast["value"], f"{path}.{ast['value']}".lstrip("."))
+    if kind == "subexpression":
+        cur = schema
+        for k in kids:
+            cur = infer(k, cur, path)
+            if isinstance(cur, _Missing):
+                return cur
+            path = _extend(path, k)
+        return cur
+    if kind == "index_expression":
+        left = infer(kids[0], schema, path)
+        return left if isinstance(left, _Missing) else _items(left)
+    if kind == "index":
+        return _items(schema)
+    if kind == "projection":
+        left = infer(kids[0], schema, path)
+        if isinstance(left, _Missing):
+            return left
+        right = infer(kids[1], _items(left), _extend(path, kids[0]) + "[*]")
+        if isinstance(right, _Missing):
+            return right
+        return {"type": "array", "items": right} if right is not None else {"type": "array"}
+    if kind == "flatten":
+        left = infer(kids[0], schema, path)
+        if isinstance(left, _Missing) or left is None:
+            return left
+        inner = _items(left)
+        return {"type": "array", "items": _items(inner)} if _types(inner) == {"array"} else left
+    if kind in ("current", "identity"):
+        return schema
+    if kind == "literal":
+        return {"type": _json_type(ast.get("value"))}
+    if kind == "function_expression":
+        t = _FUNCTION_TYPES.get(ast.get("value"))
+        return {"type": t} if t else None
+    if kind in ("comparator", "and_expression", "or_expression", "not_expression"):
+        return {"type": "boolean"} if kind != "or_expression" else None
+    return None
+
+
+def _extend(path: str, ast: dict) -> str:
+    if ast.get("type") == "field":
+        return f"{path}.{ast['value']}".lstrip(".")
+    return path
+
+
+def referenced_nodes(ast: Any) -> set[str]:
+    """Node ids an expression reads (nodes.<id>…)."""
+    found: set[str] = set()
+
+    def walk(n: Any) -> None:
+        if not isinstance(n, dict):
+            return
+        kids = n.get("children") or []
+        if n.get("type") == "subexpression" and len(kids) >= 2:
+            a, b = kids[0], kids[1]
+            if a.get("type") == "field" and a.get("value") == "nodes" and b.get("type") == "field":
+                found.add(b["value"])
+        for k in kids:
+            walk(k)
+
+    walk(ast)
+    return found
+
+
+def root_fields(ast: Any) -> set[str]:
+    """The top-level context fields an expression starts from."""
+    roots: set[str] = set()
+
+    def walk(n: Any, at_root: bool) -> None:
+        if not isinstance(n, dict):
+            return
+        kind, kids = n.get("type"), n.get("children") or []
+        if kind == "field" and at_root:
+            roots.add(n["value"])
+        elif kind in ("subexpression", "index_expression", "projection", "flatten", "filter_projection"):
+            # Only the left-most child is evaluated against the context.
+            if kids:
+                walk(kids[0], at_root)
+        elif kind in ("function_expression", "comparator", "and_expression", "or_expression",
+                      "not_expression", "multi_select_list", "multi_select_dict", "key_val_pair", "pipe"):
+            for i, k in enumerate(kids):
+                walk(k, at_root and not (kind == "pipe" and i > 0))
+        elif kind == "expref":
+            return
+
+    walk(ast, True)
+    return roots
+
+
+# --------------------------------------------------------------------------- validation
+def context_schema(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> dict:
+    nodes = {}
+    for n in graph.nodes:
+        s = services.get(n.service_id)
+        nodes[n.id] = {"type": "object", "properties": {"outputs": s.output_schema if s else {}}}
+    return {
+        "type": "object",
+        "properties": {
+            "params": graph.params_schema,
+            "nodes": {"type": "object", "properties": nodes, "additionalProperties": False},
+            "item": {},
+        },
+    }
+
+
+def ancestors(graph: Graph) -> dict[str, set[str]]:
+    parents: dict[str, set[str]] = defaultdict(set)
+    for e in graph.edges:
+        parents[e.target].add(e.source)
+    memo: dict[str, set[str]] = {}
+
+    def up(n: str, seen: frozenset) -> set[str]:
+        if n in memo:
+            return memo[n]
+        out: set[str] = set()
+        for p in parents.get(n, ()):
+            if p in seen:
+                continue  # cycle, reported separately
+            out |= {p} | up(p, seen | {p})
+        memo[n] = out
+        return out
+
+    return {n.id: up(n.id, frozenset({n.id})) for n in graph.nodes}
+
+
+def find_cycle(graph: Graph) -> list[str] | None:
+    children: dict[str, list[str]] = defaultdict(list)
+    for e in graph.edges:
+        children[e.source].append(e.target)
+    state: dict[str, int] = {}
+    stack: list[str] = []
+
+    def dfs(n: str) -> list[str] | None:
+        state[n] = 1
+        stack.append(n)
+        for c in children.get(n, ()):
+            if state.get(c) == 1:
+                return stack[stack.index(c):] + [c]
+            if c not in state and (cyc := dfs(c)):
+                return cyc
+        stack.pop()
+        state[n] = 2
+        return None
+
+    for n in graph.nodes:
+        if n.id not in state and (cyc := dfs(n.id)):
+            return cyc
+    return None
+
+
+def topological_order(graph: Graph) -> list[str]:
+    indeg = {n.id: 0 for n in graph.nodes}
+    children: dict[str, list[str]] = defaultdict(list)
+    for e in graph.edges:
+        if e.source in indeg and e.target in indeg:
+            children[e.source].append(e.target)
+            indeg[e.target] += 1
+    ready = [n for n, d in indeg.items() if d == 0]
+    order = []
+    while ready:
+        n = ready.pop(0)
+        order.append(n)
+        for c in children[n]:
+            indeg[c] -= 1
+            if indeg[c] == 0:
+                ready.append(c)
+    return order
+
+
+def _check_expression(expr: str, *, ctx_schema: dict, target: Any, allowed_nodes: set[str] | None,
+                      node_ids: set[str], node_id: str | None, field: str) -> list[Issue]:
+    issues: list[Issue] = []
+
+    def add(level, msg):
+        issues.append(Issue(level, msg, node_id, field))
+
+    try:
+        ast = jmespath.compile(expr).parsed
+    except JMESPathError as e:
+        add("error", f"invalid JMESPath: {str(e).splitlines()[0]}")
+        return issues
+
+    for root in sorted(root_fields(ast) - set(CONTEXT_ROOTS)):
+        add("warning", f"'{root}' is not part of the context (use params, nodes or item); it evaluates to null")
+    if "item" in root_fields(ast):
+        add("warning", "'item' is only set inside loops (step 3)")
+
+    for ref in sorted(referenced_nodes(ast)):
+        if ref not in node_ids:
+            add("error", f"unknown node '{ref}'")
+        elif allowed_nodes is not None and ref not in allowed_nodes:
+            add("error", f"node '{ref}' is not upstream: connect it to this node with an edge")
+
+    inferred = infer(ast, ctx_schema)
+    if isinstance(inferred, _Missing):
+        if not any(i.level == "error" for i in issues):  # an unknown node is already reported
+            add("warning", f"'{inferred.path}' does not exist in the source schema")
+    elif target is not None and not compatible(inferred, target):
+        add("warning", f"type mismatch: expression gives {_describe(inferred)}, expected {_describe(target)}")
+    return issues
+
+
+def validate_graph(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> list[Issue]:
+    issues: list[Issue] = []
+    ids = [n.id for n in graph.nodes]
+    node_ids = set(ids)
+    for dup in sorted({i for i in ids if ids.count(i) > 1}):
+        issues.append(Issue("error", f"duplicate node id '{dup}'", dup))
+
+    for e in graph.edges:
+        for end in (e.source, e.target):
+            if end not in node_ids:
+                issues.append(Issue("error", f"edge {e.source} → {e.target} references unknown node '{end}'", None, "edges"))
+        if e.source == e.target:
+            issues.append(Issue("error", "a node cannot depend on itself", e.source, "edges"))
+    if cyc := find_cycle(graph):
+        issues.append(Issue("error", "cycle: " + " → ".join(cyc), cyc[0], "edges"))
+
+    ctx = context_schema(graph, services)
+    ups = ancestors(graph)
+
+    for n in graph.nodes:
+        svc = services.get(n.service_id)
+        if svc is None:
+            issues.append(Issue("error", f"service {n.service or n.service_id} is not registered", n.id))
+            continue
+        props = svc.input_schema.get("properties") or {}
+        closed = svc.input_schema.get("additionalProperties") is False
+        for name, expr in n.inputs.items():
+            if not expr.strip():
+                continue
+            if name not in props and closed:
+                issues.append(Issue("warning", f"'{name}' is not an input of {svc.ref}", n.id, f"inputs.{name}"))
+            issues += _check_expression(expr, ctx_schema=ctx, target=props.get(name), allowed_nodes=ups[n.id],
+                                        node_ids=node_ids, node_id=n.id, field=f"inputs.{name}")
+        for name in svc.input_schema.get("required") or []:
+            if not n.inputs.get(name, "").strip():
+                issues.append(Issue("error", f"required input '{name}' is not mapped", n.id, f"inputs.{name}"))
+
+        secrets = secret_fields(svc.config_schema)
+        for name in sorted(secrets & set(n.config)):
+            issues.append(Issue("error", f"'{name}' is a secret: set it on the workflow instance, not in the workflow",
+                                n.id, f"config.{name}"))
+        if svc.config_schema:
+            # Required config can still come from the instance (step 3): only check what is set.
+            relaxed = {k: v for k, v in svc.config_schema.items() if k != "required"}
+            for err in validate_instance(relaxed, {k: v for k, v in n.config.items() if k not in secrets}):
+                where, _, msg = err.partition(": ")
+                f = "config" if where == "(root)" else f"config.{where.split('/')[0]}"
+                issues.append(Issue("error", f"config {where}: {msg}", n.id, f))
+
+    for name, expr in graph.outputs.items():
+        issues += _check_expression(expr, ctx_schema=ctx, target=None, allowed_nodes=None,
+                                    node_ids=node_ids, node_id=None, field=f"outputs.{name}")
+    return issues
+
+
+def evaluate(expression: str, context: Any) -> Any:
+    return jmespath.search(expression, context)

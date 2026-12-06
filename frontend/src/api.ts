@@ -1,0 +1,282 @@
+// Typed client for the Flowforge API.
+
+export type Role = "admin" | "editor" | "viewer";
+export type Mode = "sync" | "async" | "stream";
+export type JSONSchema = Record<string, any>;
+
+export interface User {
+  id: string;
+  email: string;
+  full_name: string | null;
+  role: Role;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface ServiceSummary {
+  id: string;
+  name: string;
+  version: string;
+  title: string;
+  description: string;
+  mode: Mode;
+  tags: string[];
+  adapter: string;
+  last_health: string | null;
+}
+
+export interface Manifest {
+  name: string;
+  version: string;
+  title?: string;
+  description?: string;
+  mode: Mode;
+  input_schema: JSONSchema;
+  output_schema: JSONSchema;
+  config_schema?: JSONSchema | null;
+  tags?: string[];
+}
+
+export interface Service extends ServiceSummary {
+  adapter_config: Record<string, unknown>;
+  has_auth_token: boolean;
+  manifest: Manifest;
+  owner_id: string | null;
+  owner_email: string | null;
+  last_checked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdapterKind {
+  kind: string;
+  config_schema: JSONSchema;
+}
+
+export interface TestResult {
+  status: string;
+  outputs: Record<string, unknown> | null;
+  job_id: string | null;
+  output_warnings: string[];
+  duration_ms: number;
+}
+
+export interface JobStatus {
+  job_id: string;
+  status: string;
+  progress: number | null;
+  message: string | null;
+  outputs: Record<string, unknown> | null;
+  error: Record<string, unknown> | null;
+}
+
+export interface GraphNode {
+  id: string;
+  service_id: string;
+  service?: string | null;
+  label: string;
+  position: { x: number; y: number };
+  inputs: Record<string, string>;
+  config: Record<string, unknown>;
+}
+
+export interface Graph {
+  params_schema: JSONSchema;
+  nodes: GraphNode[];
+  edges: { source: string; target: string }[];
+  outputs: Record<string, string>;
+}
+
+export interface Issue {
+  level: "error" | "warning";
+  message: string;
+  node_id: string | null;
+  field: string | null;
+}
+
+export interface WorkflowSummary {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  latest_version: number | null;
+  node_count: number;
+  owner_email: string | null;
+  updated_at: string;
+}
+
+export interface Workflow {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  draft: Graph;
+  latest_version: number | null;
+  draft_changed: boolean;
+  issues: Issue[];
+  owner_id: string | null;
+  owner_email: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DraftResult {
+  draft: Graph;
+  issues: Issue[];
+  draft_changed: boolean;
+  updated_at: string;
+}
+
+export interface VersionSummary {
+  version: number;
+  comment: string;
+  created_by_email: string | null;
+  created_at: string;
+}
+
+export interface Version extends VersionSummary {
+  graph: Graph;
+}
+
+// ------------------------------------------------------------------------ transport
+const TOKEN_KEY = "flowforge.token";
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* storage unavailable: the session lasts until reload */
+  }
+}
+
+/** Fired when the API answers 401 so the app can return to the login page. */
+export const unauthorized = new EventTarget();
+
+export class ApiError extends Error {
+  constructor(public status: number, public detail: unknown) {
+    super(formatDetail(detail) || `HTTP ${status}`);
+  }
+}
+
+function formatDetail(detail: unknown): string {
+  if (!detail) return "";
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    // FastAPI/pydantic validation errors
+    return detail
+      .map((e: any) => (e?.loc ? `${e.loc.filter((x: unknown) => x !== "body").join(".")}: ${e.msg}` : JSON.stringify(e)))
+      .join("\n");
+  }
+  if (typeof detail === "object") {
+    const d = detail as Record<string, any>;
+    const parts: string[] = [];
+    if (d.message) parts.push(d.message);
+    if (Array.isArray(d.errors)) parts.push(...d.errors.map((e: any) => (typeof e === "string" ? e : e.msg ?? JSON.stringify(e))));
+    if (Array.isArray(d.issues)) parts.push(...d.issues.map((i: Issue) => (i.node_id ? `${i.node_id}: ${i.message}` : i.message)));
+    if (!parts.length && d.code) parts.push(d.code);
+    return parts.join("\n") || JSON.stringify(d);
+  }
+  return String(detail);
+}
+
+function headers(json: boolean): HeadersInit {
+  const h: Record<string, string> = {};
+  const t = getToken();
+  if (t) h.Authorization = `Bearer ${t}`;
+  if (json) h["Content-Type"] = "application/json";
+  return h;
+}
+
+export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers: headers(body !== undefined),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (res.status === 401 && path !== "/auth/login") unauthorized.dispatchEvent(new Event("unauthorized"));
+  if (res.status === 204) return undefined as T;
+  const text = await res.text();
+  const data = text ? safeJson(text) : undefined;
+  if (!res.ok) throw new ApiError(res.status, (data as any)?.detail ?? text);
+  return data as T;
+}
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+export const api = {
+  get: <T>(path: string) => request<T>("GET", path),
+  post: <T>(path: string, body: unknown = {}) => request<T>("POST", path, body),
+  put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),
+  patch: <T>(path: string, body: unknown) => request<T>("PATCH", path, body),
+  del: (path: string) => request<void>("DELETE", path),
+};
+
+// ----------------------------------------------------------------------------- SSE
+export interface StreamEvent {
+  id: number | null;
+  event: string;
+  data: any;
+}
+
+/**
+ * Read a Server-Sent Events stream with the bearer token (EventSource cannot send headers).
+ * Resolves when the stream ends or the signal aborts.
+ */
+export async function readEvents(path: string, onEvent: (e: StreamEvent) => void, signal: AbortSignal): Promise<void> {
+  const res = await fetch(`/api${path}`, { headers: headers(false), signal });
+  if (!res.ok || !res.body) {
+    const text = await res.text();
+    throw new ApiError(res.status, (safeJson(text) as any)?.detail ?? text);
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value.replace(/\r\n/g, "\n");
+      let cut: number;
+      while ((cut = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 2);
+        const ev = parseBlock(block);
+        if (ev) onEvent(ev);
+      }
+    }
+  } catch (e) {
+    if ((e as Error).name !== "AbortError") throw e;
+  }
+}
+
+export function parseBlock(block: string): StreamEvent | null {
+  let id: number | null = null;
+  let event = "message";
+  const data: string[] = [];
+  for (const line of block.split("\n")) {
+    if (!line || line.startsWith(":")) continue;
+    const i = line.indexOf(":");
+    const field = i < 0 ? line : line.slice(0, i);
+    const value = i < 0 ? "" : line.slice(i + 1).replace(/^ /, "");
+    if (field === "id") id = Number(value);
+    else if (field === "event") event = value;
+    else if (field === "data") data.push(value);
+  }
+  if (!data.length && event === "message") return null;
+  const raw = data.join("\n");
+  return { id, event, data: safeJson(raw) };
+}
