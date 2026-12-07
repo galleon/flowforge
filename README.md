@@ -4,12 +4,13 @@ A web platform to register services (local or remote), assemble them into workfl
 instantiate and run those workflows. Think n8n, but built around a **typed service contract**
 so that any kind of service (REST API, container, MCP tool, gRPC, Python code) plugs in the same way.
 
-> **Status: step 3b of 5.** Users and roles, the service contract, the service registry, the native
+> **Status: step 3c of 5.** Users and roles, the service contract, the service registry, the native
 > adapter, the Python SDK and two demo services (step 1), plus the web UI: service catalogue and
 > test console, visual workflow editor with typed JMESPath mappings, and workflow versions (step 2),
 > files as service inputs and outputs, stored over the S3 API (SeaweedFS by default), and
 > running published workflows on Temporal (step 3a), and instances that keep a workflow's run
-> settings and encrypted secrets (step 3b). Live run views, conditions and loops come next (see Roadmap).
+> settings and encrypted secrets (step 3b), and live run views (step 3c). Conditions and loops come
+> next (see Roadmap).
 
 ## Architecture
 
@@ -46,6 +47,9 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
   the service, follows its job and records state. Retryable failures are retried (per-node
   `retries`, `timeout_s`); a crashed worker's job is picked up by the next attempt instead of
   being started again; cancelling a run cancels the service jobs.
+- **Live views**: the worker records run state in Postgres and announces each change with
+  `NOTIFY`; the API's event stream for a run (`/api/runs/{id}/events`) wakes up and sends only
+  what changed. Progress and logs are written at most every 0.5 s per node.
 - **UI** (`frontend/`): React, TypeScript, Vite and React Flow.
 
 ## Quick start (Docker Compose)
@@ -128,8 +132,9 @@ app = svc.app        # uvicorn mymodule:app
    once there are no errors. **Versions** lets you view an old version or restore it into the draft.
 
 5. **Run** (in the editor) picks a published version and asks for its parameters (files included).
-   The run page shows each node's state on the canvas; click a node for its resolved inputs,
-   outputs, logs and errors. **Runs** lists every run; a running one can be cancelled.
+   The run page shows each node's state on the canvas, live: progress, status changes and log
+   lines appear as they happen. Click a node for its resolved inputs, outputs, logs and errors.
+   **Runs** lists every run; a running one can be cancelled.
 
 6. **Instances** keep the settings of a workflow you run often: a version (pinned, or always the
    latest), parameter values, per-node config overrides and **secrets**. The instance page lists
@@ -161,6 +166,7 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 
 | `POST /api/workflows/{id}/runs` (`{version?, params}`) | editor+ |
 | `GET /api/runs?workflow_id=&status=`, `GET /api/runs/{id}` (with node states) | viewer+ |
+| `GET /api/runs/{id}/events` (SSE: `snapshot`, then `run`, `node`, `logs` changes, `end`) | viewer+ |
 | `POST /api/runs/{id}/cancel` | who started it, workflow owner, admin |
 | `GET /api/instances?workflow_id=`, `GET /api/instances/{id}` (secrets: names only) | viewer+ |
 | `POST /api/workflows/{id}/instances` | editor+ |
@@ -199,7 +205,7 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
    - 3a ✅ run published versions: DAG with parallel branches, retries, timeouts, cancellation,
      crash recovery, run history and run page
    - 3b ✅ instances: saved parameters, config overrides and encrypted secrets
-   - 3c live run view (events instead of polling), per-node logs streaming
+   - 3c ✅ live run view (events instead of polling), per-node logs streaming
    - 3d conditions and loops (`item`)
 4. Streaming between nodes (Redis Streams to WebSocket), cron schedules, run history, per-node logs.
 5. Adapters: `rest` (OpenAPI), `docker`, `mcp`, `grpc`, `python` (sandboxed container, no network by default).

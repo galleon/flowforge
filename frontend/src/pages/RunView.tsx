@@ -1,7 +1,7 @@
 import { Background, Controls, MarkerType, ReactFlow, ReactFlowProvider, type Edge } from "@xyflow/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
-import { api, TERMINAL, type NodeRun, type Run, type Service } from "../api";
+import { api, ApiError, readEvents, TERMINAL, type NodeRun, type Run, type Service, type StreamEvent } from "../api";
 import { atLeast, useAuth } from "../auth";
 import { EditorContext } from "../components/editor/context";
 import { FlowNode, type FFNode } from "../components/editor/FlowNode";
@@ -29,23 +29,51 @@ function RunPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
 
-  // Poll while the run is in progress (live events come in step 3c).
+  // Live updates: a snapshot, then changes as they happen. If the stream cannot be opened (an old
+  // proxy, say), poll instead; if it drops before the run is over, reconnect (new snapshot).
+  const [live, setLive] = useState(false);
   useEffect(() => {
-    let live = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const tick = async () => {
+    const ctrl = new AbortController();
+    let finished = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const apply = (e: StreamEvent) => {
+      if (e.event === "snapshot") setRun(e.data as Run);
+      else if (e.event === "run") setRun((r) => r && { ...r, ...e.data });
+      else if (e.event === "node") setRun((r) => r && {
+        ...r, nodes: r.nodes.map((n) => (n.node_id === e.data.node_id ? { ...n, ...e.data, logs: n.logs } : n)),
+      });
+      else if (e.event === "logs") setRun((r) => r && {
+        ...r, nodes: r.nodes.map((n) => (n.node_id === e.data.node_id
+          ? { ...n, logs: e.data.reset ? e.data.entries : [...n.logs, ...e.data.entries].slice(-500) } : n)),
+      });
+      else if (e.event === "end") finished = true;
+    };
+    const poll = async () => {
       try {
         const r = await api.get<Run>(`/runs/${id}`);
-        if (!live) return;
         setRun(r);
-        if (!TERMINAL.includes(r.status)) timer = setTimeout(tick, 1000);
+        if (!TERMINAL.includes(r.status)) timer = setTimeout(poll, 1000);
       } catch (e) {
-        if (live) setError(e);
+        setError(e);
       }
     };
-    tick();
+    const connect = async (attempt: number) => {
+      try {
+        setLive(true);
+        await readEvents(`/runs/${id}/events`, apply, ctrl.signal);
+        setLive(false);
+        if (!finished && !ctrl.signal.aborted) timer = setTimeout(() => connect(0), 500);
+      } catch (e) {
+        setLive(false);
+        if (ctrl.signal.aborted) return;
+        if (e instanceof ApiError && e.status === 404) setError(e);
+        else if (attempt < 3) timer = setTimeout(() => connect(attempt + 1), 1000 * (attempt + 1));
+        else poll();
+      }
+    };
+    connect(0);
     return () => {
-      live = false;
+      ctrl.abort();
       clearTimeout(timer);
     };
   }, [id]);
@@ -99,6 +127,7 @@ function RunPage() {
             <h1>{run.workflow_title}</h1>
           </div>
           <StatusBadge status={run.status} />
+          {live && !done && <span className="live-dot" title="Updates arrive as they happen">live</span>}
           <span className="small-text muted">
             {run.created_by_email ?? "—"} · {timeAgo(run.created_at)} · {duration(run.started_at, run.finished_at)}
           </span>
@@ -230,11 +259,31 @@ function NodeDetails({ node: n, onBack }: { node: NodeRun; onBack: () => void })
       {n.logs.length > 0 && (
         <section>
           <h3>Logs</h3>
-          <div className="event-log">
-            {n.logs.map((l, i) => <div key={i} className={`ev ev-${l.level === "error" ? "error" : "log"}`}><span className="ev-name">{l.level}</span><span>{l.message}</span></div>)}
-          </div>
+          <LogView logs={n.logs} total={n.log_count} />
         </section>
       )}
+    </>
+  );
+}
+
+/** Log lines that follow new output, unless you scrolled up to read. */
+function LogView({ logs, total }: { logs: NodeRun["logs"]; total: number }) {
+  const box = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  useEffect(() => {
+    if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [logs]);
+  return (
+    <>
+      {total > logs.length && <p className="faint small-text">Showing the last {logs.length} of {total} lines.</p>}
+      <div className="event-log" ref={box}
+        onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>
+        {logs.map((l, i) => (
+          <div key={i} className={`ev ev-${l.level === "error" ? "error" : l.level === "warning" ? "warn" : "log"}`}>
+            <span className="ev-name">{l.level}</span><span>{l.message}</span>
+          </div>
+        ))}
+      </div>
     </>
   );
 }
