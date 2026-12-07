@@ -247,6 +247,8 @@ class RunSummary(BaseModel):
     workflow_name: str
     workflow_title: str
     version: int
+    instance_id: uuid.UUID | None = None
+    instance_name: str | None = None
     status: str
     created_by_email: str | None
     created_at: datetime
@@ -256,7 +258,56 @@ class RunSummary(BaseModel):
 
 class RunOut(RunSummary):
     params: dict[str, Any]
+    config: dict[str, dict[str, Any]] = Field(default_factory=dict, description="config overrides used, per node")
+    secrets: dict[str, list[str]] = Field(default_factory=dict, description="secret fields given, per node (names only)")
     outputs: dict[str, Any] | None
     error: dict[str, Any] | None
     graph: Graph
     nodes: list[NodeRunOut]
+
+
+# ------------------------------------------------------------------------ instances
+InstanceName = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^\S(.*\S)?$")]
+
+
+class InstanceCreate(BaseModel):
+    name: InstanceName
+    description: str = ""
+    version: int | None = Field(None, description="Published version to run; null follows the latest")
+    params: dict[str, Any] = Field(default_factory=dict)
+    config: dict[str, dict[str, Any]] = Field(default_factory=dict, description="Per-node config overrides")
+    secrets: dict[str, dict[str, str]] = Field(default_factory=dict, description="Per-node secret values (write-only)")
+
+
+class InstanceUpdate(BaseModel):
+    name: InstanceName | None = None
+    description: str | None = None
+    version: int | None = None
+    follow_latest: bool | None = Field(None, description="true: run the latest version (clears `version`)")
+    params: dict[str, Any] | None = None
+    config: dict[str, dict[str, Any]] | None = None
+    secrets: dict[str, dict[str, str | None]] | None = Field(
+        None, description="A string sets a secret, null removes it; fields not listed keep their value")
+
+
+class InstanceOut(BaseModel):
+    id: uuid.UUID
+    workflow_id: uuid.UUID
+    workflow_name: str
+    workflow_title: str
+    name: str
+    description: str
+    version: int | None
+    resolved_version: int | None = Field(description="The version a run would use now")
+    params: dict[str, Any]
+    config: dict[str, dict[str, Any]]
+    secrets: dict[str, list[str]] = Field(description="Secret fields that have a value, per node (values are never returned)")
+    owner_email: str | None
+    can_edit: bool
+    issues: list[IssueOut]
+    created_at: datetime
+    updated_at: datetime
+
+
+class InstanceRunIn(BaseModel):
+    params: dict[str, Any] = Field(default_factory=dict, description="Merged over the instance parameters")

@@ -20,7 +20,8 @@ from temporalio.exceptions import ApplicationError
 from .. import db, invocation
 from ..adapters import AdapterError
 from ..contract import validate_instance
-from ..models import NodeRun, Run, RunStatus, Service
+from ..models import Instance, NodeRun, Run, RunStatus, Service
+from ..security import decrypt_secret
 from ..routers.services import adapter_for
 from .scheduler import full_context, resolve_outputs
 
@@ -79,12 +80,59 @@ async def run_finished(run_id: str, result: dict, params: dict, output_exprs: di
     return outputs
 
 
+# ------------------------------------------------------------------------ secrets
+REDACTED = "••••••"
+
+
+class Redactor:
+    """Masks secret values in whatever a run records (logs, messages, errors)."""
+
+    def __init__(self, values: list[str] | None = None):
+        # Longest first, so a secret containing another is masked whole; very short values would
+        # mask ordinary text and say little anyway.
+        self.values = sorted({v for v in values or [] if isinstance(v, str) and len(v) >= 4}, key=len, reverse=True)
+
+    def __call__(self, value: Any) -> Any:
+        if not self.values:
+            return value
+        if isinstance(value, str):
+            for v in self.values:
+                value = value.replace(v, REDACTED)
+            return value
+        if isinstance(value, dict):
+            return {k: self(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self(v) for v in value]
+        return value
+
+    def error(self, err: ApplicationError) -> ApplicationError:
+        if not self.values:
+            return err
+        details = self(err.details[0]) if err.details else {"code": err.type, "message": err.message}
+        return ApplicationError(self(err.message), details, type=err.type, non_retryable=err.non_retryable)
+
+
+async def _secrets(run_id: str, node_id: str) -> dict[str, str]:
+    """Decrypted secrets of this node, from the run's instance (read here so they never enter the engine)."""
+    async with db.SessionLocal() as s:
+        run = await s.get(Run, uuid.UUID(run_id))
+        if run is None or run.instance_id is None:
+            return {}
+        inst = await s.get(Instance, run.instance_id)
+        enc = ((inst.secrets_enc or {}) if inst else {}).get(node_id) or {}
+    try:
+        return {k: decrypt_secret(v) for k, v in enc.items()}
+    except ValueError as e:
+        raise _fail(str(e), "secret_unreadable", False) from e
+
+
 # ------------------------------------------------------------------------ one node
 class _Progress:
     """Collects progress/log events from a job and writes them to the database at most once a second."""
 
     def __init__(self, run_id: str, node_id: str):
         self.run_id, self.node_id = run_id, node_id
+        self.redact = Redactor()
         self.progress: float | None = None
         self.message: str | None = None
         self.logs: list[dict] = []
@@ -93,9 +141,9 @@ class _Progress:
 
     def event(self, kind: str, data: dict) -> None:
         if kind == "progress":
-            self.progress, self.message = data.get("progress", self.progress), data.get("message", self.message)
+            self.progress, self.message = data.get("progress", self.progress), self.redact(data.get("message", self.message))
         elif kind == "log":
-            self.logs = (self.logs + [{"level": data.get("level", "info"), "message": data.get("message", "")}])[-MAX_LOGS:]
+            self.logs = (self.logs + [{"level": data.get("level", "info"), "message": self.redact(data.get("message", ""))}])[-MAX_LOGS:]
         else:
             return
         self.dirty = True
@@ -177,6 +225,8 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int) ->
                 raise _fail(f"service {node.get('service') or node['service_id']} is not registered", "service_missing", False)
             manifest = service.manifest
             adapter = adapter_for(service)
+        secrets = await _secrets(run_id, node_id)
+        progress.redact = Redactor(list(secrets.values()))
 
         inputs = resolve_inputs(node, context)
         errors = validate_instance(manifest.get("input_schema"), inputs)
@@ -190,7 +240,7 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int) ->
 
         await _set_node(run_id, node_id, status="running", attempt=info.attempt, inputs=inputs, error=None,
                         started_at=now(), finished_at=None, progress=None, message=None)
-        config = node.get("config") or {}
+        config = {**(node.get("config") or {}), **secrets}
         call_ctx = {"run_id": run_id, "node_id": node_id, "attempt": info.attempt, "artifacts": artifacts}
 
         job_id = await _resumable_job(adapter, run_id, node_id, hb_details["job_id"], info.attempt)
@@ -225,16 +275,17 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int) ->
         await asyncio.shield(_set_node(run_id, node_id, status="cancelled", finished_at=now()))
         raise
     except AdapterError as e:
-        err = _fail(e.message, e.code, e.retryable, e.to_dict())
+        err = progress.redact.error(_fail(e.message, e.code, e.retryable, e.to_dict()))
         await _record_failure(run_id, node_id, err, info.attempt, max_attempts, progress)
-        raise err from e
+        raise err from None
     except ApplicationError as e:
-        await _record_failure(run_id, node_id, e, info.attempt, max_attempts, progress)
-        raise
-    except Exception as e:  # noqa: BLE001
-        err = _fail(f"internal error: {e!r}", "internal_error", True)
+        err = progress.redact.error(e)
         await _record_failure(run_id, node_id, err, info.attempt, max_attempts, progress)
-        raise err from e
+        raise err from None
+    except Exception as e:  # noqa: BLE001
+        err = progress.redact.error(_fail(f"internal error: {e!r}", "internal_error", True))
+        await _record_failure(run_id, node_id, err, info.attempt, max_attempts, progress)
+        raise err from None
     finally:
         hb.cancel()
 
