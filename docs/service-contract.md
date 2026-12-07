@@ -43,9 +43,12 @@ same contract into REST calls, `docker run`, MCP `tools/call`, gRPC, etc.
 
 ### Secrets
 
-A config property marked `"x-secret": true` (or `"format": "password"`) is a secret. The
-platform stores it encrypted, never shows it back in the UI or in run logs, and only
-decrypts it at the moment of calling the service.
+A config property marked `"x-secret": true` (or `"format": "password"`, which is what a pydantic
+`SecretStr` field produces) is a secret. It is set on a workflow instance, never in a workflow.
+The platform stores it encrypted, never shows it back, keeps it out of the workflow engine, and
+only decrypts it at the moment of calling the service, where it arrives in `config` like any
+other field. Run logs, progress messages and errors are scanned for secret values, which are
+replaced by `••••••`; still, do not log secrets. See `services/keyed_greeter/app.py`.
 
 ### Files (artifacts)
 

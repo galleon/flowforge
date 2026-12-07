@@ -352,6 +352,7 @@ function Editor() {
           <button className={panel === "versions" ? "primary" : ""} onClick={() => setPanel(panel === "versions" ? "inspect" : "versions")}>
             <Icon name="history" /> Versions
           </button>
+          <Link className="btn" to={`/instances?workflow=${wf.id}`}><Icon name="instances" /> Instances</Link>
           <Link className="btn" to={`/runs?workflow=${wf.id}`}><Icon name="runs" /> Runs</Link>
           {atLeast(user, "editor") && (
             <button onClick={() => setRunning(true)} disabled={!wf.latest_version}

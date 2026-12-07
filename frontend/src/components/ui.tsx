@@ -143,6 +143,8 @@ const PATHS: Record<string, string> = {
   file: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5",
   download: "M12 4v12M7 11l5 5 5-5M5 20h14",
   runs: "M5 4l14 8-14 8zM5 4v16",
+  instances: "M4 6h16M4 12h16M4 18h10M18 16l2 2-2 2",
+  key: "M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 1 15 7zm1 2h.01",
   sliders: "M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4",
 };
 

@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
 from ..deps import can_edit, current_user, require
-from ..models import NodeRun, Role, Run, Service, User, Workflow, WorkflowVersion
+from ..models import Instance, NodeRun, Role, Run, Service, User, Workflow, WorkflowVersion
 from ..schemas import (
     DraftOut,
     EvaluateIn,
@@ -161,6 +161,7 @@ async def delete_workflow(workflow_id: uuid.UUID, db: AsyncSession = Depends(get
             raise HTTPException(409, "this workflow has runs in progress: cancel them first")
     await db.execute(delete(NodeRun).where(NodeRun.run_id.in_(select(Run.id).where(Run.workflow_id == w.id))))
     await db.execute(delete(Run).where(Run.workflow_id == w.id))
+    await db.execute(delete(Instance).where(Instance.workflow_id == w.id))
     for v in (await db.execute(select(WorkflowVersion).where(WorkflowVersion.workflow_id == w.id))).scalars():
         await db.delete(v)
     await db.delete(w)

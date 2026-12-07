@@ -88,10 +88,10 @@ function Input({ schema, value, onChange, disabled, name }: { schema: JSONSchema
       const short = secret || schema.format || (schema.maxLength && schema.maxLength <= 120);
       return short ? (
         <input type={secret ? "password" : "text"} value={value ?? ""} disabled={disabled} aria-label={name}
-          placeholder={schema.examples?.[0] ?? ""} onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value)} />
+          placeholder={schema.examples?.[0] ?? (typeof schema.default === "string" ? schema.default : "")} onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value)} />
       ) : (
         <textarea rows={2} value={value ?? ""} disabled={disabled} aria-label={name}
-          placeholder={schema.examples?.[0] ?? ""} onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value)} />
+          placeholder={schema.examples?.[0] ?? (typeof schema.default === "string" ? schema.default : "")} onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value)} />
       );
     }
     case "integer":
