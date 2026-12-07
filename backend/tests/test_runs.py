@@ -88,6 +88,7 @@ async def test_retryable_failures_are_retried(api, engine):
     node = nodes_by_id(run)["down"]
     assert run["status"] == "failed" and node["attempt"] == 2
     assert node["error"]["code"] == "unreachable" and node["error"]["final"] is True
+    assert node["logs"][0]["message"].startswith("attempt 2 (previous:") and node["log_count"] == 1
 
 
 async def test_cancel_a_running_run(api, engine):

@@ -237,6 +237,7 @@ class NodeRunOut(BaseModel):
     progress: float | None
     message: str | None
     logs: list[dict[str, Any]]
+    log_count: int = 0
     started_at: datetime | None
     finished_at: datetime | None
 

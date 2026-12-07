@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
 
-from . import db
+from . import db, events
 from .config import get_settings
 from .models import Role, User
 from .routers import artifacts, auth, instances, runs, services, users, workflows
@@ -48,9 +48,13 @@ async def prepare_storage() -> None:
 async def lifespan(_: FastAPI):
     await db.migrate()
     await bootstrap_admin()
-    task = asyncio.create_task(prepare_storage())
+    tasks = [asyncio.create_task(prepare_storage())]
+    url = get_settings().database_url
+    if url.startswith("postgresql"):
+        tasks.append(asyncio.create_task(events.listen(url)))  # live run views
     yield
-    task.cancel()
+    for t in tasks:
+        t.cancel()
 
 
 def create_app() -> FastAPI:

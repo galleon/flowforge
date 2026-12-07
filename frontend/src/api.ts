@@ -170,6 +170,8 @@ export interface NodeRun {
   progress: number | null;
   message: string | null;
   logs: { level: string; message: string }[];
+  /** Lines ever logged (logs keeps the last ones). */
+  log_count: number;
   started_at: string | null;
   finished_at: string | null;
 }
