@@ -172,5 +172,6 @@ class NodeRun(Base):
     progress: Mapped[float | None] = mapped_column(Float)
     message: Mapped[str | None] = mapped_column(Text)
     logs: Mapped[list] = mapped_column(JSON, default=list)
+    log_count: Mapped[int] = mapped_column(Integer, default=0)  # log lines ever written (logs keeps the last ones)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

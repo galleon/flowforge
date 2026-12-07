@@ -1,12 +1,17 @@
+import asyncio
+import json
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.service import RPCError
 
 from ..config import get_settings
+from .. import db as database
+from .. import events
 from ..db import get_db
 from ..deps import current_user, require
 from ..engine.client import EngineUnavailable, get_client, temporal_id
@@ -137,3 +142,76 @@ async def cancel_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db), user
     except RPCError as e:
         raise HTTPException(409, f"cannot cancel: {e}")
     return RunSummary(**summary(r))
+
+
+RECHECK_S = 5.0  # re-read even without a notification (and keep the connection alive)
+COALESCE_S = 0.1  # let a burst of changes settle before reading
+
+
+def _sse(event: str, data) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+@router.get("/runs/{run_id}/events")
+async def run_events(run_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db),
+                     _: User = Depends(current_user)):
+    """Live view of a run (Server-Sent Events).
+
+    `snapshot` (the whole run, as GET /runs/{id}) first, then only changes: `run` (run status,
+    outputs, error), `node` (one node's state, without logs) and `logs` (new log lines of a node:
+    `{node_id, entries, reset}`; `reset` means "replace", e.g. after the server dropped old lines).
+    `end` once the run is over, then the stream closes. Reconnecting starts with a new snapshot.
+    """
+    await get_run(db, run_id)
+    await db.close()  # the stream reads with short sessions of its own
+
+    async def stream():
+        sent_run: dict | None = None
+        sent_nodes: dict[str, dict] = {}
+        sent_logs: dict[str, int] = {}
+        async with events.subscribe(str(run_id)) as wake:
+            while True:
+                wake.clear()  # before reading, so a change made while we read is not missed
+                async with database.SessionLocal() as s:
+                    r = await s.get(Run, run_id)
+                    if r is None:
+                        yield _sse("end", {"status": "deleted"})
+                        return
+                    out = await run_out(s, r)
+                run_state = out.model_dump(mode="json", exclude={"nodes", "graph"})
+                if sent_run is None:
+                    yield _sse("snapshot", out.model_dump(mode="json"))
+                    sent_run = run_state
+                    for n in out.nodes:
+                        sent_nodes[n.node_id] = n.model_dump(mode="json", exclude={"logs"})
+                        sent_logs[n.node_id] = n.log_count
+                else:
+                    if run_state != sent_run:
+                        yield _sse("run", run_state)
+                        sent_run = run_state
+                    for n in out.nodes:
+                        state = n.model_dump(mode="json", exclude={"logs"})
+                        before = sent_logs.get(n.node_id, 0)
+                        if n.log_count > before:
+                            new = n.log_count - before
+                            gap = new > len(n.logs)
+                            yield _sse("logs", {"node_id": n.node_id, "reset": gap, "entries": n.logs if gap else n.logs[-new:]})
+                        elif n.log_count < before:
+                            yield _sse("logs", {"node_id": n.node_id, "reset": True, "entries": n.logs})
+                        sent_logs[n.node_id] = n.log_count
+                        if state != sent_nodes.get(n.node_id):
+                            yield _sse("node", state)
+                            sent_nodes[n.node_id] = state
+                if RunStatus(out.status) in TERMINAL_RUN:
+                    yield _sse("end", {"status": out.status})
+                    return
+                try:
+                    await asyncio.wait_for(wake.wait(), RECHECK_S)
+                    await asyncio.sleep(COALESCE_S)
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                if await request.is_disconnected():
+                    return
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

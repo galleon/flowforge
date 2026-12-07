@@ -17,7 +17,7 @@ from sqlalchemy import select, update
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from .. import db, invocation
+from .. import db, events, invocation
 from ..adapters import AdapterError
 from ..contract import validate_instance
 from ..models import Instance, NodeRun, Run, RunStatus, Service
@@ -26,7 +26,7 @@ from ..routers.services import adapter_for
 from .scheduler import full_context, resolve_outputs
 
 MAX_LOGS = 200
-FLUSH_EVERY_S = 1.0
+FLUSH_EVERY_S = 0.5  # progress and logs reach live views at most this late
 
 
 def now() -> datetime:
@@ -36,7 +36,9 @@ def now() -> datetime:
 async def _set_node(run_id: str, node_id: str, **values: Any) -> None:
     async with db.SessionLocal() as s:
         await s.execute(update(NodeRun).where(NodeRun.run_id == uuid.UUID(run_id), NodeRun.node_id == node_id).values(**values))
+        await events.notify(s, run_id)
         await s.commit()
+    events.publish(run_id)
 
 
 def _fail(message: str, code: str, retryable: bool, details: dict | None = None) -> ApplicationError:
@@ -49,7 +51,9 @@ async def run_started(run_id: str) -> None:
     async with db.SessionLocal() as s:
         await s.execute(update(Run).where(Run.id == uuid.UUID(run_id), Run.status == RunStatus.queued.value)
                         .values(status=RunStatus.running.value, started_at=now()))
+        await events.notify(s, run_id)
         await s.commit()
+    events.publish(run_id)
 
 
 @activity.defn(name="flowforge.run_finished")
@@ -76,7 +80,9 @@ async def run_finished(run_id: str, result: dict, params: dict, output_exprs: di
             if nr.status in ("pending", "running", "retrying") and final.get(nr.node_id) in ("skipped", "cancelled", "failed"):
                 nr.status = final[nr.node_id]
                 nr.finished_at = nr.finished_at or now()
+        await events.notify(s, run_id)
         await s.commit()
+    events.publish(run_id)
     return outputs
 
 
@@ -136,6 +142,7 @@ class _Progress:
         self.progress: float | None = None
         self.message: str | None = None
         self.logs: list[dict] = []
+        self.log_count = 0  # lines ever logged: live views use it to send only the new ones
         self.dirty = False
         self.last = 0.0
 
@@ -144,6 +151,7 @@ class _Progress:
             self.progress, self.message = data.get("progress", self.progress), self.redact(data.get("message", self.message))
         elif kind == "log":
             self.logs = (self.logs + [{"level": data.get("level", "info"), "message": self.redact(data.get("message", ""))}])[-MAX_LOGS:]
+            self.log_count += 1
         else:
             return
         self.dirty = True
@@ -151,7 +159,20 @@ class _Progress:
     async def flush(self, force: bool = False) -> None:
         if self.dirty and (force or time.monotonic() - self.last >= FLUSH_EVERY_S):
             self.dirty, self.last = False, time.monotonic()
-            await _set_node(self.run_id, self.node_id, progress=self.progress, message=self.message, logs=self.logs)
+            await _set_node(self.run_id, self.node_id, progress=self.progress, message=self.message, logs=self.logs,
+                            log_count=self.log_count)
+
+    async def resume(self, attempt: int) -> None:
+        """A retry keeps the earlier attempts' log lines, then marks where this one starts."""
+        async with db.SessionLocal() as s:
+            row = (await s.execute(select(NodeRun.logs, NodeRun.log_count, NodeRun.error).where(
+                NodeRun.run_id == uuid.UUID(self.run_id), NodeRun.node_id == self.node_id))).one_or_none()
+        if row:
+            self.logs, self.log_count = list(row.logs or []), row.log_count or len(row.logs or [])
+            why = (row.error or {}).get("message")
+        else:
+            why = None
+        self.event("log", {"level": "warning", "message": f"attempt {attempt}" + (f" (previous: {why})" if why else "")})
 
 
 async def _heartbeat(details: dict) -> None:
@@ -227,6 +248,8 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int) ->
             adapter = adapter_for(service)
         secrets = await _secrets(run_id, node_id)
         progress.redact = Redactor(list(secrets.values()))
+        if info.attempt > 1:
+            await progress.resume(info.attempt)
 
         inputs = resolve_inputs(node, context)
         errors = validate_instance(manifest.get("input_schema"), inputs)

@@ -348,3 +348,10 @@ td select { width: auto; min-height: 28px; padding: 2px 6px; }
 .secret-field { display: grid; gap: 6px; padding: 8px 10px; border-radius: 6px; background: var(--sunken); }
 .secret-field input { flex: 1; min-width: 0; }
 @media (max-width: 700px) { .page.narrow .two-col { grid-template-columns: 1fr; } }
+
+/* ------------------------------------------------------------------ live runs */
+.live-dot { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--ok); text-transform: uppercase; letter-spacing: 0.04em; }
+.live-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); animation: pulse 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .live-dot::before { animation: none; } }
+.run-side .event-log { max-height: 360px; overflow: auto; }
+.ev.ev-warn .ev-name { color: var(--warn); }
