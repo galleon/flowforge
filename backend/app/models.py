@@ -93,6 +93,31 @@ class WorkflowVersion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class Instance(Base):
+    """A saved way to run a workflow: version, parameters, per-node config overrides and secrets.
+
+    Secrets are encrypted at rest and never returned by the API; the worker decrypts them just
+    before calling a service, so they never travel through the workflow engine either.
+    """
+
+    __tablename__ = "instances"
+    __table_args__ = (UniqueConstraint("workflow_id", "name", name="uq_instance_name"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
+    workflow: Mapped[Workflow] = relationship(lazy="joined")
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(Text, default="")
+    version: Mapped[int | None] = mapped_column(Integer)  # None: always the latest published version
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    config: Mapped[dict] = mapped_column(JSON, default=dict)  # {node_id: {field: value}}
+    secrets_enc: Mapped[dict] = mapped_column(JSON, default=dict)  # {node_id: {field: encrypted value}}
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    owner: Mapped[User | None] = relationship(lazy="joined")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class RunStatus(str, enum.Enum):
     queued = "queued"
     running = "running"
@@ -113,6 +138,9 @@ class Run(Base):
     workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
     workflow: Mapped[Workflow] = relationship(lazy="joined")
     version: Mapped[int] = mapped_column(Integer)
+    instance_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("instances.id", ondelete="SET NULL"), index=True)
+    instance: Mapped[Instance | None] = relationship(lazy="joined")
+    config: Mapped[dict] = mapped_column(JSON, default=dict)  # non-secret overrides used: {node_id: {field: value}}
     status: Mapped[str] = mapped_column(String(20), default=RunStatus.queued.value, index=True)
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     outputs: Mapped[dict | None] = mapped_column(JSON)

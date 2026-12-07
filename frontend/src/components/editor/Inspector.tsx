@@ -156,7 +156,7 @@ export function NodePanel({ node, ...c }: Common & { node: GraphNode }) {
           <h3>Config</h3>
           <p className="field-help">Defaults for this node. Required values and secrets can also come from the workflow instance (step 3).</p>
           <SchemaForm schema={relaxedConfig} value={node.config} disabled={c.readOnly}
-            hidden={secrets} hiddenNote="Secret: set on the workflow instance, never stored in the workflow."
+            hidden={secrets} hiddenNote="Secret: set it on an instance (Instances), never stored in the workflow."
             onChange={(v) => c.actions.updateNode(node.id, { config: v ?? {} })} />
           {configIssues.map((i, k) => (
             <div key={k} className={`issue ${i.level}`}><Icon name="alert" size={14} /><span>{i.message}</span></div>

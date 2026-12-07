@@ -4,12 +4,12 @@ A web platform to register services (local or remote), assemble them into workfl
 instantiate and run those workflows. Think n8n, but built around a **typed service contract**
 so that any kind of service (REST API, container, MCP tool, gRPC, Python code) plugs in the same way.
 
-> **Status: step 3a of 5.** Users and roles, the service contract, the service registry, the native
+> **Status: step 3b of 5.** Users and roles, the service contract, the service registry, the native
 > adapter, the Python SDK and two demo services (step 1), plus the web UI: service catalogue and
 > test console, visual workflow editor with typed JMESPath mappings, and workflow versions (step 2),
 > files as service inputs and outputs, stored over the S3 API (SeaweedFS by default), and
-> running published workflows on Temporal (step 3a). Instances with secrets, live run views,
-> conditions and loops come next (see Roadmap).
+> running published workflows on Temporal (step 3a), and instances that keep a workflow's run
+> settings and encrypted secrets (step 3b). Live run views, conditions and loops come next (see Roadmap).
 
 ## Architecture
 
@@ -58,7 +58,8 @@ docker compose up -d --build
 - **UI: http://localhost:3000** (log in with `FLOWFORGE_ADMIN_EMAIL` / `FLOWFORGE_ADMIN_PASSWORD`)
 - API and Swagger UI: http://localhost:8000/docs (log in, then use **Authorize** with the token)
 - Demo services: `text-stats` (sync) on :8101, `slow-counter` (stream) on :8102 and
-  `gzip-file` (file in, file out) on :8103
+  `gzip-file` (file in, file out) on :8103, `keyed-greeter` (needs a secret API key,
+  `open-sesame-1234` by default) on :8104
 - File storage: SeaweedFS, reachable only inside the compose network (S3 API on `seaweedfs:8333`)
 - Workflow engine: Temporal dev server (UI on http://localhost:8233) and one `worker`
   (`docker compose up -d --scale worker=3` for more)
@@ -130,8 +131,17 @@ app = svc.app        # uvicorn mymodule:app
    The run page shows each node's state on the canvas; click a node for its resolved inputs,
    outputs, logs and errors. **Runs** lists every run; a running one can be cancelled.
 
-Secret config fields (`x-secret` / `format: password`) cannot be stored in a workflow: they are
-given per workflow instance (step 3b).
+6. **Instances** keep the settings of a workflow you run often: a version (pinned, or always the
+   latest), parameter values, per-node config overrides and **secrets**. The instance page lists
+   what is missing (a required secret, say) and runs only once nothing is. Runs started from an
+   instance show it on the run page and in **Runs**.
+
+Secret config fields (`x-secret` / `format: password`, e.g. a pydantic `SecretStr`) can only be
+set on an instance, never in a workflow. They are encrypted in the database (Fernet, key derived
+from `FLOWFORGE_SECRET_KEY`), never returned by the API, and never handed to Temporal (whose
+history is readable in its UI): the worker reads and decrypts them just before calling the
+service. If a service logs a secret or puts it in an error, the platform masks it (`••••••`).
+Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 
 ## API overview
 
@@ -152,6 +162,10 @@ given per workflow instance (step 3b).
 | `POST /api/workflows/{id}/runs` (`{version?, params}`) | editor+ |
 | `GET /api/runs?workflow_id=&status=`, `GET /api/runs/{id}` (with node states) | viewer+ |
 | `POST /api/runs/{id}/cancel` | who started it, workflow owner, admin |
+| `GET /api/instances?workflow_id=`, `GET /api/instances/{id}` (secrets: names only) | viewer+ |
+| `POST /api/workflows/{id}/instances` | editor+ |
+| `PUT`/`DELETE /api/instances/{id}` (secrets: a string sets, `null` removes) | instance owner, admin |
+| `POST /api/instances/{id}/runs` (`{params}` merged over the saved ones) | editor+ |
 | `POST /api/artifacts` (multipart upload, returns an artifact reference) | editor+ |
 | `POST /api/artifacts/link` (short-lived download link) | viewer+ |
 
@@ -184,7 +198,7 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
 3. Execution on **Temporal**:
    - 3a ✅ run published versions: DAG with parallel branches, retries, timeouts, cancellation,
      crash recovery, run history and run page
-   - 3b instances: saved parameters, config overrides and encrypted secrets
+   - 3b ✅ instances: saved parameters, config overrides and encrypted secrets
    - 3c live run view (events instead of polling), per-node logs streaming
    - 3d conditions and loops (`item`)
 4. Streaming between nodes (Redis Streams to WebSocket), cron schedules, run history, per-node logs.

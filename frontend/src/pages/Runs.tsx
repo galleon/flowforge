@@ -53,7 +53,7 @@ export function Runs() {
       ) : (
         <div className="panel" style={{ overflowX: "auto" }}>
           <table>
-            <thead><tr><th>Workflow</th><th>Status</th><th>Started</th><th>Duration</th><th>By</th></tr></thead>
+            <thead><tr><th>Workflow</th><th>Instance</th><th>Status</th><th>Started</th><th>Duration</th><th>By</th></tr></thead>
             <tbody>
               {data?.map((r) => (
                 <tr key={r.id} className="clickable" onClick={() => navigate(`/runs/${r.id}`)}>
@@ -61,6 +61,7 @@ export function Runs() {
                     <Link to={`/runs/${r.id}`} onClick={(e) => e.stopPropagation()}><strong>{r.workflow_title}</strong></Link>{" "}
                     <span className="badge">v{r.version}</span>
                   </td>
+                  <td>{r.instance_name ? <Link to={`/instances/${r.instance_id}`} onClick={(e) => e.stopPropagation()}>{r.instance_name}</Link> : <span className="faint">—</span>}</td>
                   <td><StatusBadge status={r.status} /></td>
                   <td className="muted" title={r.created_at}>{timeAgo(r.created_at)}</td>
                   <td className="muted">{duration(r.started_at, r.finished_at)}</td>

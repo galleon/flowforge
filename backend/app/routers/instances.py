@@ -1,0 +1,169 @@
+"""Workflow instances: saved run settings (version, parameters, config overrides, secrets)."""
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..db import get_db
+from ..deps import can_edit, current_user, require
+from ..models import Instance, Role, Run, User, WorkflowVersion
+from ..schemas import InstanceCreate, InstanceOut, InstanceRunIn, InstanceUpdate, RunOut
+from ..security import encrypt_secret
+from ..settings_check import check_settings
+from ..workflow import Graph
+from .runs import launch
+from .workflows import get_workflow, service_infos
+
+router = APIRouter(tags=["instances"])
+
+
+async def _issues(db: AsyncSession, inst: Instance) -> tuple[int | None, list]:
+    """The version a run would use now, and what is wrong or missing for it."""
+    version = inst.version or inst.workflow.latest_version
+    if version is None:
+        return None, []
+    v = (await db.execute(select(WorkflowVersion).where(
+        WorkflowVersion.workflow_id == inst.workflow_id, WorkflowVersion.version == version))).scalar_one_or_none()
+    if v is None:
+        from ..settings_check import SettingIssue
+        return version, [SettingIssue("error", f"version {version} does not exist", field="version", hard=True)]
+    graph = Graph.model_validate(v.graph)
+    secrets = {n: set(f) for n, f in (inst.secrets_enc or {}).items()}
+    return version, check_settings(graph, await service_infos(db, graph), inst.params or {}, inst.config or {},
+                                   secrets, version=version, params_required=False)
+
+
+async def _out(db: AsyncSession, inst: Instance, user: User) -> InstanceOut:
+    version, issues = await _issues(db, inst)
+    return InstanceOut(
+        id=inst.id, workflow_id=inst.workflow_id, workflow_name=inst.workflow.name, workflow_title=inst.workflow.title,
+        name=inst.name, description=inst.description, version=inst.version, resolved_version=version,
+        params=inst.params or {}, config=inst.config or {},
+        secrets={n: sorted(f) for n, f in (inst.secrets_enc or {}).items() if f},
+        owner_email=inst.owner.email if inst.owner else None,
+        can_edit=user.role != Role.viewer and can_edit(user, inst.owner_id),
+        issues=[i.to_dict() for i in issues], created_at=inst.created_at, updated_at=inst.updated_at)
+
+
+async def _get(db: AsyncSession, instance_id: uuid.UUID) -> Instance:
+    inst = await db.get(Instance, instance_id)
+    if not inst:
+        raise HTTPException(404, "instance not found")
+    return inst
+
+
+async def _check_name(db: AsyncSession, workflow_id: uuid.UUID, name: str, own_id: uuid.UUID | None = None) -> None:
+    stmt = select(Instance.id).where(Instance.workflow_id == workflow_id, Instance.name == name)
+    if own_id:
+        stmt = stmt.where(Instance.id != own_id)
+    if (await db.execute(stmt.limit(1))).scalar_one_or_none():
+        raise HTTPException(409, f"this workflow already has an instance named '{name}'")
+
+
+def _clean(d: dict) -> dict:
+    """Drop empty per-node maps."""
+    return {k: v for k, v in d.items() if v}
+
+
+async def _save(db: AsyncSession, inst: Instance, user: User) -> InstanceOut:
+    _, issues = await _issues(db, inst)
+    hard = [i for i in issues if i.hard]
+    if hard:
+        await db.rollback()
+        raise HTTPException(422, detail={"code": "invalid_instance", "errors": [i.message for i in hard],
+                                         "issues": [i.to_dict() for i in hard]})
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, f"this workflow already has an instance named '{inst.name}'")
+    await db.refresh(inst)
+    return await _out(db, inst, user)
+
+
+@router.get("/instances", response_model=list[InstanceOut])
+async def list_instances(workflow_id: uuid.UUID | None = None, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(current_user)):
+    stmt = select(Instance).order_by(Instance.name)
+    if workflow_id:
+        stmt = stmt.where(Instance.workflow_id == workflow_id)
+    return [await _out(db, i, user) for i in (await db.execute(stmt)).scalars().all()]
+
+
+@router.post("/workflows/{workflow_id}/instances", response_model=InstanceOut, status_code=201)
+async def create_instance(workflow_id: uuid.UUID, body: InstanceCreate, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(require(Role.editor))):
+    w = await get_workflow(db, workflow_id)
+    await _check_name(db, w.id, body.name)
+    inst = Instance(workflow_id=w.id, name=body.name, description=body.description, version=body.version,
+                    params=body.params, config=_clean(body.config), owner_id=user.id,
+                    secrets_enc=_clean({n: {k: encrypt_secret(v) for k, v in f.items()} for n, f in body.secrets.items()}))
+    db.add(inst)
+    await db.flush()
+    await db.refresh(inst, ["workflow", "owner"])
+    return await _save(db, inst, user)
+
+
+@router.get("/instances/{instance_id}", response_model=InstanceOut)
+async def read_instance(instance_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    return await _out(db, await _get(db, instance_id), user)
+
+
+def _check_edit(user: User, inst: Instance) -> None:
+    if user.role == Role.viewer or not can_edit(user, inst.owner_id):
+        raise HTTPException(403, "only the instance owner or an admin can change it")
+
+
+@router.put("/instances/{instance_id}", response_model=InstanceOut)
+async def update_instance(instance_id: uuid.UUID, body: InstanceUpdate, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(require(Role.editor))):
+    inst = await _get(db, instance_id)
+    _check_edit(user, inst)
+    if body.name is not None:
+        await _check_name(db, inst.workflow_id, body.name, inst.id)
+        inst.name = body.name
+    if body.description is not None:
+        inst.description = body.description
+    if body.follow_latest:
+        inst.version = None
+    elif body.version is not None:
+        inst.version = body.version
+    if body.params is not None:
+        inst.params = body.params
+    if body.config is not None:
+        inst.config = _clean(body.config)
+    if body.secrets is not None:
+        secrets = {n: dict(f) for n, f in (inst.secrets_enc or {}).items()}
+        for node, fields in body.secrets.items():
+            for k, v in fields.items():
+                if v is None:
+                    secrets.get(node, {}).pop(k, None)
+                else:
+                    secrets.setdefault(node, {})[k] = encrypt_secret(v)
+        inst.secrets_enc = _clean(secrets)
+    return await _save(db, inst, user)
+
+
+@router.delete("/instances/{instance_id}", status_code=204)
+async def delete_instance(instance_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(require(Role.editor))):
+    inst = await _get(db, instance_id)
+    _check_edit(user, inst)
+    active = (await db.execute(select(Run.id).where(Run.instance_id == inst.id, Run.status.in_(("queued", "running")))
+                               .limit(1))).scalar_one_or_none()
+    if active:
+        raise HTTPException(409, "this instance has runs in progress (they need its secrets): cancel them first")
+    for r in (await db.execute(select(Run).where(Run.instance_id == inst.id))).scalars():
+        r.instance_id = None  # keep the history (SQLite does not apply ON DELETE SET NULL)
+    await db.delete(inst)
+    await db.commit()
+
+
+@router.post("/instances/{instance_id}/runs", response_model=RunOut, status_code=201)
+async def run_instance(instance_id: uuid.UUID, body: InstanceRunIn, db: AsyncSession = Depends(get_db),
+                       user: User = Depends(require(Role.editor))):
+    """Run with the instance's settings; `params` given here override the saved ones."""
+    inst = await _get(db, instance_id)
+    return await launch(db, user, inst.workflow, inst.version, {**(inst.params or {}), **body.params}, inst)

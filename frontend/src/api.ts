@@ -149,6 +149,8 @@ export interface RunSummary {
   workflow_name: string;
   workflow_title: string;
   version: number;
+  instance_id: string | null;
+  instance_name: string | null;
   status: RunStatus;
   created_by_email: string | null;
   created_at: string;
@@ -174,10 +176,33 @@ export interface NodeRun {
 
 export interface Run extends RunSummary {
   params: Record<string, unknown>;
+  config: Record<string, Record<string, unknown>>;
+  secrets: Record<string, string[]>;
   outputs: Record<string, unknown> | null;
   error: { nodes?: Record<string, string>; outputs?: Record<string, string>; message?: string } | null;
   graph: Graph;
   nodes: NodeRun[];
+}
+
+export interface Instance {
+  id: string;
+  workflow_id: string;
+  workflow_name: string;
+  workflow_title: string;
+  name: string;
+  description: string;
+  /** null: always the latest published version */
+  version: number | null;
+  resolved_version: number | null;
+  params: Record<string, unknown>;
+  config: Record<string, Record<string, unknown>>;
+  /** Secret fields that have a value, per node. Values are never sent back. */
+  secrets: Record<string, string[]>;
+  owner_email: string | null;
+  can_edit: boolean;
+  issues: Issue[];
+  created_at: string;
+  updated_at: string;
 }
 
 export const TERMINAL: string[] = ["succeeded", "failed", "cancelled"];

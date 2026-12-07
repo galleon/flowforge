@@ -94,6 +94,7 @@ function RunPage() {
           <div className="editor-title">
             <span className="crumb">
               <Link to="/runs">Runs</Link> / <Link to={`/workflows/${run.workflow_id}`}>{run.workflow_name}</Link> · v{run.version}
+              {run.instance_name && <> · <Link to={`/instances/${run.instance_id}`}>{run.instance_name}</Link></>}
             </span>
             <h1>{run.workflow_title}</h1>
           </div>
@@ -159,6 +160,15 @@ function RunPage() {
                   {run.outputs && Object.keys(run.outputs).length ? <><JsonView value={run.outputs} /><OutputFiles outputs={run.outputs} /></>
                     : <p className="muted small-text">{done ? "This workflow declares no outputs." : "Available when the run finishes."}</p>}
                 </section>
+                {(Object.keys(run.config).length > 0 || Object.keys(run.secrets).length > 0) && (
+                  <section>
+                    <h3>Instance settings</h3>
+                    {Object.keys(run.config).length > 0 && <JsonView value={run.config} />}
+                    {Object.entries(run.secrets).map(([n, fields]) => (
+                      <div key={n} className="small-text muted"><Icon name="key" size={12} /> <code>{n}</code>: {fields.join(", ")} (secret, not shown)</div>
+                    ))}
+                  </section>
+                )}
                 <section>
                   <h3>Parameters</h3>
                   {Object.keys(run.params).length ? <><JsonView value={run.params} /><OutputFiles outputs={run.params} /></> : <p className="muted small-text">None.</p>}

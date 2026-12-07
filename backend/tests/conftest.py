@@ -35,6 +35,7 @@ async def api(tmp_path):
     adapter_http.MOUNTS["http://text-stats"] = httpx.ASGITransport(app=load_service("text_stats").app)
     adapter_http.MOUNTS["http://slow-counter"] = httpx.ASGITransport(app=load_service("slow_counter").app)
     adapter_http.MOUNTS["http://gzip-file"] = httpx.ASGITransport(app=load_service("gzip_file").app)
+    adapter_http.MOUNTS["http://keyed-greeter"] = httpx.ASGITransport(app=load_service("keyed_greeter").app)
 
     app = create_app()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api") as c:
