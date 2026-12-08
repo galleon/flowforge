@@ -197,9 +197,13 @@ on a context object:
 ```json
 { "params": { …workflow run parameters… },
   "nodes":  { "stats_1": { "outputs": { … } }, … },
-  "item":   …current element when inside a loop… }
+  "item":   …current element, for a node with "for each"…,
+  "index":  …its position in the list (0, 1, …)… }
 ```
 
 Examples: `params.text`, `nodes.stats_1.outputs.words`, `nodes.ocr.outputs.pages[*].text`.
+A node with *for each* has a list as outputs (one entry per item): `nodes.x.outputs[*].words`.
+A skipped node has no outputs (they read as null). Note that `!` binds tighter than `.` in
+JMESPath: write `!(params.enabled)`, not `!params.enabled` (which is always null).
 The editor checks at design time that the JSON Schema of the source is compatible with
 the target input.

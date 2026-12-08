@@ -28,6 +28,18 @@ export const FlowNode = memo(function FlowNode({ data, selected }: NodeProps<FFN
       <div className="ff-node-sub">
         {n.label ? `${n.id} · ` : ""}{svc ? `${svc.name}@${svc.version}` : <span style={{ color: "var(--err)" }}>{n.service ?? "missing service"}</span>}
       </div>
+      {(n.when?.trim() || n.for_each?.trim() || n.trigger === "none_failed") && (
+        <div className="ff-node-control">
+          {n.when?.trim() && <span title={`Runs only when ${n.when}`}><b>if</b> <code>{n.when}</code></span>}
+          {n.for_each?.trim() && (
+            <span title={`Runs once per element of ${n.for_each}`}>
+              <b>each</b> <code>{n.for_each}</code>
+              {run?.item_count != null && <em> · {run.items.filter((i) => i.status === "succeeded").length}/{run.item_count}</em>}
+            </span>
+          )}
+          {n.trigger === "none_failed" && <span title="Runs even if an upstream node was skipped"><b>join</b></span>}
+        </div>
+      )}
       {inputs.length > 0 && (
         <div className="ff-node-inputs">
           {inputs.map(([name]) => {

@@ -81,7 +81,8 @@ class Storage:
 
     @staticmethod
     def run_prefix(run_id: str, node_id: str) -> str:
-        return f"runs/{safe_filename(run_id)}/{safe_filename(node_id)}/"
+        # node_id may be "<node>/<item>" for one item of a loop: one folder per item.
+        return f"runs/{safe_filename(run_id)}/" + "".join(f"{safe_filename(part)}/" for part in node_id.split("/") if part)
 
     # -------------------------------------------------------------------- S3 calls
     async def _call(self, fn, *args, **kw):

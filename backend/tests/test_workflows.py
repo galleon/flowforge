@@ -222,5 +222,36 @@ async def test_migrate_stamps_step1_database(tmp_path):
     async with db.engine.connect() as conn:
         tables = await conn.run_sync(lambda c: set(inspect(c).get_table_names()))
         version = (await conn.exec_driver_sql("select version_num from alembic_version")).scalar_one()
-    assert {"workflows", "workflow_versions"} <= tables and version == "0005"
+    assert {"workflows", "workflow_versions"} <= tables and version == "0006"
     await db.engine.dispose()
+
+
+async def test_validation_of_conditions_and_loops(api):
+    from .test_runs import publish, services  # noqa: F401
+
+    h = await login(api)
+    stats = (await api.post("/api/services/import", headers=h, json={"base_url": "http://text-stats"})).json()["id"]
+    wid = (await api.post("/api/workflows", headers=h, json={"name": "ctl"})).json()["id"]
+    graph = {
+        "params_schema": {"type": "object", "properties": {"docs": {"type": "array", "items": {"type": "string"}},
+                                                           "go": {"type": "boolean"}}},
+        "nodes": [
+            {"id": "each", "service_id": stats, "for_each": "params.docs", "inputs": {"text": "item"}, "when": "params.go"},
+            {"id": "after", "service_id": stats, "inputs": {"text": "nodes.each.outputs[0].top_words[0].word"}},
+            {"id": "bad", "service_id": stats, "inputs": {"text": "item"}, "for_each": "params.go", "when": "nodes.after.outputs"},
+        ],
+        "edges": [{"source": "each", "target": "after"}],
+    }
+    issues = (await api.put(f"/api/workflows/{wid}/draft", headers=h, json=graph)).json()["issues"]
+    by = {(i["node_id"], i["field"]): i["message"] for i in issues}
+    assert not any(k[0] in ("each", "after") for k in by), issues  # item is typed from params.docs; outputs are a list
+    assert "type mismatch" in by[("bad", "for_each")]
+    assert "not upstream" in by[("bad", "when")]
+    graph["nodes"][1]["inputs"]["text"] = "nodes.each.outputs.words"  # a list has no field 'words'
+    graph["nodes"][0]["inputs"]["text"] = "index"
+    issues = (await api.put(f"/api/workflows/{wid}/draft", headers=h, json=graph)).json()["issues"]
+    by = {(i["node_id"], i["field"]): i["message"] for i in issues}
+    assert ("after", "inputs.text") in by and "type mismatch" in by[("each", "inputs.text")]
+    graph["nodes"][0]["for_each"] = ""
+    issues = (await api.put(f"/api/workflows/{wid}/draft", headers=h, json=graph)).json()["issues"]
+    assert any("'item' and 'index' are not set" in i["message"] for i in issues if i["node_id"] == "each")
