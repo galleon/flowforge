@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import type { Graph, GraphNode, Issue, JSONSchema, Service, VersionSummary } from "../../api";
 import { ancestors, descendants } from "../../lib/graph";
-import { exampleValue, isRequired, properties, schemaPaths, secretFields, typeLabel } from "../../lib/schema";
+import { exampleValue, isRequired, properties, schemaPaths, secretFields, typeLabel, types, type PathOption } from "../../lib/schema";
 import { JsonInput, SchemaForm } from "../SchemaForm";
 import { Icon, ModeBadge, timeAgo } from "../ui";
 import { MappingField, type OptionGroup } from "./MappingField";
@@ -26,22 +26,58 @@ interface Common {
   sampleParams: unknown;
 }
 
-function sampleContext(graph: Graph, services: Map<string, Service>, params: unknown) {
+const isLoop = (n: GraphNode | undefined) => !!n?.for_each?.trim();
+
+/** The paths a node's outputs offer: a loop's outputs are a list, one entry per item. */
+function outputPaths(n: GraphNode, schema: JSONSchema | undefined): PathOption[] {
+  const prefix = `nodes.${n.id}.outputs`;
+  if (!isLoop(n)) return schemaPaths(schema, prefix);
+  return [
+    { path: prefix, schema: { type: "array", items: schema ?? {} } },
+    ...schemaPaths(schema, `${prefix}[*]`).map((o) => ({ path: o.path, schema: { type: "array", items: o.schema } })),
+  ];
+}
+
+/** What `item` is in a loop, when its list is a plain path we know the schema of. */
+function itemSchema(graph: Graph, services: Map<string, Service>, node: GraphNode): JSONSchema | null {
+  const expr = node.for_each?.trim();
+  if (!expr) return null;
+  const all = [...schemaPaths(graph.params_schema, "params"),
+    ...graph.nodes.flatMap((n) => outputPaths(n, services.get(n.service_id)?.manifest.output_schema))];
+  const list = all.find((o) => o.path === expr)?.schema;
+  return list?.items ?? {};
+}
+
+function sampleContext(graph: Graph, services: Map<string, Service>, params: unknown, forNode?: GraphNode) {
   const nodes: Record<string, unknown> = {};
-  for (const n of graph.nodes) nodes[n.id] = { outputs: exampleValue(services.get(n.service_id)?.manifest.output_schema) };
-  return { params, nodes };
+  for (const n of graph.nodes) {
+    const one = exampleValue(services.get(n.service_id)?.manifest.output_schema);
+    nodes[n.id] = { outputs: isLoop(n) ? [one] : one };
+  }
+  const ctx: Record<string, unknown> = { params, nodes };
+  if (forNode && isLoop(forNode)) {
+    ctx.item = exampleValue(itemSchema(graph, services, forNode)) ?? null;
+    ctx.index = 0;
+  }
+  return ctx;
 }
 
 /** Suggestion groups: params, then every node that can feed `forNode` without a cycle. */
-function optionGroups(graph: Graph, services: Map<string, Service>, forNode: string | null): OptionGroup[] {
+function optionGroups(graph: Graph, services: Map<string, Service>, forNode: string | null, withItem = false): OptionGroup[] {
   const groups: OptionGroup[] = [{ label: "Parameters", options: schemaPaths(graph.params_schema, "params") }];
+  const me = forNode ? graph.nodes.find((n) => n.id === forNode) : undefined;
+  if (withItem && me && isLoop(me)) {
+    const item = itemSchema(graph, services, me) ?? {};
+    groups.unshift({ label: "Loop item", options: [
+      { path: "item", schema: item }, { path: "index", schema: { type: "integer" } }, ...schemaPaths(item, "item")] });
+  }
   const below = forNode ? descendants(graph.edges, forNode) : new Set<string>();
   const above = forNode ? ancestors(graph.edges, forNode) : null;
   for (const n of graph.nodes) {
     if (n.id === forNode || below.has(n.id)) continue;
     const svc = services.get(n.service_id);
     const label = `${n.label || n.id}${above && !above.has(n.id) ? " · adds an edge" : ""}`;
-    groups.push({ label, nodeId: n.id, options: schemaPaths(svc?.manifest.output_schema, `nodes.${n.id}.outputs`) });
+    groups.push({ label, nodeId: n.id, options: outputPaths(n, svc?.manifest.output_schema) });
   }
   return groups.filter((g) => g.options.length);
 }
@@ -58,7 +94,8 @@ export function NodePanel({ node, ...c }: Common & { node: GraphNode }) {
   const [idError, setIdError] = useState<string | null>(null);
   useEffect(() => { setIdDraft(node.id); setIdError(null); }, [node.id]);
 
-  const groups = useMemo(() => optionGroups(c.graph, c.services, node.id), [c.graph, c.services, node.id]);
+  const groups = useMemo(() => optionGroups(c.graph, c.services, node.id, true), [c.graph, c.services, node.id]);
+  const plainGroups = useMemo(() => optionGroups(c.graph, c.services, node.id), [c.graph, c.services, node.id]);
   const above = useMemo(() => ancestors(c.graph.edges, node.id), [c.graph.edges, node.id]);
   const mine = c.issues.filter((i) => i.node_id === node.id);
   const general = mine.filter((i) => !i.field || i.field === "edges");
@@ -128,11 +165,59 @@ export function NodePanel({ node, ...c }: Common & { node: GraphNode }) {
               }}
               onPick={(g) => g.nodeId && !above.has(g.nodeId) && c.actions.addEdge(g.nodeId, node.id)}
               onFix={fixFor(c.actions, node.id)}
-              sampleContext={() => sampleContext(c.graph, c.services, c.sampleParams)}
+              sampleContext={() => sampleContext(c.graph, c.services, c.sampleParams, node)}
             />
           ))}
         </section>
       )}
+
+      <section>
+        <h3>Control</h3>
+        <MappingField
+          label="Run only when"
+          description="Skip this node when the expression is false, null or empty, e.g. params.enabled or nodes.check.outputs.ok. Leave empty to always run."
+          value={node.when ?? ""}
+          readOnly={c.readOnly}
+          groups={plainGroups}
+          issues={mine.filter((i) => i.field === "when")}
+          onChange={(v) => c.actions.updateNode(node.id, { when: v })}
+          onPick={(g) => g.nodeId && !above.has(g.nodeId) && c.actions.addEdge(g.nodeId, node.id)}
+          onFix={fixFor(c.actions, node.id)}
+          sampleContext={() => sampleContext(c.graph, c.services, c.sampleParams)}
+        />
+        <MappingField
+          label="For each"
+          target={{ type: "array" }}
+          description="Run once per element of this list; inputs can use item and index. The outputs become a list, one entry per item."
+          value={node.for_each ?? ""}
+          readOnly={c.readOnly}
+          groups={plainGroups.map((g) => ({ ...g, options: g.options.filter((o) => types(o.schema)?.includes("array")) }))
+            .filter((g) => g.options.length)}
+          issues={mine.filter((i) => i.field === "for_each")}
+          onChange={(v) => c.actions.updateNode(node.id, { for_each: v })}
+          onPick={(g) => g.nodeId && !above.has(g.nodeId) && c.actions.addEdge(g.nodeId, node.id)}
+          onFix={fixFor(c.actions, node.id)}
+          sampleContext={() => sampleContext(c.graph, c.services, c.sampleParams)}
+        />
+        {isLoop(node) && (
+          <label className="field">
+            <span className="field-label">Items at the same time</span>
+            <input type="number" min={1} max={100} value={node.max_parallel ?? 4} disabled={c.readOnly}
+              onChange={(e) => c.actions.updateNode(node.id, { max_parallel: Math.max(1, Math.min(100, Number(e.target.value) || 1)) })} />
+          </label>
+        )}
+        {above.size > 0 && (
+          <label className="field">
+            <span className="field-label">When an upstream node was skipped</span>
+            <select value={node.trigger ?? "all_succeeded"} disabled={c.readOnly}
+              onChange={(e) => c.actions.updateNode(node.id, { trigger: e.target.value as GraphNode["trigger"] })}>
+              <option value="all_succeeded">Skip this node too</option>
+              <option value="none_failed">Run anyway (its outputs are null)</option>
+            </select>
+            <span className="field-help">“Run anyway” joins branches after a condition, e.g. <code>nodes.a.outputs.x || nodes.b.outputs.x</code>. A failed upstream node always skips this one.</span>
+          </label>
+        )}
+      </section>
 
       <section>
         <h3>Execution</h3>

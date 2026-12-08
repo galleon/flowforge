@@ -79,3 +79,37 @@ async def test_cancellation_cancels_running_nodes():
 
 async def test_empty_graph():
     assert (await execute({"nodes": [], "edges": []}, {}, None)).status == "succeeded"
+
+
+async def test_a_false_condition_skips_without_failing_and_none_failed_joins():
+    from app.engine.scheduler import NodeSkipped
+
+    # a -> yes -> after_yes ; a -> no ; (yes, no) -> join[none_failed]
+    graph = {"nodes": [{"id": "a"}, {"id": "yes"}, {"id": "no"}, {"id": "after_yes"}, {"id": "join", "trigger": "none_failed"}],
+             "edges": [{"source": s, "target": t} for s, t in
+                       [("a", "yes"), ("a", "no"), ("yes", "after_yes"), ("yes", "join"), ("no", "join")]]}
+    seen = {}
+
+    async def run(node, ctx):
+        if node["id"] == "yes":
+            raise NodeSkipped()
+        seen[node["id"]] = sorted(ctx["nodes"])
+        return {"v": node["id"]}
+
+    r = await execute(graph, {}, run)
+    assert r.status == "succeeded"
+    assert r.nodes == {"a": "succeeded", "yes": "skipped", "no": "succeeded", "after_yes": "skipped", "join": "succeeded"}
+    assert seen["join"] == ["a", "no"]  # the skipped branch has no outputs
+
+
+async def test_a_failure_skips_none_failed_nodes_too_and_lists_are_outputs():
+    graph = {"nodes": [{"id": "a"}, {"id": "b"}, {"id": "j", "trigger": "none_failed"}, {"id": "loop"}],
+             "edges": [{"source": "a", "target": "j"}, {"source": "b", "target": "j"}]}
+
+    async def run(node, ctx):
+        if node["id"] == "a":
+            raise RuntimeError("boom")
+        return [] if node["id"] == "loop" else {}
+
+    r = await execute(graph, {}, run)
+    assert r.status == "failed" and r.nodes["j"] == "skipped" and r.outputs["loop"] == []

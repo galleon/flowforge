@@ -33,9 +33,14 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-async def _set_node(run_id: str, node_id: str, **values: Any) -> None:
+def _row(run_id: str, node_id: str, item: int = -1):
+    return (NodeRun.run_id == uuid.UUID(run_id), NodeRun.node_id == node_id, NodeRun.item == item)
+
+
+async def _set_node(run_id: str, node_id: str, item: int = -1, **values: Any) -> None:
+    """Update one node's row (item -1) or one loop item's row."""
     async with db.SessionLocal() as s:
-        await s.execute(update(NodeRun).where(NodeRun.run_id == uuid.UUID(run_id), NodeRun.node_id == node_id).values(**values))
+        await s.execute(update(NodeRun).where(*_row(run_id, node_id, item)).values(**values))
         await events.notify(s, run_id)
         await s.commit()
     events.publish(run_id)
@@ -77,8 +82,13 @@ async def run_finished(run_id: str, result: dict, params: dict, output_exprs: di
         final = result.get("nodes") or {}
         rows = (await s.execute(select(NodeRun).where(NodeRun.run_id == run.id))).scalars().all()
         for nr in rows:
-            if nr.status in ("pending", "running", "retrying") and final.get(nr.node_id) in ("skipped", "cancelled", "failed"):
-                nr.status = final[nr.node_id]
+            if nr.status not in ("pending", "running", "retrying"):
+                continue
+            state = final.get(nr.node_id)
+            if nr.item >= 0:  # loop items that never ran or never finished
+                state = "cancelled" if state == "cancelled" or nr.status != "pending" else "skipped"
+            if state in ("skipped", "cancelled", "failed"):
+                nr.status = state
                 nr.finished_at = nr.finished_at or now()
         await events.notify(s, run_id)
         await s.commit()
@@ -132,12 +142,51 @@ async def _secrets(run_id: str, node_id: str) -> dict[str, str]:
         raise _fail(str(e), "secret_unreadable", False) from e
 
 
+# ------------------------------------------------------------------ control flow
+@activity.defn(name="flowforge.node_state")
+async def node_state(run_id: str, node_id: str, values: dict) -> None:
+    """Record a decision the workflow made about a node (skipped by its condition, failed…)."""
+    stamp = {k: now() for k in ("started_at", "finished_at") if values.pop(k, None)}
+    await _set_node(run_id, node_id, **values, **stamp)
+
+
+@activity.defn(name="flowforge.loop_started")
+async def loop_started(run_id: str, node_id: str, count: int) -> None:
+    """A loop node starts: one pending row per item."""
+    async with db.SessionLocal() as s:
+        exists = {i for (i,) in (await s.execute(select(NodeRun.item).where(
+            NodeRun.run_id == uuid.UUID(run_id), NodeRun.node_id == node_id, NodeRun.item >= 0)))}
+        for i in range(count):
+            if i not in exists:  # the activity may be retried
+                s.add(NodeRun(run_id=uuid.UUID(run_id), node_id=node_id, item=i, status="pending", attempt=0,
+                              warnings=[], logs=[]))
+        await s.execute(update(NodeRun).where(*_row(run_id, node_id)).values(
+            status="running", item_count=count, attempt=1, started_at=now(), finished_at=None, error=None))
+        await events.notify(s, run_id)
+        await s.commit()
+    events.publish(run_id)
+
+
+@activity.defn(name="flowforge.loop_finished")
+async def loop_finished(run_id: str, node_id: str, status: str, outputs: list | None, error: dict | None) -> None:
+    async with db.SessionLocal() as s:
+        await s.execute(update(NodeRun).where(*_row(run_id, node_id)).values(
+            status=status, outputs=outputs, error=error, finished_at=now()))
+        # items not started because another failed
+        await s.execute(update(NodeRun).where(
+            NodeRun.run_id == uuid.UUID(run_id), NodeRun.node_id == node_id, NodeRun.item >= 0,
+            NodeRun.status == "pending").values(status="skipped", finished_at=now()))
+        await events.notify(s, run_id)
+        await s.commit()
+    events.publish(run_id)
+
+
 # ------------------------------------------------------------------------ one node
 class _Progress:
     """Collects progress/log events from a job and writes them to the database at most once a second."""
 
-    def __init__(self, run_id: str, node_id: str):
-        self.run_id, self.node_id = run_id, node_id
+    def __init__(self, run_id: str, node_id: str, item: int = -1):
+        self.run_id, self.node_id, self.item = run_id, node_id, item
         self.redact = Redactor()
         self.progress: float | None = None
         self.message: str | None = None
@@ -159,14 +208,14 @@ class _Progress:
     async def flush(self, force: bool = False) -> None:
         if self.dirty and (force or time.monotonic() - self.last >= FLUSH_EVERY_S):
             self.dirty, self.last = False, time.monotonic()
-            await _set_node(self.run_id, self.node_id, progress=self.progress, message=self.message, logs=self.logs,
+            await _set_node(self.run_id, self.node_id, self.item, progress=self.progress, message=self.message, logs=self.logs,
                             log_count=self.log_count)
 
     async def resume(self, attempt: int) -> None:
         """A retry keeps the earlier attempts' log lines, then marks where this one starts."""
         async with db.SessionLocal() as s:
             row = (await s.execute(select(NodeRun.logs, NodeRun.log_count, NodeRun.error).where(
-                NodeRun.run_id == uuid.UUID(self.run_id), NodeRun.node_id == self.node_id))).one_or_none()
+                *_row(self.run_id, self.node_id, self.item)))).one_or_none()
         if row:
             self.logs, self.log_count = list(row.logs or []), row.log_count or len(row.logs or [])
             why = (row.error or {}).get("message")
@@ -232,12 +281,14 @@ async def _follow(adapter, mode: str, job_id: str, progress: _Progress) -> dict:
 
 
 @activity.defn(name="flowforge.run_node")
-async def run_node(run_id: str, node: dict, context: dict, max_attempts: int) -> dict:
+async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, item: int | None = None) -> dict:
+    """One attempt at one node, or at one item of a loop (`item` is its index)."""
     info = activity.info()
     node_id = node["id"]
+    key = -1 if item is None else item
     hb_details: dict = {"job_id": info.heartbeat_details[0] if info.heartbeat_details else None}
     hb = asyncio.create_task(_heartbeat(hb_details))
-    progress = _Progress(run_id, node_id)
+    progress = _Progress(run_id, node_id, key)
     adapter = None
     try:
         async with db.SessionLocal() as s:
@@ -254,19 +305,19 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int) ->
         inputs = resolve_inputs(node, context)
         errors = validate_instance(manifest.get("input_schema"), inputs)
         if errors:
-            await _set_node(run_id, node_id, inputs=invocation.strip_urls(inputs))
+            await _set_node(run_id, node_id, key, inputs=invocation.strip_urls(inputs))
             raise _fail("invalid inputs: " + "; ".join(errors), "invalid_inputs", False)
         try:
-            call_inputs, artifacts = await invocation.prepare(inputs, run_id, node_id)
+            call_inputs, artifacts = await invocation.prepare(inputs, run_id, node_id if item is None else f"{node_id}/{item}")
         except invocation.InvalidArtifact as e:
             raise _fail(str(e), "invalid_artifact", False) from e
 
-        await _set_node(run_id, node_id, status="running", attempt=info.attempt, inputs=inputs, error=None,
+        await _set_node(run_id, node_id, key, status="running", attempt=info.attempt, inputs=inputs, error=None,
                         started_at=now(), finished_at=None, progress=None, message=None)
         config = {**(node.get("config") or {}), **secrets}
         call_ctx = {"run_id": run_id, "node_id": node_id, "attempt": info.attempt, "artifacts": artifacts}
 
-        job_id = await _resumable_job(adapter, run_id, node_id, hb_details["job_id"], info.attempt)
+        job_id = await _resumable_job(adapter, run_id, node_id, key, hb_details["job_id"], info.attempt)
         if job_id:
             hb_details["job_id"] = job_id
             activity.logger.info("resuming job %s of node %s", job_id, node_id)
@@ -276,7 +327,7 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int) ->
             if res.job_id:
                 hb_details["job_id"] = res.job_id
                 activity.heartbeat(res.job_id)
-                await _set_node(run_id, node_id, job_id=res.job_id)
+                await _set_node(run_id, node_id, key, job_id=res.job_id)
                 outputs = await _follow(adapter, manifest.get("mode", "sync"), res.job_id, progress)
             else:
                 outputs = res.outputs or {}
@@ -285,7 +336,7 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int) ->
         warnings = validate_instance(manifest.get("output_schema"), outputs)
         warnings += await invocation.check_outputs(outputs, inputs, artifacts.get("prefix"))
         await progress.flush(force=True)
-        await _set_node(run_id, node_id, status="succeeded", outputs=outputs, warnings=warnings,
+        await _set_node(run_id, node_id, key, status="succeeded", outputs=outputs, warnings=warnings,
                         progress=1.0, finished_at=now())
         return outputs
 
@@ -295,7 +346,7 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int) ->
                 await asyncio.shield(adapter.cancel(hb_details["job_id"]))
             except Exception:  # noqa: BLE001  (best effort)
                 pass
-        await asyncio.shield(_set_node(run_id, node_id, status="cancelled", finished_at=now()))
+        await asyncio.shield(_set_node(run_id, node_id, key, status="cancelled", finished_at=now()))
         raise
     except AdapterError as e:
         err = progress.redact.error(_fail(e.message, e.code, e.retryable, e.to_dict()))
@@ -313,7 +364,8 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int) ->
         hb.cancel()
 
 
-async def _resumable_job(adapter, run_id: str, node_id: str, from_heartbeat: str | None, attempt: int) -> str | None:
+async def _resumable_job(adapter, run_id: str, node_id: str, item: int, from_heartbeat: str | None,
+                         attempt: int) -> str | None:
     """On a retry, the service job of the previous attempt if it is still worth following.
 
     Heartbeats are throttled, so the job id may not have reached Temporal before a worker died:
@@ -322,8 +374,7 @@ async def _resumable_job(adapter, run_id: str, node_id: str, from_heartbeat: str
     job_id = from_heartbeat
     if not job_id and attempt > 1:
         async with db.SessionLocal() as s:
-            job_id = (await s.execute(select(NodeRun.job_id).where(
-                NodeRun.run_id == uuid.UUID(run_id), NodeRun.node_id == node_id))).scalar_one_or_none()
+            job_id = (await s.execute(select(NodeRun.job_id).where(*_row(run_id, node_id, item)))).scalar_one_or_none()
     if not job_id:
         return None
     try:
@@ -338,8 +389,8 @@ async def _record_failure(run_id: str, node_id: str, err: ApplicationError, atte
     final = err.non_retryable or attempt >= max_attempts
     details = err.details[0] if err.details else {"code": err.type, "message": err.message}
     await progress.flush(force=True)
-    await _set_node(run_id, node_id, status="failed" if final else "retrying", attempt=attempt,
+    await _set_node(run_id, node_id, progress.item, status="failed" if final else "retrying", attempt=attempt,
                     error={**details, "attempt": attempt, "final": final}, finished_at=now() if final else None)
 
 
-ALL = [run_started, run_finished, run_node]
+ALL = [run_started, run_finished, run_node, node_state, loop_started, loop_finished]
