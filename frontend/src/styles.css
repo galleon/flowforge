@@ -363,3 +363,8 @@ td select { width: auto; min-height: 28px; padding: 2px 6px; }
 .ff-node-control code { font-size: 11px; }
 .ff-node-control em { font-style: normal; color: var(--muted); }
 .item-list { display: grid; gap: 2px; max-height: 320px; overflow: auto; }
+
+/* -------------------------------------------------------------------- streams */
+.react-flow__edge.stream-edge path.react-flow__edge-path { stroke: var(--stream, var(--accent)); stroke-width: 2; }
+.react-flow__edge.stream-edge .react-flow__edge-text { fill: var(--muted); font-size: 11px; }
+.schedule { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }

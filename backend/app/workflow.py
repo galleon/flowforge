@@ -25,6 +25,7 @@ import jmespath
 from jmespath.exceptions import JMESPathError
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .engine.scheduler import stream_source
 from .contract import EMPTY_OBJECT, check_object_schema, is_artifact_schema, secret_fields, validate_instance
 
 NODE_ID_PATTERN = r"^[a-z_][a-z0-9_]*$"  # a bare JMESPath identifier: nodes.<id>.outputs…
@@ -103,6 +104,8 @@ class ServiceInfo:
     input_schema: dict
     output_schema: dict
     config_schema: dict | None
+    mode: str = "sync"
+    stream_schema: dict | None = None
 
 
 # ----------------------------------------------------------------------- schema helpers
@@ -475,6 +478,9 @@ def validate_graph(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> list
 
     ctx = context_schema(graph, services)
     ups = ancestors(graph)
+    parents_of: dict[str, set[str]] = defaultdict(set)
+    for e in graph.edges:
+        parents_of[e.target].add(e.source)
 
     for n in graph.nodes:
         svc = services.get(n.service_id)
@@ -487,7 +493,31 @@ def validate_graph(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> list
         common = dict(allowed_nodes=ups[n.id], node_ids=node_ids, node_id=n.id)
         if n.when.strip():
             issues += _check_expression(n.when, ctx_schema=ctx, target=None, field="when", **common)
-        if n.for_each.strip():
+        src = stream_source(n.for_each)
+        if src:  # consume what a stream node emits, while it runs
+            src_node = next((x for x in graph.nodes if x.id == src), None)
+            src_svc = services.get(src_node.service_id) if src_node else None
+            if src_node is None:
+                issues.append(Issue("error", f"unknown node '{src}'", n.id, "for_each"))
+            elif src not in parents_of[n.id]:
+                issues.append(Issue("error", f"connect '{src}' to this node with an edge to use its stream", n.id, "for_each"))
+            elif src_svc and src_svc.mode != "stream":
+                issues.append(Issue("error", f"'{src}' ({src_svc.ref}) is not a stream service: it emits nothing", n.id, "for_each"))
+            elif src_node.for_each.strip():
+                issues.append(Issue("error", f"'{src}' is a loop: streaming from a loop is not supported", n.id, "for_each"))
+            item = (src_svc.stream_schema if src_svc else None) or {}
+            node_ctx = {**ctx, "properties": {**ctx["properties"], "item": item}}
+            if src_node is not None:
+                for expr in [*n.inputs.values(), n.when]:
+                    try:
+                        refs = referenced_nodes(jmespath.compile(expr).parsed) if expr.strip() else set()
+                    except JMESPathError:
+                        refs = set()
+                    if src in refs:
+                        issues.append(Issue("warning", f"'{src}' is still running while this node consumes its stream: "
+                                                       f"its outputs are null here (use item)", n.id, "inputs"))
+                        break
+        elif n.for_each.strip():
             issues += _check_expression(n.for_each, ctx_schema=ctx, target={"type": "array"}, field="for_each", **common)
             node_ctx = loop_context(ctx, n.for_each)
         for name, expr in n.inputs.items():

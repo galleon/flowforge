@@ -20,7 +20,7 @@ from temporalio.exceptions import ApplicationError
 from .. import db, events, invocation
 from ..adapters import AdapterError
 from ..contract import validate_instance
-from ..models import Instance, NodeRun, Run, RunStatus, Service
+from ..models import Instance, NodeRun, Run, RunStatus, Schedule, Service
 from ..security import decrypt_secret
 from ..routers.services import adapter_for
 from .scheduler import full_context, resolve_outputs
@@ -48,6 +48,38 @@ async def _set_node(run_id: str, node_id: str, item: int = -1, **values: Any) ->
 
 def _fail(message: str, code: str, retryable: bool, details: dict | None = None) -> ApplicationError:
     return ApplicationError(message, details or {"code": code, "message": message}, type=code, non_retryable=not retryable)
+
+
+# ----------------------------------------------------------------------- scheduled runs
+@activity.defn(name="flowforge.prepare_scheduled_run")
+async def prepare_scheduled_run(schedule_id: str, engine_id: str) -> dict:
+    """A schedule fired: record the run from its instance's current settings.
+
+    Returns {run_id, graph, params}, or {error} when the run cannot start (then a failed run is
+    recorded when possible, so the problem shows up in the run history).
+    """
+    from .. import launch
+
+    async with db.SessionLocal() as s:
+        existing = (await s.execute(select(Run).where(Run.engine_id == engine_id))).scalar_one_or_none()
+        sched = await s.get(Schedule, uuid.UUID(schedule_id))
+        if sched is None:
+            return {"error": "the schedule no longer exists"}
+        inst, w = sched.instance, sched.instance.workflow
+        params = dict(inst.params or {})
+        try:
+            prepared = await launch.prepare(s, w, inst.version, params, inst)
+        except launch.RunRefused as e:
+            if existing is None:
+                s.add(Run(workflow_id=w.id, version=inst.version or w.latest_version or 0, params=params, config={},
+                          instance_id=inst.id, schedule_id=sched.id, engine_id=engine_id, created_by_id=sched.owner_id,
+                          status=RunStatus.failed.value, finished_at=now(),
+                          error={"message": f"scheduled run refused: {e}", "detail": e.detail}))
+                await s.commit()
+            return {"error": str(e)}
+        run = existing or await launch.record(s, w, prepared, params, instance=inst, created_by_id=sched.owner_id,
+                                              schedule_id=sched.id, engine_id=engine_id)
+        return {"run_id": str(run.id), "graph": prepared.graph, "params": params}
 
 
 # ----------------------------------------------------------------------- run state
@@ -167,6 +199,21 @@ async def loop_started(run_id: str, node_id: str, count: int) -> None:
     events.publish(run_id)
 
 
+@activity.defn(name="flowforge.loop_items")
+async def loop_items(run_id: str, node_id: str, count: int) -> None:
+    """A stream loop got more items: rows up to `count`."""
+    async with db.SessionLocal() as s:
+        have = (await s.execute(select(NodeRun.item).where(
+            NodeRun.run_id == uuid.UUID(run_id), NodeRun.node_id == node_id, NodeRun.item >= 0))).scalars().all()
+        for i in range(max(have, default=-1) + 1, count):
+            s.add(NodeRun(run_id=uuid.UUID(run_id), node_id=node_id, item=i, status="pending", attempt=0,
+                          warnings=[], logs=[]))
+        await s.execute(update(NodeRun).where(*_row(run_id, node_id)).values(item_count=count))
+        await events.notify(s, run_id)
+        await s.commit()
+    events.publish(run_id)
+
+
 @activity.defn(name="flowforge.loop_finished")
 async def loop_finished(run_id: str, node_id: str, status: str, outputs: list | None, error: dict | None) -> None:
     async with db.SessionLocal() as s:
@@ -244,12 +291,46 @@ def resolve_inputs(node: dict, context: dict) -> dict:
     return inputs
 
 
-async def _follow(adapter, mode: str, job_id: str, progress: _Progress) -> dict:
+class _Emitter:
+    """Forwards what a stream node emits to its run's workflow (signals), in small batches.
+
+    Signals land in the workflow history before this activity completes, so consumers see every
+    item, in order; the workflow drops duplicates (same job and event id) after a retry.
+    """
+
+    BATCH, EVERY_S = 50, 0.2
+
+    def __init__(self, node_id: str):
+        self.node_id = node_id
+        self.pending: list[dict] = []
+        self.last = time.monotonic()
+        self.sent = 0
+
+    async def add(self, job_id: str, event_id, data: Any) -> None:
+        self.pending.append({"job": job_id, "id": event_id, "data": data})
+        if len(self.pending) >= self.BATCH or time.monotonic() - self.last >= self.EVERY_S:
+            await self.flush()
+
+    async def flush(self) -> None:
+        if not self.pending:
+            return
+        from .client import get_client
+
+        info = activity.info()
+        batch, self.pending, self.last = self.pending, [], time.monotonic()
+        handle = (await get_client()).get_workflow_handle(info.workflow_id, run_id=info.workflow_run_id)
+        await handle.signal("flowforge.emitted", args=[self.node_id, batch])
+        self.sent += len(batch)
+
+
+async def _follow(adapter, mode: str, job_id: str, progress: _Progress, emitter: _Emitter | None = None) -> dict:
     """Wait for a service job to finish; returns its outputs."""
     if mode == "stream":
         final: dict | None = None
         async for ev in adapter.stream(job_id, None):
-            if ev.event in ("progress", "log"):
+            if ev.event == "data" and emitter is not None:
+                await emitter.add(job_id, ev.id, (ev.data or {}).get("data"))
+            elif ev.event in ("progress", "log"):
                 progress.event(ev.event, ev.data)
                 await progress.flush()
             elif ev.event == "result":
@@ -261,6 +342,8 @@ async def _follow(adapter, mode: str, job_id: str, progress: _Progress) -> dict:
         if final is None:  # stream closed early: ask for the status
             st = await adapter.get_job(job_id)
             final = {"status": st.status, "outputs": st.outputs, "error": st.error}
+        if emitter is not None:
+            await emitter.flush()
     else:
         while True:
             st = await adapter.get_job(job_id)
@@ -281,14 +364,19 @@ async def _follow(adapter, mode: str, job_id: str, progress: _Progress) -> dict:
 
 
 @activity.defn(name="flowforge.run_node")
-async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, item: int | None = None) -> dict:
-    """One attempt at one node, or at one item of a loop (`item` is its index)."""
+async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, item: int | None = None,
+                   emit: bool = False) -> dict:
+    """One attempt at one node, or at one item of a loop (`item` is its index).
+
+    `emit`: another node consumes this one's stream; forward its `data` events to the workflow.
+    """
     info = activity.info()
     node_id = node["id"]
     key = -1 if item is None else item
     hb_details: dict = {"job_id": info.heartbeat_details[0] if info.heartbeat_details else None}
     hb = asyncio.create_task(_heartbeat(hb_details))
     progress = _Progress(run_id, node_id, key)
+    emitter = _Emitter(node_id) if emit else None
     adapter = None
     try:
         async with db.SessionLocal() as s:
@@ -321,14 +409,14 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
         if job_id:
             hb_details["job_id"] = job_id
             activity.logger.info("resuming job %s of node %s", job_id, node_id)
-            outputs = await _follow(adapter, manifest.get("mode", "sync"), job_id, progress)
+            outputs = await _follow(adapter, manifest.get("mode", "sync"), job_id, progress, emitter)
         else:
             res = await adapter.invoke(call_inputs, config, call_ctx)
             if res.job_id:
                 hb_details["job_id"] = res.job_id
                 activity.heartbeat(res.job_id)
                 await _set_node(run_id, node_id, key, job_id=res.job_id)
-                outputs = await _follow(adapter, manifest.get("mode", "sync"), res.job_id, progress)
+                outputs = await _follow(adapter, manifest.get("mode", "sync"), res.job_id, progress, emitter)
             else:
                 outputs = res.outputs or {}
 
@@ -393,4 +481,4 @@ async def _record_failure(run_id: str, node_id: str, err: ApplicationError, atte
                     error={**details, "attempt": attempt, "final": final}, finished_at=now() if final else None)
 
 
-ALL = [run_started, run_finished, run_node, node_state, loop_started, loop_finished]
+ALL = [prepare_scheduled_run, run_started, run_finished, run_node, node_state, loop_started, loop_items, loop_finished]

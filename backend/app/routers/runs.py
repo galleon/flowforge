@@ -12,11 +12,11 @@ from temporalio.service import RPCError
 from ..config import get_settings
 from .. import db as database
 from .. import events
+from .. import launch as launching
 from ..db import get_db
 from ..deps import current_user, require
 from ..engine.client import EngineUnavailable, get_client, temporal_id
 from ..models import TERMINAL_RUN, Instance, NodeRun, Role, Run, RunStatus, User, WorkflowVersion
-from ..settings_check import check_settings, merged_graph
 from ..schemas import NodeRunOut, RunCreate, RunOut, RunSummary
 from ..workflow import Graph
 from .workflows import get_workflow, service_infos
@@ -27,13 +27,15 @@ router = APIRouter(tags=["runs"])
 def summary(r: Run) -> dict:
     return dict(id=r.id, workflow_id=r.workflow_id, workflow_name=r.workflow.name, workflow_title=r.workflow.title,
                 version=r.version, instance_id=r.instance_id, instance_name=r.instance.name if r.instance else None,
+                schedule_id=r.schedule_id,
                 status=r.status, created_by_email=r.created_by.email if r.created_by else None,
                 created_at=r.created_at, started_at=r.started_at, finished_at=r.finished_at)
 
 
 async def run_out(db: AsyncSession, r: Run) -> RunOut:
     v = (await db.execute(select(WorkflowVersion).where(
-        WorkflowVersion.workflow_id == r.workflow_id, WorkflowVersion.version == r.version))).scalar_one()
+        WorkflowVersion.workflow_id == r.workflow_id, WorkflowVersion.version == r.version))).scalar_one_or_none()
+    graph = v.graph if v else {"nodes": [], "edges": []}  # a scheduled run refused before any version existed
     rows = (await db.execute(select(NodeRun).where(NodeRun.run_id == r.id)
                              .order_by(NodeRun.node_id, NodeRun.item))).scalars().all()
     nodes: list[NodeRunOut] = []
@@ -51,10 +53,10 @@ async def run_out(db: AsyncSession, r: Run) -> RunOut:
             n.message = f"{done}/{len(n.items)} items"
     secrets = {}
     if r.instance:
-        node_ids = {n["id"] for n in v.graph.get("nodes", [])}
+        node_ids = {n["id"] for n in graph.get("nodes", [])}
         secrets = {n: sorted(f) for n, f in (r.instance.secrets_enc or {}).items() if n in node_ids and f}
     return RunOut(**summary(r), params=r.params, config=r.config or {}, secrets=secrets,
-                  outputs=r.outputs, error=r.error, graph=Graph.model_validate(v.graph),
+                  outputs=r.outputs, error=r.error, graph=Graph.model_validate(graph),
                   nodes=nodes)
 
 
@@ -68,42 +70,20 @@ async def get_run(db: AsyncSession, run_id: uuid.UUID) -> Run:
 async def launch(db: AsyncSession, user: User, w, version: int | None, params: dict,
                  instance: Instance | None = None) -> RunOut:
     """Check the settings, record the run and hand it to the engine."""
-    version = version or w.latest_version
-    if version is None:
-        raise HTTPException(409, "publish a version of this workflow before running it")
-    v = (await db.execute(select(WorkflowVersion).where(
-        WorkflowVersion.workflow_id == w.id, WorkflowVersion.version == version))).scalar_one_or_none()
-    if v is None:
-        raise HTTPException(404, f"version {version} not found")
-    graph = Graph.model_validate(v.graph)
-    config = (instance.config if instance else {}) or {}
-    secrets = {n: set(f) for n, f in ((instance.secrets_enc if instance else {}) or {}).items()}
-    issues = [i for i in check_settings(graph, await service_infos(db, graph), params, config, secrets,
-                                        version=version, params_required=True) if i.level == "error"]
-    if issues:
-        code = "invalid_params" if all(i.field == "params" for i in issues) else "invalid_settings"
-        raise HTTPException(422, detail={"code": code, "errors": [i.message for i in issues],
-                                         "issues": [i.to_dict() for i in issues]})
+    try:
+        prepared = await launching.prepare(db, w, version, params, instance)
+    except launching.RunRefused as e:
+        raise HTTPException(e.status, detail=e.detail)
     try:
         client = await get_client()
     except EngineUnavailable as e:
         raise HTTPException(503, detail={"code": "engine_unavailable", "message": str(e)})
-
-    node_ids = {n.id for n in graph.nodes}
-    used = {k: c for k, c in config.items() if k in node_ids and c}
-    run = Run(workflow_id=w.id, version=version, params=params, config=used, instance_id=instance.id if instance else None,
-              status=RunStatus.queued.value, created_by_id=user.id)
-    db.add(run)
-    await db.flush()
-    for n in graph.nodes:
-        db.add(NodeRun(run_id=run.id, node_id=n.id, status="pending", attempt=0, warnings=[], logs=[]))
-    await db.commit()
-
+    run = await launching.record(db, w, prepared, params, instance=instance, created_by_id=user.id)
     try:
         # Secrets stay out of the engine (its history is readable): the worker fetches them itself.
         await client.start_workflow(
             "flowforge.run",
-            {"run_id": str(run.id), "graph": merged_graph(graph, used).model_dump(mode="json"), "params": params},
+            {"run_id": str(run.id), "graph": prepared.graph, "params": params},
             id=temporal_id(str(run.id)),
             task_queue=get_settings().temporal_task_queue,
         )
@@ -150,7 +130,7 @@ async def cancel_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db), user
     if RunStatus(r.status) in TERMINAL_RUN:
         raise HTTPException(409, f"run already {r.status}")
     try:
-        await (await get_client()).get_workflow_handle(temporal_id(str(r.id))).cancel()
+        await (await get_client()).get_workflow_handle(r.engine_id or temporal_id(str(r.id))).cancel()
     except EngineUnavailable as e:
         raise HTTPException(503, detail={"code": "engine_unavailable", "message": str(e)})
     except RPCError as e:

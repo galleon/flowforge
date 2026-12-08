@@ -113,3 +113,22 @@ async def test_a_failure_skips_none_failed_nodes_too_and_lists_are_outputs():
 
     r = await execute(graph, {}, run)
     assert r.status == "failed" and r.nodes["j"] == "skipped" and r.outputs["loop"] == []
+
+
+async def test_a_stream_consumer_starts_while_its_source_runs():
+    graph = {"nodes": [{"id": "src"}, {"id": "use", "for_each": "nodes.src.stream"}, {"id": "after"}],
+             "edges": [{"source": "src", "target": "use"}, {"source": "use", "target": "after"}]}
+    release = asyncio.Event()
+    started = []
+
+    async def run(node, ctx):
+        started.append(node["id"])
+        if node["id"] == "src":
+            await release.wait()  # still running...
+        elif node["id"] == "use":
+            assert "src" not in ctx["nodes"]  # ...so no outputs yet
+            release.set()
+        return {}
+
+    r = await execute(graph, {}, run)
+    assert started == ["src", "use", "after"] and r.status == "succeeded"

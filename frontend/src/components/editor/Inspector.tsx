@@ -39,9 +39,16 @@ function outputPaths(n: GraphNode, schema: JSONSchema | undefined): PathOption[]
 }
 
 /** What `item` is in a loop, when its list is a plain path we know the schema of. */
+const STREAM = /^nodes\.([a-z_][a-z0-9_]*)\.stream$/;
+
 function itemSchema(graph: Graph, services: Map<string, Service>, node: GraphNode): JSONSchema | null {
   const expr = node.for_each?.trim();
   if (!expr) return null;
+  const src = STREAM.exec(expr)?.[1];
+  if (src) {
+    const s = graph.nodes.find((n) => n.id === src);
+    return (s && services.get(s.service_id)?.manifest.stream_schema) ?? {};
+  }
   const all = [...schemaPaths(graph.params_schema, "params"),
     ...graph.nodes.flatMap((n) => outputPaths(n, services.get(n.service_id)?.manifest.output_schema))];
   const list = all.find((o) => o.path === expr)?.schema;
@@ -82,8 +89,19 @@ function optionGroups(graph: Graph, services: Map<string, Service>, forNode: str
   return groups.filter((g) => g.options.length);
 }
 
+/** "For each" over what a stream node emits: offered for stream nodes that can feed this one. */
+function streamGroups(graph: Graph, services: Map<string, Service>, forNode: string): OptionGroup[] {
+  const below = descendants(graph.edges, forNode);
+  return graph.nodes
+    .filter((n) => n.id !== forNode && !below.has(n.id) && !n.for_each?.trim() && services.get(n.service_id)?.mode === "stream")
+    .map((n) => ({
+      label: `${n.label || n.id} · stream, while it runs`, nodeId: n.id,
+      options: [{ path: `nodes.${n.id}.stream`, schema: { type: "array", items: services.get(n.service_id)?.manifest.stream_schema ?? {} } }],
+    }));
+}
+
 const fixFor = (actions: EditorActions, nodeId: string | null) => (i: Issue) => {
-  const m = /node '([a-z0-9_]+)' is not upstream/.exec(i.message);
+  const m = /node '([a-z0-9_]+)' is not upstream/.exec(i.message) ?? /connect '([a-z0-9_]+)' to this node/.exec(i.message);
   return m && nodeId ? () => actions.addEdge(m[1], nodeId) : null;
 };
 
@@ -188,11 +206,13 @@ export function NodePanel({ node, ...c }: Common & { node: GraphNode }) {
         <MappingField
           label="For each"
           target={{ type: "array" }}
-          description="Run once per element of this list; inputs can use item and index. The outputs become a list, one entry per item."
+          description="Run once per element of this list; inputs can use item and index. The outputs become a list, one entry per item. With nodes.<stream node>.stream, items start as that node emits them, while it runs."
           value={node.for_each ?? ""}
           readOnly={c.readOnly}
-          groups={plainGroups.map((g) => ({ ...g, options: g.options.filter((o) => types(o.schema)?.includes("array")) }))
-            .filter((g) => g.options.length)}
+          groups={[
+            ...streamGroups(c.graph, c.services, node.id),
+            ...plainGroups.map((g) => ({ ...g, options: g.options.filter((o) => types(o.schema)?.includes("array")) })),
+          ].filter((g) => g.options.length)}
           issues={mine.filter((i) => i.field === "for_each")}
           onChange={(v) => c.actions.updateNode(node.id, { for_each: v })}
           onPick={(g) => g.nodeId && !above.has(g.nodeId) && c.actions.addEdge(g.nodeId, node.id)}

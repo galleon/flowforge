@@ -10,11 +10,21 @@ and completions are handled in a stable order.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 RunNode = Callable[[dict, dict], Awaitable[Any]]  # (node, context) -> outputs
+
+
+STREAM_SOURCE = re.compile(r"^\s*nodes\.([a-z_][a-z0-9_]*)\.stream\s*$")
+
+
+def stream_source(for_each: str | None) -> str | None:
+    """`for_each: nodes.<id>.stream` consumes what node <id> emits while it runs."""
+    m = STREAM_SOURCE.match(for_each or "")
+    return m.group(1) if m else None
 
 
 class NodeSkipped(Exception):
@@ -71,15 +81,20 @@ async def execute(graph: dict, params: dict, run_node: RunNode) -> GraphResult:
     result = GraphResult(status="running")
     running: dict[str, asyncio.Task] = {}
     order = sorted(nodes)  # stable iteration order
+    sources = {n: s for n in nodes if (s := stream_source(nodes[n].get("for_each"))) and s in parents[n]}
 
     def blocked(n: str) -> bool:
+        if (src := sources.get(n)) and result.nodes.get(src) in ("failed", "cancelled", "skipped"):
+            return True
         states = [result.nodes.get(p) for p in parents[n]]
         if any(s in ("failed", "cancelled") for s in states):
             return True
         return "skipped" in states and nodes[n].get("trigger", "all_succeeded") != "none_failed"
 
     def ready(n: str) -> bool:
-        return all(result.nodes.get(p) in ("succeeded", "skipped") for p in parents[n])
+        # A stream consumer starts as soon as its source has started.
+        return all(result.nodes.get(p) in ("succeeded", "skipped") or (p == sources.get(n) and p in running)
+                   for p in parents[n])
 
     def settle_blocked() -> None:
         changed = True
@@ -95,12 +110,16 @@ async def execute(graph: dict, params: dict, run_node: RunNode) -> GraphResult:
     try:
         while True:
             settle_blocked()
-            for n in order:
-                if n in result.nodes or n in running:
-                    continue
-                if ready(n):
-                    ctx = context_for(n, parents, params, result.outputs)
-                    running[n] = asyncio.ensure_future(run_node(nodes[n], ctx))
+            started = True
+            while started:  # starting a stream source can make its consumers ready
+                started = False
+                for n in order:
+                    if n in result.nodes or n in running:
+                        continue
+                    if ready(n):
+                        ctx = context_for(n, parents, params, result.outputs)
+                        running[n] = asyncio.ensure_future(run_node(nodes[n], ctx))
+                        started = True
             if not running:
                 break
             await asyncio.wait(list(running.values()), return_when=asyncio.FIRST_COMPLETED)

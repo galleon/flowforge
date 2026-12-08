@@ -74,6 +74,14 @@ function Editor() {
   // Draft state: nodes/edges live in React Flow, the rest here.
   const [nodes, setNodes, onNodesChange] = useNodesState<FFNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  // Edges a node consumes the stream of (for each: nodes.<source>.stream) are drawn as streams.
+  const shownEdges = useMemo(() => {
+    const streams = new Set(nodes.flatMap((n) => {
+      const m = /^\s*nodes\.([a-z_][a-z0-9_]*)\.stream\s*$/.exec(n.data.node.for_each ?? "");
+      return m ? [`${m[1]}->${n.id}`] : [];
+    }));
+    return streams.size ? edges.map((e) => (streams.has(e.id) ? { ...e, className: "stream-edge", animated: true, label: "stream" } : e)) : edges;
+  }, [edges, nodes]);
   const [paramsSchema, setParamsSchema] = useState<JSONSchema>({ type: "object", properties: {} });
   const [outputs, setOutputs] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState("");
@@ -399,7 +407,7 @@ function Editor() {
             )}
             <ReactFlow<FFNode, Edge>
               nodes={nodes}
-              edges={edges}
+              edges={shownEdges}
               nodeTypes={nodeTypes}
               onNodesChange={readOnly ? undefined : onNodesChange}
               onEdgesChange={readOnly ? undefined : onEdgesChange}

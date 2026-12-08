@@ -34,6 +34,8 @@ export interface Manifest {
   input_schema: JSONSchema;
   output_schema: JSONSchema;
   config_schema?: JSONSchema | null;
+  /** stream mode: the schema of each emitted chunk (ctx.emit). */
+  stream_schema?: JSONSchema | null;
   tags?: string[];
 }
 
@@ -157,6 +159,7 @@ export interface RunSummary {
   version: number;
   instance_id: string | null;
   instance_name: string | null;
+  schedule_id: string | null;
   status: RunStatus;
   created_by_email: string | null;
   created_at: string;
@@ -213,6 +216,28 @@ export interface Instance {
   owner_email: string | null;
   can_edit: boolean;
   issues: Issue[];
+  created_at: string;
+  updated_at: string;
+}
+
+export type Overlap = "skip" | "buffer_one" | "allow_all";
+
+export interface Schedule {
+  id: string;
+  instance_id: string;
+  instance_name: string;
+  workflow_id: string;
+  workflow_title: string;
+  cron: string;
+  timezone: string;
+  overlap: Overlap;
+  paused: boolean;
+  note: string;
+  owner_email: string | null;
+  can_edit: boolean;
+  next_runs: string[];
+  engine_error: string | null;
+  last_run: RunSummary | null;
   created_at: string;
   updated_at: string;
 }
