@@ -5,7 +5,8 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: flowforge
-      POSTGRES_PASSWORD: flowforge
+      # Set on the first start only (when the volume is created): see docs/admin-guide.md.
+      POSTGRES_PASSWORD: ${FLOWFORGE_DB_PASSWORD:-flowforge}
       POSTGRES_DB: flowforge
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -44,7 +45,7 @@ services:
     build: ./backend
     env_file: .env
     environment: &backend-env
-      FLOWFORGE_DATABASE_URL: postgresql+asyncpg://flowforge:flowforge@postgres:5432/flowforge
+      FLOWFORGE_DATABASE_URL: postgresql+asyncpg://flowforge:${FLOWFORGE_DB_PASSWORD:-flowforge}@postgres:5432/flowforge
       FLOWFORGE_S3_ENDPOINT: http://seaweedfs:8333
       FLOWFORGE_S3_ACCESS_KEY: ${FLOWFORGE_S3_ACCESS_KEY:-flowforge}
       FLOWFORGE_S3_SECRET_KEY: ${FLOWFORGE_S3_SECRET_KEY:-change-me-s3-secret}
