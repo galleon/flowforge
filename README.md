@@ -14,6 +14,12 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 > OpenAPI import (step 5a), and text templates and an LLM node (Claude) with typed structured
 > answers (step 6a, from issue #8). Other adapters come next (see Roadmap).
 
+## Documentation
+
+- [Administrator guide](docs/admin-guide.md): installing Flowforge on a new platform, every
+  configuration variable, first users, models, production checklist, backups.
+- [Service contract](docs/service-contract.md): writing services.
+
 ## Architecture
 
 ```
