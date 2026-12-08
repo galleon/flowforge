@@ -126,12 +126,37 @@ def validate_instance(schema: dict | None, data: Any) -> list[str]:
     return errors
 
 
+FROM_CONFIG = "x-schema-from-config"
+
+
+def node_output_schema(output_schema: dict | None, config: dict | None) -> dict:
+    """The outputs of one node: an output property marked {"x-schema-from-config": "<field>"} takes
+    the JSON Schema given in that config field (e.g. an LLM node's structured output)."""
+    output_schema = output_schema or {}
+    props = output_schema.get("properties")
+    if not isinstance(props, dict):
+        return output_schema
+    changed = {}
+    for name, p in props.items():
+        field = p.get(FROM_CONFIG) if isinstance(p, dict) else None
+        value = (config or {}).get(field) if field else None
+        if isinstance(value, dict) and value:
+            changed[name] = {**value, FROM_CONFIG: field}
+    return {**output_schema, "properties": {**props, **changed}} if changed else output_schema
+
+
+def schema_fields_from_config(output_schema: dict | None) -> set[str]:
+    props = (output_schema or {}).get("properties") or {}
+    return {p[FROM_CONFIG] for p in props.values() if isinstance(p, dict) and isinstance(p.get(FROM_CONFIG), str)}
+
+
 def secret_fields(config_schema: dict | None) -> set[str]:
     """Top-level config properties flagged as secrets (x-secret or format=password)."""
     if not config_schema:
         return set()
     out = set()
     for k, prop in (config_schema.get("properties") or {}).items():
-        if isinstance(prop, dict) and (prop.get("x-secret") or prop.get("format") == "password"):
-            out.add(k)
+        alts = [prop, *(prop.get("anyOf") or prop.get("oneOf") or [])] if isinstance(prop, dict) else []
+        if any(isinstance(p, dict) and (p.get("x-secret") or p.get("format") == "password") for p in alts):
+            out.add(k)  # also Optional[SecretStr]: anyOf [{format: password}, null]
     return out

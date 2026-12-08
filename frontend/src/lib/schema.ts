@@ -42,6 +42,26 @@ export function types(schema: JSONSchema | undefined | null): string[] | null {
   return null;
 }
 
+/**
+ * The outputs of one node: a property marked {"x-schema-from-config": field} takes the schema
+ * given in that config field (an LLM node's output_schema, say). Mirrors app/contract.py.
+ */
+export function nodeOutputSchema(schema: JSONSchema | null | undefined, config: Record<string, unknown> | undefined): JSONSchema | undefined {
+  const props = schema?.properties;
+  if (!props || typeof props !== "object") return schema ?? undefined;
+  let changed = false;
+  const out: Record<string, JSONSchema> = {};
+  for (const [k, p] of Object.entries(props as Record<string, JSONSchema>)) {
+    const field = p?.["x-schema-from-config"];
+    const value = field ? config?.[field] : undefined;
+    if (value && typeof value === "object" && Object.keys(value).length) {
+      out[k] = { ...(value as JSONSchema), "x-schema-from-config": field };
+      changed = true;
+    } else out[k] = p;
+  }
+  return changed ? { ...schema, properties: out } : schema;
+}
+
 export function jsonType(v: unknown): string {
   if (v === null || v === undefined) return "null";
   if (Array.isArray(v)) return "array";
@@ -88,7 +108,9 @@ export function isRequired(schema: JSONSchema | null | undefined, name: string):
 }
 
 export function secretFields(schema: JSONSchema | null | undefined): Set<string> {
-  return new Set(properties(schema).filter(([, p]) => p?.["x-secret"] || p?.format === "password").map(([k]) => k));
+  const secret = (p: JSONSchema) => p?.["x-secret"] || p?.format === "password";
+  // Optional[SecretStr] is anyOf [{format: password}, null]
+  return new Set(properties(schema).filter(([, p]) => secret(p) || (p?.anyOf ?? p?.oneOf ?? []).some(secret)).map(([k]) => k));
 }
 
 /** Initial form value: schema defaults only. */

@@ -38,7 +38,7 @@ same contract into REST calls, `docker run`, MCP `tools/call`, gRPC, etc.
 | `title`, `description`, `tags` | no | Shown in the UI palette. |
 | `mode` | yes | `sync`, `async` or `stream` (see §3). |
 | `input_schema` | yes | JSON Schema (draft 2020-12) of the node **inputs** — the data flowing in from upstream nodes. Must be `type: object`. |
-| `output_schema` | yes | JSON Schema of the node **outputs** — what downstream nodes can map from. Must be `type: object`. |
+| `output_schema` | yes | JSON Schema of the node **outputs** — what downstream nodes can map from. Must be `type: object`. A property marked `"x-schema-from-config": "<config field>"` is typed per node by the JSON Schema given in that config field (an LLM node's structured answer, say): the editor and the validator use it. |
 | `config_schema` | no | JSON Schema of the **configuration** set once per node / per workflow instance (endpoints, thresholds, model names…). |
 | `stream_schema` | no | `stream` mode: JSON Schema of each `data` event's payload. A downstream node looping over this node's stream gets it as the type of `item` (SDK: `Service(..., emits=Model)`). |
 
@@ -233,3 +233,18 @@ A skipped node has no outputs (they read as null). Note that `!` binds tighter t
 JMESPath: write `!(params.enabled)`, not `!params.enabled` (which is always null).
 The editor checks at design time that the JSON Schema of the source is compatible with
 the target input.
+
+**Templates.** A text input can be filled with a **template** instead of an expression (the
+node's `templates` map, *Text* in the editor): Jinja syntax over the same context.
+
+```jinja
+Answer for {{ params.audience or "everyone" }}, using only these sources:
+{% for hit in nodes.search.outputs.hits %}[{{ loop.index }}] {{ hit.title }}: {{ hit.text }}
+{% endfor %}Question: {{ params.question }}
+```
+
+Templates render in a sandbox; a missing value renders as an empty string. Besides Jinja's
+filters, `json` (and `tojson`) give compact JSON without HTML escaping. The validator checks the
+syntax and every path read (`{{ nodes.x.outputs.y }}`) like an expression: unknown fields,
+nodes that are not upstream, `item` outside a loop. An input has an expression or a template,
+not both.

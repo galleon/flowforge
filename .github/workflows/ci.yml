@@ -24,9 +24,10 @@ jobs:
           cache: pip
           cache-dependency-path: |
             backend/requirements*.txt
+            services/*/requirements.txt
             sdk/pyproject.toml
       - name: Install
-        run: pip install -r backend/requirements-dev.txt -e sdk
+        run: pip install -r backend/requirements-dev.txt -r services/llm/requirements.txt -e sdk
       - name: SDK tests
         working-directory: sdk
         run: pytest -q

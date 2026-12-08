@@ -17,9 +17,9 @@ from sqlalchemy import select, update
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from .. import db, events, invocation
+from .. import db, events, invocation, templates
 from ..adapters import AdapterError
-from ..contract import validate_instance
+from ..contract import node_output_schema, validate_instance
 from ..models import Instance, NodeRun, Run, RunStatus, Schedule, Service
 from ..security import decrypt_secret
 from ..routers.services import adapter_for
@@ -279,6 +279,12 @@ async def _heartbeat(details: dict) -> None:
 
 def resolve_inputs(node: dict, context: dict) -> dict:
     inputs = {}
+    for name, text in (node.get("templates") or {}).items():
+        if text and text.strip():
+            try:
+                inputs[name] = templates.render(text, context)
+            except templates.TemplateFailed as e:
+                raise _fail(f"input '{name}': template: {e}", "invalid_template", False) from e
     for name, expr in (node.get("inputs") or {}).items():
         if not expr or not expr.strip():
             continue
@@ -421,7 +427,7 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
                 outputs = res.outputs or {}
 
         outputs = invocation.strip_urls(outputs)
-        warnings = validate_instance(manifest.get("output_schema"), outputs)
+        warnings = validate_instance(node_output_schema(manifest.get("output_schema"), config), outputs)
         warnings += await invocation.check_outputs(outputs, inputs, artifacts.get("prefix"))
         await progress.flush(force=True)
         await _set_node(run_id, node_id, key, status="succeeded", outputs=outputs, warnings=warnings,

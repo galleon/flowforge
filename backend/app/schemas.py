@@ -222,7 +222,8 @@ class ValidateOut(BaseModel):
 
 
 class EvaluateIn(BaseModel):
-    expression: str
+    expression: str = ""
+    template: str | None = Field(None, description="Render this text template instead of evaluating the expression")
     context: Any = None
 
 

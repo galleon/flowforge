@@ -2,10 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import type { Graph, GraphNode, Issue, JSONSchema, Service, VersionSummary } from "../../api";
 import { ancestors, descendants } from "../../lib/graph";
-import { exampleValue, isRequired, properties, schemaPaths, secretFields, typeLabel, types, type PathOption } from "../../lib/schema";
+import { exampleValue, isRequired, nodeOutputSchema, properties, schemaPaths, secretFields, typeLabel, types, type PathOption } from "../../lib/schema";
 import { JsonInput, SchemaForm } from "../SchemaForm";
 import { Icon, ModeBadge, timeAgo } from "../ui";
-import { MappingField, type OptionGroup } from "./MappingField";
+import { MappingField, TemplateField, type OptionGroup } from "./MappingField";
 
 export interface EditorActions {
   updateNode: (id: string, patch: Partial<GraphNode>) => void;
@@ -50,7 +50,7 @@ function itemSchema(graph: Graph, services: Map<string, Service>, node: GraphNod
     return (s && services.get(s.service_id)?.manifest.stream_schema) ?? {};
   }
   const all = [...schemaPaths(graph.params_schema, "params"),
-    ...graph.nodes.flatMap((n) => outputPaths(n, services.get(n.service_id)?.manifest.output_schema))];
+    ...graph.nodes.flatMap((n) => outputPaths(n, nodeOutputSchema(services.get(n.service_id)?.manifest.output_schema, n.config)))];
   const list = all.find((o) => o.path === expr)?.schema;
   return list?.items ?? {};
 }
@@ -58,7 +58,7 @@ function itemSchema(graph: Graph, services: Map<string, Service>, node: GraphNod
 function sampleContext(graph: Graph, services: Map<string, Service>, params: unknown, forNode?: GraphNode) {
   const nodes: Record<string, unknown> = {};
   for (const n of graph.nodes) {
-    const one = exampleValue(services.get(n.service_id)?.manifest.output_schema);
+    const one = exampleValue(nodeOutputSchema(services.get(n.service_id)?.manifest.output_schema, n.config));
     nodes[n.id] = { outputs: isLoop(n) ? [one] : one };
   }
   const ctx: Record<string, unknown> = { params, nodes };
@@ -84,7 +84,7 @@ function optionGroups(graph: Graph, services: Map<string, Service>, forNode: str
     if (n.id === forNode || below.has(n.id)) continue;
     const svc = services.get(n.service_id);
     const label = `${n.label || n.id}${above && !above.has(n.id) ? " · adds an edge" : ""}`;
-    groups.push({ label, nodeId: n.id, options: outputPaths(n, svc?.manifest.output_schema) });
+    groups.push({ label, nodeId: n.id, options: outputPaths(n, nodeOutputSchema(svc?.manifest.output_schema, n.config)) });
   }
   return groups.filter((g) => g.options.length);
 }
@@ -165,27 +165,50 @@ export function NodePanel({ node, ...c }: Common & { node: GraphNode }) {
         <section>
           <h3>Inputs</h3>
           {properties(svc.manifest.input_schema).length === 0 && <p className="muted small-text">This service takes no inputs.</p>}
-          {properties(svc.manifest.input_schema).map(([name, prop]) => (
-            <MappingField
-              key={name}
-              label={name}
-              required={isRequired(svc.manifest.input_schema, name)}
-              target={prop}
-              description={prop.description}
-              value={node.inputs[name] ?? ""}
-              readOnly={c.readOnly}
-              groups={groups}
-              issues={mine.filter((i) => i.field === `inputs.${name}`)}
-              onChange={(v) => {
-                const inputs = { ...node.inputs, [name]: v };
-                if (!v) delete inputs[name];
-                c.actions.updateNode(node.id, { inputs });
-              }}
-              onPick={(g) => g.nodeId && !above.has(g.nodeId) && c.actions.addEdge(g.nodeId, node.id)}
-              onFix={fixFor(c.actions, node.id)}
-              sampleContext={() => sampleContext(c.graph, c.services, c.sampleParams, node)}
-            />
-          ))}
+          {properties(svc.manifest.input_schema).map(([name, prop]) => {
+            const templates = node.templates ?? {};
+            const isTemplate = name in templates;
+            const common = {
+              label: name,
+              required: isRequired(svc.manifest.input_schema, name),
+              target: prop,
+              description: prop.description,
+              readOnly: c.readOnly,
+              groups,
+              issues: mine.filter((i) => i.field === `inputs.${name}`),
+              onPick: (g: OptionGroup) => g.nodeId && !above.has(g.nodeId) && c.actions.addEdge(g.nodeId, node.id),
+              onFix: fixFor(c.actions, node.id),
+              sampleContext: () => sampleContext(c.graph, c.services, c.sampleParams, node),
+              // Templates give text: offered for text inputs (or untyped ones), and kept visible if set.
+              extra: !c.readOnly && (isTemplate || !types(prop) || types(prop)!.includes("string")) && (
+                <ModeSwitch template={isTemplate} onChange={(toTemplate) => {
+                  const inputs = { ...node.inputs };
+                  const tpls = { ...templates };
+                  if (toTemplate) {
+                    const expr = inputs[name]?.trim();
+                    tpls[name] = expr ? `{{ ${expr} }}` : "";
+                    delete inputs[name];
+                  } else {
+                    const only = /^\{\{\s*([^{}]+?)\s*\}\}$/.exec(tpls[name] ?? "");
+                    if (only) inputs[name] = only[1];
+                    delete tpls[name];
+                  }
+                  c.actions.updateNode(node.id, { inputs, templates: tpls });
+                }} />
+              ),
+            };
+            return isTemplate ? (
+              <TemplateField key={name} {...common} value={templates[name] ?? ""}
+                onChange={(v) => c.actions.updateNode(node.id, { templates: { ...templates, [name]: v } })} />
+            ) : (
+              <MappingField key={name} {...common} value={node.inputs[name] ?? ""}
+                onChange={(v) => {
+                  const inputs = { ...node.inputs, [name]: v };
+                  if (!v) delete inputs[name];
+                  c.actions.updateNode(node.id, { inputs });
+                }} />
+            );
+          })}
         </section>
       )}
 
@@ -482,3 +505,13 @@ export function VersionsPanel(p: {
   );
 }
 
+
+/** Expression (a JMESPath value) or template (text with {{ … }} placeholders). */
+function ModeSwitch({ template, onChange }: { template: boolean; onChange: (template: boolean) => void }) {
+  return (
+    <span className="mode-switch" role="group" aria-label="Mapping kind">
+      <button className={template ? "" : "on"} onClick={() => template && onChange(false)} title="A value picked with a JMESPath expression">Value</button>
+      <button className={template ? "on" : ""} onClick={() => !template && onChange(true)} title="Text with {{ … }} placeholders (Jinja)">Text</button>
+    </span>
+  );
+}

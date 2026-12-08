@@ -5,6 +5,7 @@ from jmespath.exceptions import JMESPathError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import templates
 from ..db import get_db
 from ..deps import can_edit, current_user, require
 from ..models import Instance, NodeRun, Role, Run, Schedule, Service, User, Workflow, WorkflowVersion
@@ -100,7 +101,12 @@ async def validate(graph: Graph, db: AsyncSession = Depends(get_db), _: User = D
 
 @router.post("/mapping/evaluate", response_model=EvaluateOut)
 async def evaluate_mapping(body: EvaluateIn, _: User = Depends(current_user)):
-    """Evaluate a JMESPath expression on a sample context (mapping preview)."""
+    """Evaluate a JMESPath expression, or render a template, on a sample context (mapping preview)."""
+    if body.template is not None:
+        try:
+            return EvaluateOut(result=templates.render(body.template, body.context if isinstance(body.context, dict) else {}))
+        except templates.TemplateFailed as e:
+            raise HTTPException(422, detail={"code": "invalid_template", "message": str(e)})
     try:
         return EvaluateOut(result=evaluate(body.expression, body.context))
     except JMESPathError as e:

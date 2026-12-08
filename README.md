@@ -11,7 +11,8 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 > running published workflows on Temporal (step 3a), and instances that keep a workflow's run
 > settings and encrypted secrets (step 3b), live run views (step 3c), and conditions and loops
 > (step 3d), cron schedules and streaming between nodes (step 4), and the `rest` adapter with
-> OpenAPI import (step 5a). Other adapters come next (see Roadmap).
+> OpenAPI import (step 5a), and text templates and an LLM node (Claude) with typed structured
+> answers (step 6a, from issue #8). Other adapters come next (see Roadmap).
 
 ## Architecture
 
@@ -74,7 +75,8 @@ docker compose up -d --build
 - Demo services: `text-stats` (sync) on :8101, `slow-counter` (stream) on :8102 and
   `gzip-file` (file in, file out) on :8103, `keyed-greeter` (needs a secret API key,
   `open-sesame-1234` by default) on :8104, and `bookshelf`, a plain REST API (not the SDK) to
-  import from its OpenAPI document, on :8105
+  import from its OpenAPI document, on :8105, and `llm` (Claude: set `ANTHROPIC_API_KEY` in
+  `.env`, or the `api_key` secret on an instance) on :8106
 - File storage: SeaweedFS, reachable only inside the compose network (S3 API on `seaweedfs:8333`)
 - Workflow engine: Temporal dev server (UI on http://localhost:8233) and one `worker`
   (`docker compose up -d --scale worker=3` for more)
@@ -152,6 +154,9 @@ app = svc.app        # uvicorn mymodule:app
    - *For each* over `nodes.<id>.stream` (offered for connected `stream` services): items
      start as `<id>` emits them, while it is still running. `item` is typed from the
      service's `stream_schema`. The source's outputs are not available yet in these mappings.
+   - A text input can be a **template** (*Text*, next to the input name) instead of a value:
+     `Summarise for {{ params.audience }}: {{ nodes.fetch.outputs.text }}`, with Jinja loops
+     and conditions. **Insert a value** adds a placeholder; the preview renders it on sample data.
    - *When an upstream node was skipped*: skip this node too (default), or run anyway with the
      skipped node's outputs read as null, to join the branches of a condition
      (`nodes.a.outputs.x || nodes.b.outputs.x`). A failed upstream node always skips it.
@@ -173,6 +178,16 @@ app = svc.app        # uvicorn mymodule:app
    anyway). Pause, resume, **Run now**, and see the next fire times and the last run. Scheduled
    runs use the instance's settings as they are when they fire, and are marked with a clock in
    **Runs**. Deleting an instance or a workflow deletes its schedules.
+
+**LLM nodes.** The `llm` service calls a Claude model (default `claude-opus-5-5`) and streams the
+answer. Map its `prompt` (usually a template), optionally `system` and `files` (images, PDFs,
+text). Its outputs are `text`, `model`, `stop_reason` and `usage` (tokens). Set the
+**output_schema** config to a JSON Schema and the model answers with matching JSON, returned as
+`data`. The editor then types `nodes.<id>.outputs.data.<field>` for the nodes after it. Other
+settings: `effort` (low to max), `max_tokens`, and `fallback` (on by default: if the model declines
+for safety reasons, the API answers with a fallback model). An answer that does not match the schema
+is retried; a refusal is final. The API key is the `api_key` secret of an instance, or
+`ANTHROPIC_API_KEY` on the service.
 
 Secret config fields (`x-secret` / `format: password`, e.g. a pydantic `SecretStr`) can only be
 set on an instance, never in a workflow. They are encrypted in the database (Fernet, key derived
@@ -256,3 +271,8 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
    - 5b `mcp`: one service per tool of an MCP server
    - 5c `docker` and `python` (sandboxed container, no network by default)
    - 5d `grpc` (server reflection)
+6. GenAI workflows (issue #8):
+   - 6a ✅ text templates for inputs (Jinja, checked like expressions), outputs typed per node
+     (`x-schema-from-config`), the `llm` service (Claude, streaming, structured output, files)
+   - 6b caching per node, pgvector, ingestion and query services (RAG)
+   - 6c MCP in both directions, then an agent node; token and cost tracking; human approval
