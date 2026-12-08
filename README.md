@@ -78,6 +78,15 @@ docker compose up -d --build
   import from its OpenAPI document, on :8105, and `llm` (Claude: set `ANTHROPIC_API_KEY` in
   `.env`, or the `api_key` secret on an instance) on :8106, and `rag-ingest` / `rag-search`
   (vector search over your documents) on :8107 / :8108, backed by `vectordb` (pgvector)
+- Optional profiles (`docker compose --profile <name> up -d`):
+  - `docling`: Docling document conversion (`docling-serve`, CPU) and its `docling` service on :8109
+  - `gemma4`: Gemma 4 26B A4B (NVFP4) on NVIDIA's vLLM container, served as `gemma4`
+  - `embedgemma2`: EmbeddingGemma 2 on the same container, served as `embedgemma2`
+
+  The two model profiles need an NVIDIA GPU and `HUGGING_FACE_HUB_TOKEN` (Gemma licence
+  accepted). They share one GPU: `GEMMA4_GPU_MEMORY_UTILIZATION` (0.55) and
+  `EMBEDGEMMA2_GPU_MEMORY_UTILIZATION` (0.15). Weights go to `HF_CACHE_DIR` (`./hf_cache`).
+  They are not published on the host. Declare them on the **Models** page (presets provided).
 - File storage: SeaweedFS, reachable only inside the compose network (S3 API on `seaweedfs:8333`)
 - Workflow engine: Temporal dev server (UI on http://localhost:8233) and one `worker`
   (`docker compose up -d --scale worker=3` for more)
@@ -180,7 +189,20 @@ app = svc.app        # uvicorn mymodule:app
    runs use the instance's settings as they are when they fire, and are marked with a clock in
    **Runs**. Deleting an instance or a workflow deletes its schedules.
 
-**LLM nodes.** The `llm` service calls a Claude model (default `claude-opus-5-5`) and streams the
+**Models.** Models run apart from the services that use them, and an admin declares them on the
+**Models** page: a name (`gemma4`), a kind (chat or embedding), the protocol (any
+OpenAI-compatible server: vLLM, NIM, TEI, Ollama…; or Voyage AI), the base URL as the services
+reach it (`http://gemma4:8000/v1`), the model id it serves, an optional key (encrypted), and for
+embeddings optional query/document prefixes (EmbeddingGemma expects task prefixes). The platform
+checks every model each minute (`/models`, and one embedding to learn the vector size) and shows
+its health; **Check** tests it at once. In a node, a config field that names a model
+(`x-model` in the manifest, `model_field("embedding")` in the SDK) is a list of the declared
+models of that kind. Before each call the worker hands the service the chosen model's address
+and key (`context.models`), so services hold no model and no key; the editor flags a model that
+is unknown, of the wrong kind, or down.
+
+**LLM nodes.** The `llm` service calls a Claude model (default `claude-opus-5-5`), or a declared
+chat model when its `chat_model` is set (e.g. `gemma4`), and streams the
 answer. Map its `prompt` (usually a template), optionally `system` and `files` (images, PDFs,
 text). Its outputs are `text`, `model`, `stop_reason` and `usage` (tokens). Set the
 **output_schema** config to a JSON Schema and the model answers with matching JSON, returned as
@@ -197,14 +219,22 @@ and paid. `cache_ttl_s` limits how long results are kept. The run shows the node
 the service page shows the cache and can clear it. Only cache services whose answer depends on
 their inputs alone (not a "fetch the latest prices" call).
 
-**RAG (retrieval).** `rag-ingest` cuts files (text, Markdown, JSON, PDF) and texts into passages,
-embeds them and stores them in a collection of the `vectordb` (pgvector, HNSW index). A document
-already in the collection (same content) is skipped, so indexing a folder on every run only
-embeds what is new. `rag-search` returns the passages closest in meaning to a query (`hits`:
-text, score, document, metadata). Embedders: `local` (BAAI/bge-small-en-v1.5 on the service, no
-key, the default), `voyage` (Voyage AI, set `VOYAGE_API_KEY` or the `api_key` secret) and `hash`
-(words only, for tests). A collection keeps the embedder it was built with. An agentic RAG
-workflow chains them with LLM nodes:
+**Documents (Docling).** The `docling` service converts PDF, Word, PowerPoint, Excel, HTML and
+images to Markdown with Docling (layout, reading order, tables, OCR), through the `docling-serve`
+container of the `docling` profile. Its `document` output (name, Markdown, metadata) maps straight
+into `rag-ingest`. Run it with *for each* over the files and **Reuse earlier results** on, and a
+file already converted is not converted again.
+
+**RAG (retrieval).** `rag-ingest` cuts texts (the Markdown from Docling, or text files) into
+passages, along Markdown headings when there are some (each passage starts with its heading
+path, `Report > Costs`), embeds them with the declared embedding model chosen in its config
+(`embedgemma2`…) and stores them in a collection of the `vectordb` (pgvector, HNSW index). A
+document already in the collection (same content) is skipped, so indexing a folder on every run
+only embeds what is new. `rag-search` returns the passages closest in meaning to a query (`hits`:
+text, score, document, metadata). A collection keeps the model it was built with: searching or
+adding with another model is an error. A typical indexing workflow is
+`convert (docling, for each params.files, cached) → add (rag-ingest, documents:
+nodes.convert.outputs[*].document)`. An agentic RAG workflow chains search with LLM nodes:
 
 ```
 plan   (llm, output_schema {queries: [string]})  prompt: "Write search queries for: {{ params.question }}"
@@ -299,5 +329,7 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
 6. GenAI workflows (issue #8):
    - 6a ✅ text templates for inputs (Jinja, checked like expressions), outputs typed per node
      (`x-schema-from-config`), the `llm` service (Claude, streaming, structured output, files)
-   - 6b ✅ caching per node, pgvector, `rag-ingest` and `rag-search` (local or Voyage embeddings)
+   - 6b ✅ caching per node, model registry (declared, health-checked models; `gemma4` and
+     `embedgemma2` profiles on NVIDIA vLLM), Docling conversion, pgvector, `rag-ingest` and
+     `rag-search`, LLM node on declared chat models
    - 6c MCP in both directions, then an agent node; token and cost tracking; human approval

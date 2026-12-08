@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import httpx
 
-from .. import invocation, openapi
+from .. import invocation, model_registry, openapi
 from ..adapters.http import make_client
 from ..adapters import AdapterError, ServiceTarget, adapter_config_schema, adapter_kinds, build_adapter
 from ..contract import Manifest, node_output_schema, validate_instance
@@ -328,6 +328,8 @@ async def test_invoke(service_id: uuid.UUID, body: TestInvokeIn, db: AsyncSessio
     except invocation.InvalidArtifact as e:
         raise HTTPException(422, detail={"code": "invalid_artifact", "message": str(e)})
     context = {"run_id": run_id, "node_id": "test", "attempt": 1, "user": user.email, "artifacts": artifacts}
+    if models := await model_registry.resolve(s.manifest.get("config_schema"), body.config):
+        context["models"] = models
     t0 = time.perf_counter()
     try:
         res = await adapter_for(s).invoke(inputs, body.config, context)

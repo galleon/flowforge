@@ -48,6 +48,7 @@ def claude(api):
     fake = FakeClaude()
     mod.TRANSPORT = httpx2.MockTransport(fake.handler)
     adapter_http.MOUNTS["http://llm"] = httpx.ASGITransport(app=mod.app)
+    fake.module = mod
     return fake
 
 

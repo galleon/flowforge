@@ -19,7 +19,7 @@ from sqlalchemy import select, update
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from .. import db, events, invocation, templates
+from .. import db, events, invocation, model_registry, templates
 from ..adapters import AdapterError
 from ..contract import node_output_schema, validate_instance
 from ..models import Instance, NodeCache, NodeRun, Run, RunStatus, Schedule, Service
@@ -372,12 +372,14 @@ async def _follow(adapter, mode: str, job_id: str, progress: _Progress, emitter:
 
 
 # ------------------------------------------------------------------------------ cache
-async def _cache_key(service_ref: str, inputs: dict, config: dict, secrets: dict) -> str:
+async def _cache_key(service_ref: str, inputs: dict, config: dict, secrets: dict, models: dict | None = None) -> str:
     """What determines a call's outputs: the service version, the inputs (files by content), the
-    config and the secrets (by digest only: another key may give other results)."""
+    config, the secrets (by digest only: another key may give other results) and the models it
+    names (what they point to: a name moved to another model is another call)."""
     secret_digest = hashlib.sha256(json.dumps(secrets, sort_keys=True, default=str).encode()).hexdigest()
+    used = {k: {f: v for f, v in m.items() if f != "api_key"} for k, m in (models or {}).items()}
     material = {"service": service_ref, "inputs": await invocation.content_identity(inputs),
-                "config": config, "secrets": secret_digest}
+                "config": config, "secrets": secret_digest, "models": used}
     return hashlib.sha256(json.dumps(material, sort_keys=True, default=str, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -430,7 +432,8 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
             adapter = adapter_for(service)
             service_id, service_ref = service.id, f"{service.name}@{service.version}"
         secrets = await _secrets(run_id, node_id)
-        progress.redact = Redactor(list(secrets.values()))
+        models = await model_registry.resolve(manifest.get("config_schema"), {**(node.get("config") or {}), **secrets})
+        progress.redact = Redactor(list(secrets.values()) + [m["api_key"] for m in models.values() if m.get("api_key")])
         if info.attempt > 1:
             await progress.resume(info.attempt)
 
@@ -441,7 +444,7 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
             raise _fail("invalid inputs: " + "; ".join(errors), "invalid_inputs", False)
         cache_key = None
         if node.get("cache"):
-            cache_key = await _cache_key(service_ref, inputs, node.get("config") or {}, secrets)
+            cache_key = await _cache_key(service_ref, inputs, node.get("config") or {}, secrets, models)
             hit = await _cache_get(cache_key)
             if hit is not None:
                 await _set_node(run_id, node_id, key, status="succeeded", attempt=info.attempt, inputs=inputs,
@@ -457,6 +460,8 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
                         started_at=now(), finished_at=None, progress=None, message=None)
         config = {**(node.get("config") or {}), **secrets}
         call_ctx = {"run_id": run_id, "node_id": node_id, "attempt": info.attempt, "artifacts": artifacts}
+        if models:
+            call_ctx["models"] = models
 
         job_id = await _resumable_job(adapter, run_id, node_id, key, hb_details["job_id"], info.attempt)
         if job_id:

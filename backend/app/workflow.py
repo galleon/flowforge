@@ -28,6 +28,7 @@ from jsonschema.exceptions import SchemaError
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .engine.scheduler import stream_source
+from .model_registry import model_fields
 from . import templates as tpl
 from .contract import (EMPTY_OBJECT, check_object_schema, is_artifact_schema, node_output_schema,
                        schema_fields_from_config, secret_fields, validate_instance)
@@ -474,7 +475,10 @@ def _check_expression(expr: str, *, ctx_schema: dict, target: Any, allowed_nodes
     return issues
 
 
-def validate_graph(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> list[Issue]:
+def validate_graph(graph: Graph, services: dict[uuid.UUID, ServiceInfo],
+                   models: dict[str, dict] | None = None) -> list[Issue]:
+    """`models`: the declared models (name -> {kind, last_health}), to check config fields that
+    name one (x-model). None: not checked."""
     issues: list[Issue] = []
     ids = [n.id for n in graph.nodes]
     node_ids = set(ids)
@@ -558,6 +562,21 @@ def validate_graph(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> list
                 Draft202012Validator.check_schema(value)
             except SchemaError as e:
                 issues.append(Issue("error", f"config {field}: not a valid JSON Schema: {e.message}", n.id, f"config.{field}"))
+        if models is not None:
+            for field, kind in sorted(model_fields(svc.config_schema).items()):
+                name = n.config.get(field)
+                if not name:
+                    continue
+                m = models.get(name)
+                if m is None:
+                    issues.append(Issue("error", f"config {field}: no model named '{name}' is declared (see Models)",
+                                        n.id, f"config.{field}"))
+                elif m["kind"] != kind:
+                    issues.append(Issue("error", f"config {field}: '{name}' is a {m['kind']} model, a {kind} model "
+                                                 f"is needed", n.id, f"config.{field}"))
+                elif m.get("last_health") == "down":
+                    issues.append(Issue("warning", f"config {field}: model '{name}' is down at the last check",
+                                        n.id, f"config.{field}"))
         secrets = secret_fields(svc.config_schema)
         for name in sorted(secrets & set(n.config)):
             issues.append(Issue("error", f"'{name}' is a secret: set it on the workflow instance, not in the workflow",

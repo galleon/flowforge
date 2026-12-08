@@ -172,6 +172,24 @@ export interface RunSummary {
   finished_at: string | null;
 }
 
+/** A model endpoint declared by an admin (Models page). */
+export interface AIModel {
+  id: string;
+  name: string;
+  kind: "chat" | "embedding";
+  protocol: "openai" | "voyage";
+  base_url: string;
+  model: string;
+  description: string;
+  has_api_key: boolean;
+  dims: number | null;
+  query_prefix: string;
+  document_prefix: string;
+  last_health: string | null;
+  last_error: string | null;
+  last_checked_at: string | null;
+}
+
 export interface NodeRun {
   node_id: string;
   /** -1 for a node, the index for one item of a loop. */

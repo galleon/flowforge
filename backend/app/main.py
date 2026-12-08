@@ -9,7 +9,8 @@ from sqlalchemy import func, select
 from . import db, events
 from .config import get_settings
 from .models import Role, User
-from .routers import artifacts, auth, instances, runs, schedules, services, users, workflows
+from . import model_registry
+from .routers import artifacts, auth, instances, models, runs, schedules, services, users, workflows
 from .security import hash_password
 from .storage import StorageError, get_storage
 
@@ -48,7 +49,7 @@ async def prepare_storage() -> None:
 async def lifespan(_: FastAPI):
     await db.migrate()
     await bootstrap_admin()
-    tasks = [asyncio.create_task(prepare_storage())]
+    tasks = [asyncio.create_task(prepare_storage()), asyncio.create_task(model_registry.monitor())]
     url = get_settings().database_url
     if url.startswith("postgresql"):
         tasks.append(asyncio.create_task(events.listen(url)))  # live run views
@@ -63,7 +64,7 @@ def create_app() -> FastAPI:
         CORSMiddleware, allow_origins=get_settings().cors_origins, allow_credentials=True,
         allow_methods=["*"], allow_headers=["*"],
     )
-    for r in (auth.router, users.router, services.router, workflows.router, artifacts.router, runs.router, instances.router, schedules.router):
+    for r in (auth.router, users.router, services.router, workflows.router, artifacts.router, runs.router, instances.router, schedules.router, models.router):
         app.include_router(r, prefix="/api")
 
     @app.get("/api/health", tags=["meta"])

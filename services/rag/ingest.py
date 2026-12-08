@@ -1,15 +1,17 @@
 """rag-ingest: adds documents to a collection of a vector store, for rag-search to find.
 
-Files (text, Markdown, JSON, PDF) and texts are cut into passages, embedded and stored. A
-document already in the collection (same content) is not embedded again, so a workflow can
-index the same folder on every run and only pay for what is new.
+Text files and texts (e.g. the markdown of the Docling node, for PDFs and Office files) are cut
+into passages (along Markdown headings when there are some), embedded with a declared model and
+stored. A document already in the collection (same content) is not embedded again, so a
+workflow can index the same folder on every run and only pay for what is new.
 """
 import hashlib
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 
-from flowforge_sdk import Artifact, Context, Service, ServiceError
-from rag_common import COLLECTION_RE, DEFAULT_MODELS, CollectionInfo, Embedder, chunk_text, embed, extract_text, get_store
+from flowforge_sdk import Artifact, Context, Service, ServiceError, model_field
+from rag_common import (COLLECTION_RE, CollectionInfo, chunk_markdown, chunk_text, embed, extract_text, get_store,
+                        looks_like_markdown)
 
 
 class Document(BaseModel):
@@ -19,7 +21,8 @@ class Document(BaseModel):
 
 
 class Inputs(BaseModel):
-    files: list[Artifact] = Field(default_factory=list, description="Text, Markdown, JSON or PDF files")
+    files: list[Artifact] = Field(default_factory=list, description="Text, Markdown or JSON files (convert PDFs and "
+                                                                   "Office files with the Docling node)")
     documents: list[Document] = Field(default_factory=list, description="Texts given directly")
     metadata: dict = Field(default_factory=dict, description="Added to every document (source, date…)")
 
@@ -42,14 +45,11 @@ class Outputs(BaseModel):
 
 class Config(BaseModel):
     collection: str = Field("default", pattern=COLLECTION_RE, description="Collection to add to (created if needed)")
-    embedder: Embedder = Field("local", description="local: a small model on the service (no key); voyage: Voyage AI "
-                                                    "(best quality, needs a key); hash: by words only (tests)")
-    model: str | None = Field(None, description="Embedding model. Default: BAAI/bge-small-en-v1.5 (local), "
-                                                "voyage-3.5 (voyage)")
+    embedding_model: str | None = model_field("embedding", description="Embedding model declared on the platform "
+                                                                       "(e.g. embedgemma2)")
     chunk_size: int = Field(1200, ge=200, le=8000, description="Passage length, in characters")
     chunk_overlap: int = Field(200, ge=0, le=2000, description="Characters repeated between passages")
     reindex: bool = Field(False, description="Embed documents again even when already in the collection")
-    api_key: SecretStr | None = Field(None, description="Voyage AI key. Default: VOYAGE_API_KEY of the service")
 
 
 svc = Service(name="rag-ingest", version="1.0.0", mode="async", inputs=Inputs, outputs=Outputs, config=Config,
@@ -61,11 +61,11 @@ svc = Service(name="rag-ingest", version="1.0.0", mode="async", inputs=Inputs, o
 @svc.handler
 async def run(inputs: Inputs, config: Config, ctx: Context) -> Outputs:
     store = get_store()
-    model = config.model or DEFAULT_MODELS[config.embedder]
+    model = ctx.model(config.embedding_model, "embedding")
     info = await store.collection(config.collection)
-    if info and (info.embedder, info.model) != (config.embedder, model):
-        raise ServiceError(f"collection {config.collection!r} was built with {info.embedder}/{info.model}: use the same "
-                           f"embedder, or another collection", "embedder_mismatch")
+    if info and (info.embedder, info.model) != (model["name"], model["model"]):
+        raise ServiceError(f"collection {config.collection!r} was built with {info.embedder} ({info.model}): use that "
+                           f"model, or another collection", "embedder_mismatch")
 
     docs: list[tuple[str, str, dict]] = []  # name, text, metadata
     for i, f in enumerate(inputs.files):
@@ -84,15 +84,16 @@ async def run(inputs: Inputs, config: Config, ctx: Context) -> Outputs:
         if info and not config.reindex and await store.has_document(config.collection, doc_id):
             results.append(Indexed(name=name, doc_id=doc_id, status="unchanged", chunks=0))
             continue
-        chunks = chunk_text(text, config.chunk_size, min(config.chunk_overlap, config.chunk_size // 2))
+        overlap = min(config.chunk_overlap, config.chunk_size // 2)
+        chunks = (chunk_markdown if looks_like_markdown(text, name) else chunk_text)(text, config.chunk_size, overlap)
         if not chunks:
             ctx.log(f"{name}: no text, skipped", "warning")
             results.append(Indexed(name=name, doc_id=doc_id, status="empty", chunks=0))
             continue
         ctx.progress(0.2 + 0.8 * i / len(docs), f"embedding {name} ({len(chunks)} passages)")
-        vectors = await embed(config.embedder, model, chunks, query=False, api_key=config.api_key)
+        vectors = await embed(model, chunks, query=False)
         if info is None:
-            info = CollectionInfo(config.collection, config.embedder, model, len(vectors[0]))
+            info = CollectionInfo(config.collection, model["name"], model["model"], len(vectors[0]))
             await store.create_collection(info)
         await store.put_document(config.collection, doc_id, name, {**inputs.metadata, **meta}, chunks, vectors)
         embedded += len(chunks)

@@ -29,3 +29,5 @@ node_modules/
 .DS_Store
 .idea/
 .vscode/
+# model weights downloaded by the gemma4 / embedgemma2 profiles
+hf_cache/

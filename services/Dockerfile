@@ -10,6 +10,5 @@ COPY sdk /tmp/sdk
 RUN pip install --no-cache-dir /tmp/sdk && rm -rf /tmp/sdk
 COPY services/${SERVICE}/ /srv/
 RUN if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi
-RUN if [ -f setup.sh ]; then sh setup.sh; fi
 EXPOSE 8000
 CMD uvicorn "${MODULE}:app" --host 0.0.0.0 --port 8000

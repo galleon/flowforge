@@ -45,6 +45,15 @@ TERMINAL = {"succeeded", "failed", "cancelled"}
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9\-_.]*$")
 
 
+def model_field(kind: str, default: str | None = None, description: str | None = None) -> Any:
+    """A config field naming a model declared on the platform (Models page), e.g.
+    `embedding_model: str | None = model_field("embedding")`. The platform resolves it before
+    each call: read it with `ctx.model(config.embedding_model, "embedding")`."""
+    from pydantic import Field
+    return Field(default, description=description or f"A {kind} model declared on the platform",
+                 json_schema_extra={"x-model": kind})
+
+
 class ServiceError(Exception):
     """Raise from a handler to return a structured error."""
 
@@ -138,6 +147,9 @@ class Context:
         self.node_id: str | None = payload.get("node_id")
         self.attempt: int = payload.get("attempt", 1)
         self.artifacts: dict = payload.get("artifacts") or {}
+        #: Declared models named in the config (x-model fields), resolved by the platform:
+        #: name -> {kind, protocol, base_url, model, api_key, dims, query_prefix, document_prefix}.
+        self.models: dict = payload.get("models") or {}
         self.raw: dict = payload
         self._job = job
 
@@ -152,6 +164,17 @@ class Context:
     def check_cancelled(self) -> None:
         if self.cancelled:
             raise Cancelled()
+
+    def model(self, name: str | None, kind: str | None = None) -> dict:
+        """The declared model `name` (from a config field marked x-model)."""
+        if not name:
+            raise ServiceError(f"no {kind or ''} model chosen: pick one in the node config".replace("  ", " "), "no_model")
+        m = self.models.get(name)
+        if m is None:
+            raise ServiceError(f"model {name!r} is not declared on the platform (Models page)", "unknown_model")
+        if kind and m.get("kind") != kind:
+            raise ServiceError(f"model {name!r} is a {m.get('kind')} model, not {kind}", "wrong_model_kind")
+        return m
 
     def progress(self, progress: float, message: str | None = None) -> None:
         if self._job:
