@@ -16,6 +16,10 @@ class Outputs(BaseModel):
     emitted: int
 
 
+class Emitted(BaseModel):
+    value: int = Field(description="The number just counted")
+
+
 class Config(BaseModel):
     delay_s: float = Field(0.5, ge=0, le=60, description="Pause between two numbers")
 
@@ -29,6 +33,7 @@ svc = Service(
     inputs=Inputs,
     outputs=Outputs,
     config=Config,
+    emits=Emitted,
     tags=["demo", "stream"],
     token=os.getenv("SERVICE_TOKEN") or None,
 )

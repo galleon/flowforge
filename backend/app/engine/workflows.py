@@ -11,8 +11,9 @@ with workflow.unsafe.imports_passed_through():
     import jmespath
 
     from ..workflow import MAX_ITEMS
-    from .activities import loop_finished, loop_started, node_state, run_finished, run_node, run_started
-    from .scheduler import NodeFailed, NodeSkipped, RunCancelled, error_message, execute
+    from .activities import (loop_finished, loop_items, loop_started, node_state, prepare_scheduled_run, run_finished,
+                             run_node, run_started)
+    from .scheduler import NodeFailed, NodeSkipped, RunCancelled, error_message, execute, stream_source
 
 DEFAULT_NODE_TIMEOUT = timedelta(hours=24)
 
@@ -27,17 +28,41 @@ BOOKKEEPING = {"start_to_close_timeout": timedelta(seconds=60), "retry_policy": 
 
 @workflow.defn(name="flowforge.run")
 class RunWorkflow:
+    def __init__(self) -> None:
+        self.streams: dict[str, list] = {}  # stream node -> what it emitted so far
+        self.seen: dict[str, set] = {}
+        self.stream_end: dict[str, str] = {}  # stream node -> how it ended
+
+    @workflow.signal(name="flowforge.emitted")
+    def emitted(self, node_id: str, batch: list[dict]) -> None:
+        """Data a stream node emitted (sent by its activity); duplicates after a retry are dropped."""
+        seen, out = self.seen.setdefault(node_id, set()), self.streams.setdefault(node_id, [])
+        for e in batch:
+            key = (e.get("job"), e.get("id"))
+            if e.get("id") is not None and key in seen:
+                continue
+            seen.add(key)
+            out.append(e.get("data"))
+
     @workflow.run
     async def run(self, req: dict) -> dict:
+        if "schedule_id" in req:  # started by a schedule: the run is recorded here
+            req = await workflow.execute_activity(prepare_scheduled_run, args=[req["schedule_id"], workflow.info().workflow_id],
+                                                  **BOOKKEEPING)
+            if "error" in req:
+                return {"status": "failed", "error": req["error"]}
         run_id, graph, params = req["run_id"], req["graph"], req.get("params") or {}
         await workflow.execute_activity(run_started, run_id, **BOOKKEEPING)
+        node_ids = {n["id"] for n in graph.get("nodes", [])}
+        sources = {src for n in graph.get("nodes", []) if (src := stream_source(n.get("for_each"))) in node_ids}
 
         async def call(node: dict, context: dict, item: int | None = None):
+            emit = item is None and node["id"] in sources
             attempts = int(node.get("retries", 2)) + 1
             timeout = node.get("timeout_s")
             return await workflow.execute_activity(
                 run_node,
-                args=[run_id, node, context, attempts, item],
+                args=[run_id, node, context, attempts, item, emit],
                 activity_id=f"node-{node['id']}" + ("" if item is None else f"-{item}"),
                 start_to_close_timeout=timedelta(seconds=timeout) if timeout else DEFAULT_NODE_TIMEOUT,
                 heartbeat_timeout=timedelta(seconds=30),
@@ -72,42 +97,89 @@ class RunWorkflow:
             if not (node.get("for_each") or "").strip():
                 return await call(node, context)
 
-            ok, items = search(nid, "for each", node["for_each"], context)
-            if not ok:
-                await fail(nid, "invalid_loop", items)
-            if not isinstance(items, list):
-                await fail(nid, "invalid_loop", f"'for each' must give a list, it gave {type(items).__name__}")
-            if len(items) > MAX_ITEMS:
-                await fail(nid, "too_many_items", f"{len(items)} items: at most {MAX_ITEMS} per loop")
-            await workflow.execute_activity(loop_started, args=[run_id, nid, len(items)], **BOOKKEEPING)
+            src = stream_source(node["for_each"])
+            if src:  # what `src` emits, as it emits it
+                items = self.streams.setdefault(src, [])
+                await workflow.execute_activity(loop_started, args=[run_id, nid, 0], **BOOKKEEPING)
+            else:
+                ok, items = search(nid, "for each", node["for_each"], context)
+                if not ok:
+                    await fail(nid, "invalid_loop", items)
+                if not isinstance(items, list):
+                    await fail(nid, "invalid_loop", f"'for each' must give a list, it gave {type(items).__name__}")
+                if len(items) > MAX_ITEMS:
+                    await fail(nid, "too_many_items", f"{len(items)} items: at most {MAX_ITEMS} per loop")
+                await workflow.execute_activity(loop_started, args=[run_id, nid, len(items)], **BOOKKEEPING)
 
             limit = asyncio.Semaphore(int(node.get("max_parallel") or 4))
-            results: list = [None] * len(items)
+            results: dict[int, object] = {}
             failures: list[tuple[int, str]] = []
 
-            async def one(i: int):
+            async def one(i: int, value):
                 async with limit:
                     if failures:  # stop starting items once one failed
                         return
                     try:
-                        results[i] = await call(node, {**context, "item": items[i], "index": i}, i)
+                        results[i] = await call(node, {**context, "item": value, "index": i}, i)
                     except asyncio.CancelledError:
                         raise
                     except Exception as e:  # noqa: BLE001
                         failures.append((i, error_message(e)))
 
-            await asyncio.gather(*(one(i) for i in range(len(items))))
+            if not src:
+                await asyncio.gather(*(one(i, v) for i, v in enumerate(items)))
+                count = len(items)
+            else:
+                tasks, count = [], 0
+                while True:
+                    await workflow.wait_condition(lambda: len(items) > count or src in self.stream_end or bool(failures))
+                    if failures:
+                        break
+                    if len(items) > MAX_ITEMS:
+                        failures.append((MAX_ITEMS, f"'{src}' emitted more than {MAX_ITEMS} items"))
+                        break
+                    if len(items) > count:
+                        new = len(items)
+                        await workflow.execute_activity(loop_items, args=[run_id, nid, new], **BOOKKEEPING)
+                        tasks += [asyncio.ensure_future(one(i, items[i])) for i in range(count, new)]
+                        count = new
+                    elif src in self.stream_end:
+                        break
+                await asyncio.gather(*tasks)
+                if not failures and self.stream_end.get(src) != "succeeded":
+                    failures.append((count, f"stream source '{src}' {self.stream_end.get(src, 'stopped')}"))
+
             if failures:
                 i, msg = min(failures)
                 more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
-                error = {"code": "item_failed", "message": f"item {i}: {msg}{more}", "final": True}
+                where = f"item {i}: " if i < count else ""
+                error = {"code": "item_failed", "message": f"{where}{msg}{more}", "final": True}
                 await workflow.execute_activity(loop_finished, args=[run_id, nid, "failed", None, error], **BOOKKEEPING)
                 raise NodeFailed(error["message"])
-            await workflow.execute_activity(loop_finished, args=[run_id, nid, "succeeded", results, None], **BOOKKEEPING)
-            return results
+            outputs = [results.get(i) for i in range(count)]
+            await workflow.execute_activity(loop_finished, args=[run_id, nid, "succeeded", outputs, None], **BOOKKEEPING)
+            return outputs
+
+        async def run_tracked(node: dict, context: dict):
+            nid = node["id"]
+            if nid not in sources:
+                return await run_one(node, context)
+            try:
+                out = await run_one(node, context)
+                self.stream_end[nid] = "succeeded"
+                return out
+            except NodeSkipped:
+                self.stream_end[nid] = "skipped"
+                raise
+            except asyncio.CancelledError:
+                self.stream_end[nid] = "cancelled"
+                raise
+            except Exception:
+                self.stream_end[nid] = "failed"
+                raise
 
         try:
-            result = (await execute(graph, params, run_one)).to_dict()
+            result = (await execute(graph, params, run_tracked)).to_dict()
         except RunCancelled as c:
             # Record the cancellation even though the workflow itself was cancelled.
             await asyncio.shield(asyncio.ensure_future(workflow.execute_activity(

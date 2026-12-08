@@ -29,12 +29,25 @@ class Manifest(BaseModel):
     input_schema: dict = Field(default_factory=lambda: dict(EMPTY_OBJECT))
     output_schema: dict = Field(default_factory=lambda: dict(EMPTY_OBJECT))
     config_schema: dict | None = None
+    stream_schema: dict | None = Field(None, description="stream mode: JSON Schema of each `data` event (ctx.emit)")
     tags: list[str] = Field(default_factory=list)
 
     @field_validator("input_schema", "output_schema", "config_schema")
     @classmethod
     def _valid_schema(cls, v: dict | None, info):
         return v if v is None else check_object_schema(inline_refs(v), info.field_name)
+
+    @field_validator("stream_schema")
+    @classmethod
+    def _valid_stream_schema(cls, v: dict | None) -> dict | None:
+        if v is None:
+            return v
+        v = inline_refs(v)
+        try:
+            Draft202012Validator.check_schema(v)
+        except SchemaError as e:
+            raise ValueError(f"stream_schema: {e.message}") from e
+        return v
 
 
 def inline_refs(schema: dict, max_depth: int = 12) -> dict:

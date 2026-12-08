@@ -4,13 +4,13 @@ A web platform to register services (local or remote), assemble them into workfl
 instantiate and run those workflows. Think n8n, but built around a **typed service contract**
 so that any kind of service (REST API, container, MCP tool, gRPC, Python code) plugs in the same way.
 
-> **Status: step 3 of 5 done.** Users and roles, the service contract, the service registry, the native
+> **Status: step 4 of 5 done.** Users and roles, the service contract, the service registry, the native
 > adapter, the Python SDK and two demo services (step 1), plus the web UI: service catalogue and
 > test console, visual workflow editor with typed JMESPath mappings, and workflow versions (step 2),
 > files as service inputs and outputs, stored over the S3 API (SeaweedFS by default), and
 > running published workflows on Temporal (step 3a), and instances that keep a workflow's run
 > settings and encrypted secrets (step 3b), live run views (step 3c), and conditions and loops
-> (step 3d). Other adapters come next (see Roadmap).
+> (step 3d), cron schedules and streaming between nodes (step 4). Other adapters come next (see Roadmap).
 
 ## Architecture
 
@@ -18,7 +18,7 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
             ┌──────────────── React UI ─────────────────┐
             │  service catalogue · workflow editor · runs │
             └───────────────────────┬────────────────────┘
-                                    │ REST + SSE / WebSocket
+                                    │ REST + SSE
 ┌───────────────────────────────────▼───────────────────────────────────┐
 │ Flowforge API (FastAPI)                                               │
 │  auth (JWT, roles) · service registry · workflows · instances · runs  │
@@ -50,6 +50,15 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 - **Live views**: the worker records run state in Postgres and announces each change with
   `NOTIFY`; the API's event stream for a run (`/api/runs/{id}/events`) wakes up and sends only
   what changed. Progress and logs are written at most every 0.5 s per node.
+- **Schedules**: each schedule is a Temporal schedule (`schedule-<id>`) that starts the run
+  workflow with the schedule id; the workflow's first activity records the run from the
+  instance's settings *at that moment* (a run that cannot start, say a secret is missing, is
+  recorded as failed with the reason). Timing survives restarts of the API and the worker.
+- **Streaming between nodes**: while a `stream` node runs, its activity forwards each `data`
+  event to its run's workflow as a Temporal signal (batched, de-duplicated after a retry). A node
+  with `for_each: nodes.<id>.stream` starts as soon as `<id>` starts and runs one item per chunk
+  as chunks arrive; it finishes when `<id>` has finished and every item is done. No extra
+  broker: the history of the run holds the chunks (at most 1000 per run and consumer).
 - **UI** (`frontend/`): React, TypeScript, Vite and React Flow.
 
 ## Quick start (Docker Compose)
@@ -136,6 +145,9 @@ app = svc.app        # uvicorn mymodule:app
      element, a few at a time (*items at the same time*), with `item` and `index` in its
      mappings; its outputs become a list, one entry per item (`nodes.x.outputs[*].field`). One
      failing item (after its retries) fails the node; items not started yet are skipped.
+   - *For each* over `nodes.<id>.stream` (offered for connected `stream` services): items
+     start as `<id>` emits them, while it is still running. `item` is typed from the
+     service's `stream_schema`. The source's outputs are not available yet in these mappings.
    - *When an upstream node was skipped*: skip this node too (default), or run anyway with the
      skipped node's outputs read as null, to join the branches of a condition
      (`nodes.a.outputs.x || nodes.b.outputs.x`). A failed upstream node always skips it.
@@ -151,6 +163,12 @@ app = svc.app        # uvicorn mymodule:app
    latest), parameter values, per-node config overrides and **secrets**. The instance page lists
    what is missing (a required secret, say) and runs only once nothing is. Runs started from an
    instance show it on the run page and in **Runs**.
+
+7. **Schedules** (on the instance page): a cron expression (`0 9 * * 1-5`, `@hourly`…), a time
+   zone, and what to do if the previous run is still going (skip, run once it ends, or run
+   anyway). Pause, resume, **Run now**, and see the next fire times and the last run. Scheduled
+   runs use the instance's settings as they are when they fire, and are marked with a clock in
+   **Runs**. Deleting an instance or a workflow deletes its schedules.
 
 Secret config fields (`x-secret` / `format: password`, e.g. a pydantic `SecretStr`) can only be
 set on an instance, never in a workflow. They are encrypted in the database (Fernet, key derived
@@ -183,6 +201,10 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 | `POST /api/workflows/{id}/instances` | editor+ |
 | `PUT`/`DELETE /api/instances/{id}` (secrets: a string sets, `null` removes) | instance owner, admin |
 | `POST /api/instances/{id}/runs` (`{params}` merged over the saved ones) | editor+ |
+| `GET /api/schedules?instance_id=&workflow_id=`, `GET /api/schedules/{id}` (with `next_runs`, `last_run`) | viewer+ |
+| `POST /api/instances/{id}/schedules` (`{cron, timezone, overlap, paused, note}`) | editor+ |
+| `PUT`/`DELETE /api/schedules/{id}` | schedule owner, admin |
+| `POST /api/schedules/{id}/trigger` (run now, even when paused) | editor+ |
 | `POST /api/artifacts` (multipart upload, returns an artifact reference) | editor+ |
 | `POST /api/artifacts/link` (short-lived download link) | viewer+ |
 
@@ -218,5 +240,8 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
    - 3b ✅ instances: saved parameters, config overrides and encrypted secrets
    - 3c ✅ live run view (events instead of polling), per-node logs streaming
    - 3d ✅ conditions (`when`), loops (`for_each`, `item`, `index`), join after skipped branches
-4. Streaming between nodes (Redis Streams to WebSocket), cron schedules, run history, per-node logs.
+4. ✅ Cron schedules on instances (Temporal schedules: time zone, overlap policy, pause, run now),
+   streaming between nodes (a loop over what a stream node emits, while it runs; carried by
+   Temporal signals and shown through the existing SSE stream, so no Redis or WebSocket).
+   Run history and per-node logs came with step 3.
 5. Adapters: `rest` (OpenAPI), `docker`, `mcp`, `grpc`, `python` (sandboxed container, no network by default).

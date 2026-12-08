@@ -212,6 +212,7 @@ class Service:
         inputs: SchemaLike = None,
         outputs: SchemaLike = None,
         config: SchemaLike = None,
+        emits: SchemaLike = None,
         title: str | None = None,
         description: str | None = None,
         tags: list[str] | None = None,
@@ -224,6 +225,9 @@ class Service:
             raise ValueError(f"invalid mode {mode!r}")
         self.name, self.version, self.mode = name, version, mode
         self.inputs, self.outputs, self.config = inputs, outputs, config
+        if emits is not None and mode != "stream":
+            raise ValueError("emits= is for stream services (what ctx.emit sends)")
+        self.emits = emits
         self.title, self.description, self.tags = title, description, tags or []
         self.token = token
         self.max_jobs = max_jobs
@@ -246,6 +250,8 @@ class Service:
         }
         if self.config is not None:
             m["config_schema"] = _schema_of(self.config)
+        if self.emits is not None:
+            m["stream_schema"] = _schema_of(self.emits)
         return m
 
     def handler(self, fn: Callable) -> Callable:

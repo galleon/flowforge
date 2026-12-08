@@ -3,6 +3,7 @@ import { Link, useBlocker, useNavigate, useParams } from "react-router";
 import { api, type Graph, type Instance, type JSONSchema, type RunSummary, type Service, type Version, type VersionSummary, type Workflow } from "../api";
 import { atLeast, useAuth } from "../auth";
 import { RunDialog } from "../components/RunDialog";
+import { Schedules } from "../components/Schedules";
 import { JsonInput, SchemaForm } from "../components/SchemaForm";
 import { Dialog, duration, Empty, ErrorText, Icon, StatusBadge, timeAgo, useLoad, useToast } from "../components/ui";
 import { properties, secretFields } from "../lib/schema";
@@ -211,6 +212,9 @@ export function InstanceView() {
         })}
       </section>
 
+      <Schedules instanceId={inst.id} canAdd={atLeast(user, "editor")}
+        blocked={errors.length ? errors.map((i) => i.message).join("; ") : null} />
+
       <section className="stack tight">
         <div className="row">
           <h2>Recent runs</h2>
@@ -224,7 +228,7 @@ export function InstanceView() {
               <tbody>
                 {runs.data?.map((r) => (
                   <tr key={r.id} className="clickable" onClick={() => navigate(`/runs/${r.id}`)}>
-                    <td><StatusBadge status={r.status} /></td>
+                    <td><StatusBadge status={r.status} />{r.schedule_id && <span className="faint" title="Started by a schedule"> <Icon name="clock" size={12} /></span>}</td>
                     <td><span className="badge">v{r.version}</span></td>
                     <td className="muted">{timeAgo(r.created_at)}</td>
                     <td className="muted">{duration(r.started_at, r.finished_at)}</td>
