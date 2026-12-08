@@ -9,6 +9,21 @@ import { OutputFiles } from "../components/Files";
 import { duration, ErrorText, Icon, JsonView, StatusBadge, timeAgo, useToast } from "../components/ui";
 
 const nodeTypes = { service: FlowNode };
+
+/** Update a node (item -1) or one of its loop items (created if new), keeping logs and items. */
+function patchUnit(nodes: NodeRun[], nodeId: string, item: number, f: (n: NodeRun) => NodeRun): NodeRun[] {
+  return nodes.map((n) => {
+    if (n.node_id !== nodeId) return n;
+    if (item < 0) return { ...f(n), items: n.items };
+    const items = [...n.items];
+    const at = items.findIndex((i) => i.item === item);
+    const base = at >= 0 ? items[at] : ({ node_id: nodeId, item, items: [], logs: [], warnings: [] } as unknown as NodeRun);
+    const next = { ...f(base), items: [] };
+    if (at >= 0) items[at] = next;
+    else items.push(next), items.sort((a, b) => a.item - b.item);
+    return { ...n, items };
+  });
+}
 const ORDER = ["failed", "running", "retrying", "cancelled", "succeeded", "pending", "skipped"];
 
 export function RunView() {
@@ -39,12 +54,10 @@ function RunPage() {
     const apply = (e: StreamEvent) => {
       if (e.event === "snapshot") setRun(e.data as Run);
       else if (e.event === "run") setRun((r) => r && { ...r, ...e.data });
-      else if (e.event === "node") setRun((r) => r && {
-        ...r, nodes: r.nodes.map((n) => (n.node_id === e.data.node_id ? { ...n, ...e.data, logs: n.logs } : n)),
-      });
+      else if (e.event === "node") setRun((r) => r && { ...r, nodes: patchUnit(r.nodes, e.data.node_id, e.data.item ?? -1, (n) => ({ ...n, ...e.data })) });
       else if (e.event === "logs") setRun((r) => r && {
-        ...r, nodes: r.nodes.map((n) => (n.node_id === e.data.node_id
-          ? { ...n, logs: e.data.reset ? e.data.entries : [...n.logs, ...e.data.entries].slice(-500) } : n)),
+        ...r, nodes: patchUnit(r.nodes, e.data.node_id, e.data.item ?? -1,
+          (n) => ({ ...n, logs: e.data.reset ? e.data.entries : [...n.logs, ...e.data.entries].slice(-500) })),
       });
       else if (e.event === "end") finished = true;
     };
@@ -211,16 +224,48 @@ function RunPage() {
   );
 }
 
-function NodeDetails({ node: n, onBack }: { node: NodeRun; onBack: () => void }) {
+function NodeDetails({ node, onBack }: { node: NodeRun; onBack: () => void }) {
+  const [itemIdx, setItemIdx] = useState<number | null>(null);
+  const item = itemIdx != null ? node.items.find((i) => i.item === itemIdx) : undefined;
+  useEffect(() => setItemIdx(null), [node.node_id]);
+  if (item) return <UnitDetails n={item} title={<><code>{node.node_id}</code> · item {item.item}</>} back="← Loop" onBack={() => setItemIdx(null)} />;
+  return (
+    <UnitDetails n={node} title={<code>{node.node_id}</code>} back="← All nodes" onBack={onBack}>
+      {node.item_count != null && node.items.length > 0 && (
+        <section>
+          <h3>Items</h3>
+          <div className="item-list">
+            {node.items.map((i) => (
+              <div key={i.item} className="node-item" onClick={() => setItemIdx(i.item)}>
+                <span><code>#{i.item}</code> <span className="faint small-text">{summary(i.inputs)}</span></span>
+                <span className="faint small-text">{i.started_at ? duration(i.started_at, i.finished_at) : ""}</span>
+                <StatusBadge status={i.status} attempt={i.attempt} />
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </UnitDetails>
+  );
+}
+
+function summary(v: unknown): string {
+  const text = v == null ? "" : JSON.stringify(Object.values(v as object).length === 1 ? Object.values(v as object)[0] : v);
+  return text.length > 40 ? `${text.slice(0, 40)}…` : text;
+}
+
+function UnitDetails({ n, title, back, onBack, children }: {
+  n: NodeRun; title: React.ReactNode; back: string; onBack: () => void; children?: React.ReactNode;
+}) {
   return (
     <>
       <section>
         <div className="row">
-          <button className="ghost small" onClick={onBack}>← All nodes</button>
+          <button className="ghost small" onClick={onBack}>{back}</button>
           <span className="spacer" />
           <StatusBadge status={n.status} attempt={n.attempt} />
         </div>
-        <h2><code>{n.node_id}</code></h2>
+        <h2>{title}</h2>
         <dl className="kv">
           <dt>Attempt</dt><dd>{n.attempt || "—"}</dd>
           <dt>Started</dt><dd>{n.started_at ? new Date(n.started_at).toLocaleTimeString() : "—"}</dd>
@@ -233,8 +278,10 @@ function NodeDetails({ node: n, onBack }: { node: NodeRun; onBack: () => void })
             {n.message && <span className="small-text muted">{n.message}</span>}
           </div>
         )}
-        {n.status === "skipped" && <p className="muted small-text">Not run: an upstream node did not succeed.</p>}
+        {n.status === "skipped" && <p className="muted small-text">{n.message ?? "Not run: an upstream node did not succeed."}</p>}
+        {n.item_count != null && <p className="small-text muted">Loop over {n.item_count} item{n.item_count === 1 ? "" : "s"}.</p>}
       </section>
+      {children}
       {n.error && (
         <section>
           <h3>Error</h3>
@@ -250,7 +297,8 @@ function NodeDetails({ node: n, onBack }: { node: NodeRun; onBack: () => void })
       )}
       <section>
         <h3>Inputs</h3>
-        {n.inputs ? <><JsonView value={n.inputs} /><OutputFiles outputs={n.inputs} /></> : <p className="muted small-text">Not resolved yet.</p>}
+        {n.inputs ? <><JsonView value={n.inputs} /><OutputFiles outputs={n.inputs} /></>
+          : <p className="muted small-text">{n.item_count != null ? "Each item has its own inputs: pick one above." : "Not resolved yet."}</p>}
       </section>
       <section>
         <h3>Outputs</h3>

@@ -153,20 +153,26 @@ class Run(Base):
 
 
 class NodeRun(Base):
-    """The state of one node within a run (latest attempt)."""
+    """The state of one node within a run (latest attempt).
+
+    A node with `for_each` also has one row per item (`item` = 0, 1, …); its own row (`item` = -1)
+    holds the loop as a whole: item count, overall status and the list of outputs.
+    """
 
     __tablename__ = "node_runs"
-    __table_args__ = (UniqueConstraint("run_id", "node_id", name="uq_node_run"),)
+    __table_args__ = (UniqueConstraint("run_id", "node_id", "item", name="uq_node_run_item"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), index=True)
     node_id: Mapped[str] = mapped_column(String(64))
+    item: Mapped[int] = mapped_column(Integer, default=-1)  # -1: the node itself; >= 0: one loop item
+    item_count: Mapped[int | None] = mapped_column(Integer)  # loops: how many items
     # pending | running | retrying | succeeded | failed | skipped | cancelled
     status: Mapped[str] = mapped_column(String(20), default="pending")
     attempt: Mapped[int] = mapped_column(Integer, default=0)
     job_id: Mapped[str | None] = mapped_column(String(200))
     inputs: Mapped[dict | None] = mapped_column(JSON)
-    outputs: Mapped[dict | None] = mapped_column(JSON)
+    outputs: Mapped[dict | list | None] = mapped_column(JSON)  # a list for loops
     error: Mapped[dict | None] = mapped_column(JSON)
     warnings: Mapped[list] = mapped_column(JSON, default=list)
     progress: Mapped[float | None] = mapped_column(Float)

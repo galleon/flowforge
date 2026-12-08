@@ -80,6 +80,12 @@ export interface GraphNode {
   config: Record<string, unknown>;
   retries?: number;
   timeout_s?: number | null;
+  /** JMESPath condition: the node is skipped when it is falsy. */
+  when?: string;
+  /** JMESPath giving a list: the node runs once per element (`item`, `index`). */
+  for_each?: string;
+  max_parallel?: number;
+  trigger?: "all_succeeded" | "none_failed";
 }
 
 export interface Graph {
@@ -160,11 +166,15 @@ export interface RunSummary {
 
 export interface NodeRun {
   node_id: string;
+  /** -1 for a node, the index for one item of a loop. */
+  item: number;
+  item_count: number | null;
+  items: NodeRun[];
   status: NodeStatus;
   attempt: number;
   job_id: string | null;
   inputs: Record<string, unknown> | null;
-  outputs: Record<string, unknown> | null;
+  outputs: Record<string, unknown> | unknown[] | null;
   error: Record<string, any> | null;
   warnings: string[];
   progress: number | null;

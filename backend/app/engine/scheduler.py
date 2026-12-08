@@ -1,7 +1,9 @@
 """Graph scheduling, independent of Temporal so it can be tested on its own.
 
-Nodes start as soon as all their parents succeeded, so independent branches run in parallel.
-When a node fails (after its retries), its descendants are skipped; other branches go on.
+Nodes start as soon as their parents are done, so independent branches run in parallel.
+A node is skipped when a parent failed (after its retries), and also when a parent was skipped,
+unless its trigger is "none_failed" (then it runs, and the skipped parent's outputs are absent).
+A node skips itself by raising NodeSkipped (its condition is false); that does not fail the run.
 Inside a Temporal workflow this code must stay deterministic: no I/O, no clocks, no randomness,
 and completions are handled in a stable order.
 """
@@ -12,14 +14,22 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-RunNode = Callable[[dict, dict], Awaitable[dict]]  # (node, context) -> outputs
+RunNode = Callable[[dict, dict], Awaitable[Any]]  # (node, context) -> outputs
+
+
+class NodeSkipped(Exception):
+    """Raised by a node that decides not to run (its condition is false)."""
+
+
+class NodeFailed(Exception):
+    """A node failure decided in the workflow itself (bad condition, loop over a non-list…)."""
 
 
 @dataclass
 class GraphResult:
     status: str  # succeeded | failed | cancelled
     nodes: dict[str, str] = field(default_factory=dict)  # node id -> succeeded | failed | skipped | cancelled
-    outputs: dict[str, dict] = field(default_factory=dict)  # node id -> outputs
+    outputs: dict[str, Any] = field(default_factory=dict)  # node id -> outputs (a list for loops)
     errors: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -62,6 +72,15 @@ async def execute(graph: dict, params: dict, run_node: RunNode) -> GraphResult:
     running: dict[str, asyncio.Task] = {}
     order = sorted(nodes)  # stable iteration order
 
+    def blocked(n: str) -> bool:
+        states = [result.nodes.get(p) for p in parents[n]]
+        if any(s in ("failed", "cancelled") for s in states):
+            return True
+        return "skipped" in states and nodes[n].get("trigger", "all_succeeded") != "none_failed"
+
+    def ready(n: str) -> bool:
+        return all(result.nodes.get(p) in ("succeeded", "skipped") for p in parents[n])
+
     def settle_blocked() -> None:
         changed = True
         while changed:
@@ -69,7 +88,7 @@ async def execute(graph: dict, params: dict, run_node: RunNode) -> GraphResult:
             for n in order:
                 if n in result.nodes or n in running:
                     continue
-                if any(result.nodes.get(p) in ("failed", "skipped", "cancelled") for p in parents[n]):
+                if blocked(n):
                     result.nodes[n] = "skipped"
                     changed = True
 
@@ -79,7 +98,7 @@ async def execute(graph: dict, params: dict, run_node: RunNode) -> GraphResult:
             for n in order:
                 if n in result.nodes or n in running:
                     continue
-                if all(result.nodes.get(p) == "succeeded" for p in parents[n]):
+                if ready(n):
                     ctx = context_for(n, parents, params, result.outputs)
                     running[n] = asyncio.ensure_future(run_node(nodes[n], ctx))
             if not running:
@@ -88,8 +107,11 @@ async def execute(graph: dict, params: dict, run_node: RunNode) -> GraphResult:
             for n in sorted(k for k, t in running.items() if t.done()):
                 task = running.pop(n)
                 try:
-                    result.outputs[n] = task.result() or {}
+                    out = task.result()
+                    result.outputs[n] = {} if out is None else out
                     result.nodes[n] = "succeeded"
+                except NodeSkipped:
+                    result.nodes[n] = "skipped"
                 except asyncio.CancelledError:
                     result.nodes[n] = "cancelled"
                 except Exception as e:  # noqa: BLE001  (activity failures)
@@ -105,7 +127,7 @@ async def execute(graph: dict, params: dict, run_node: RunNode) -> GraphResult:
         raise RunCancelled(result) from None
 
     statuses = set(result.nodes.values())
-    result.status = "succeeded" if statuses <= {"succeeded"} else "cancelled" if "cancelled" in statuses else "failed"
+    result.status = "cancelled" if "cancelled" in statuses else "failed" if "failed" in statuses else "succeeded"
     return result
 
 

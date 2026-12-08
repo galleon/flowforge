@@ -34,14 +34,28 @@ def summary(r: Run) -> dict:
 async def run_out(db: AsyncSession, r: Run) -> RunOut:
     v = (await db.execute(select(WorkflowVersion).where(
         WorkflowVersion.workflow_id == r.workflow_id, WorkflowVersion.version == r.version))).scalar_one()
-    nodes = (await db.execute(select(NodeRun).where(NodeRun.run_id == r.id).order_by(NodeRun.node_id))).scalars().all()
+    rows = (await db.execute(select(NodeRun).where(NodeRun.run_id == r.id)
+                             .order_by(NodeRun.node_id, NodeRun.item))).scalars().all()
+    nodes: list[NodeRunOut] = []
+    for row in rows:
+        out = NodeRunOut.model_validate(row)
+        if row.item < 0:
+            nodes.append(out)
+        elif nodes and nodes[-1].node_id == row.node_id:
+            nodes[-1].items.append(out)
+    for n in nodes:  # a loop's progress: the share of its items that are done
+        if n.items and n.status == "running":
+            done = sum(i.status in ("succeeded", "failed", "skipped", "cancelled") for i in n.items)
+            running = sum((i.progress or 0) for i in n.items if i.status in ("running", "retrying"))
+            n.progress = (done + running) / len(n.items)
+            n.message = f"{done}/{len(n.items)} items"
     secrets = {}
     if r.instance:
         node_ids = {n["id"] for n in v.graph.get("nodes", [])}
         secrets = {n: sorted(f) for n, f in (r.instance.secrets_enc or {}).items() if n in node_ids and f}
     return RunOut(**summary(r), params=r.params, config=r.config or {}, secrets=secrets,
                   outputs=r.outputs, error=r.error, graph=Graph.model_validate(v.graph),
-                  nodes=[NodeRunOut.model_validate(n) for n in nodes])
+                  nodes=nodes)
 
 
 async def get_run(db: AsyncSession, run_id: uuid.UUID) -> Run:
@@ -158,8 +172,9 @@ async def run_events(run_id: uuid.UUID, request: Request, db: AsyncSession = Dep
     """Live view of a run (Server-Sent Events).
 
     `snapshot` (the whole run, as GET /runs/{id}) first, then only changes: `run` (run status,
-    outputs, error), `node` (one node's state, without logs) and `logs` (new log lines of a node:
-    `{node_id, entries, reset}`; `reset` means "replace", e.g. after the server dropped old lines).
+    outputs, error), `node` (the state of a node, or of one loop item when `item` >= 0, without
+    logs or items) and `logs` (new log lines: `{node_id, item, entries, reset}`; `reset` means
+    "replace", e.g. after the server dropped old lines).
     `end` once the run is over, then the stream closes. Reconnecting starts with a new snapshot.
     """
     await get_run(db, run_id)
@@ -167,8 +182,19 @@ async def run_events(run_id: uuid.UUID, request: Request, db: AsyncSession = Dep
 
     async def stream():
         sent_run: dict | None = None
-        sent_nodes: dict[str, dict] = {}
-        sent_logs: dict[str, int] = {}
+        sent_nodes: dict[tuple, dict] = {}
+        sent_logs: dict[tuple, int] = {}
+
+        def units(out: RunOut):
+            for n in out.nodes:
+                yield n
+                yield from n.items
+
+        def key(n: NodeRunOut) -> tuple:
+            return (n.node_id, n.item)
+
+        def state_of(n: NodeRunOut) -> dict:
+            return n.model_dump(mode="json", exclude={"logs", "items"})
         async with events.subscribe(str(run_id)) as wake:
             while True:
                 wake.clear()  # before reading, so a change made while we read is not missed
@@ -182,26 +208,27 @@ async def run_events(run_id: uuid.UUID, request: Request, db: AsyncSession = Dep
                 if sent_run is None:
                     yield _sse("snapshot", out.model_dump(mode="json"))
                     sent_run = run_state
-                    for n in out.nodes:
-                        sent_nodes[n.node_id] = n.model_dump(mode="json", exclude={"logs"})
-                        sent_logs[n.node_id] = n.log_count
+                    for n in units(out):
+                        sent_nodes[key(n)] = state_of(n)
+                        sent_logs[key(n)] = n.log_count
                 else:
                     if run_state != sent_run:
                         yield _sse("run", run_state)
                         sent_run = run_state
-                    for n in out.nodes:
-                        state = n.model_dump(mode="json", exclude={"logs"})
-                        before = sent_logs.get(n.node_id, 0)
+                    for n in units(out):
+                        k, state = key(n), state_of(n)
+                        before = sent_logs.get(k, 0)
+                        where = {"node_id": n.node_id, "item": n.item}
                         if n.log_count > before:
                             new = n.log_count - before
                             gap = new > len(n.logs)
-                            yield _sse("logs", {"node_id": n.node_id, "reset": gap, "entries": n.logs if gap else n.logs[-new:]})
+                            yield _sse("logs", {**where, "reset": gap, "entries": n.logs if gap else n.logs[-new:]})
                         elif n.log_count < before:
-                            yield _sse("logs", {"node_id": n.node_id, "reset": True, "entries": n.logs})
-                        sent_logs[n.node_id] = n.log_count
-                        if state != sent_nodes.get(n.node_id):
+                            yield _sse("logs", {**where, "reset": True, "entries": n.logs})
+                        sent_logs[k] = n.log_count
+                        if state != sent_nodes.get(k):
                             yield _sse("node", state)
-                            sent_nodes[n.node_id] = state
+                            sent_nodes[k] = state
                 if RunStatus(out.status) in TERMINAL_RUN:
                     yield _sse("end", {"status": out.status})
                     return

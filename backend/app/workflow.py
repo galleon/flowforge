@@ -4,7 +4,11 @@ A graph is a DAG of nodes. Each node calls one registered service (pinned by id,
 name@version). Node inputs are JMESPath expressions evaluated on the run context
 (see docs/service-contract.md §5):
 
-    {"params": {...}, "nodes": {"<node_id>": {"outputs": {...}}}, "item": ...}
+    {"params": {...}, "nodes": {"<node_id>": {"outputs": {...}}}, "item": ..., "index": 0}
+
+Control flow, per node: `when` (run only if this expression is truthy, otherwise the node is
+skipped), `for_each` (run once per element of this list, with `item` and `index` set; the outputs
+become a list), `trigger` (what a skipped parent means) and `max_parallel` (loop concurrency).
 
 Validation never raises: it returns a list of issues. Errors block publishing a version;
 warnings are shown in the editor but do not block.
@@ -24,7 +28,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from .contract import EMPTY_OBJECT, check_object_schema, is_artifact_schema, secret_fields, validate_instance
 
 NODE_ID_PATTERN = r"^[a-z_][a-z0-9_]*$"  # a bare JMESPath identifier: nodes.<id>.outputs…
-CONTEXT_ROOTS = ("params", "nodes", "item")
+CONTEXT_ROOTS = ("params", "nodes", "item", "index")
+MAX_ITEMS = 1000  # loop items per node and run
 
 
 # ------------------------------------------------------------------------------ format
@@ -44,6 +49,11 @@ class Node(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict, description="non-secret config defaults")
     retries: int = Field(2, ge=0, le=20, description="extra attempts after a retryable failure")
     timeout_s: float | None = Field(None, gt=0, le=7 * 86400, description="limit for one attempt (default: 24 h)")
+    when: str = Field("", max_length=2000, description="JMESPath condition; the node is skipped when it is falsy")
+    for_each: str = Field("", max_length=2000, description="JMESPath giving a list; the node runs once per element")
+    max_parallel: int = Field(4, ge=1, le=100, description="loop items running at the same time")
+    trigger: Literal["all_succeeded", "none_failed"] = Field(
+        "all_succeeded", description="all_succeeded: skipped if a parent was skipped; none_failed: runs unless a parent failed")
 
 
 class Edge(BaseModel):
@@ -199,6 +209,8 @@ def _prop(schema: Any, name: str, path: str) -> Any:
     props = schema.get("properties")
     if isinstance(props, dict) and name in props:
         return props[name]
+    if _types(schema) and "object" not in _types(schema):  # a field of a list, a string…: always null
+        return _Missing(path)
     # Only report a missing field when the schema clearly closes the object.
     if isinstance(props, dict) and schema.get("additionalProperties") is False:
         return _Missing(path)
@@ -253,7 +265,14 @@ def infer(ast: dict, schema: Any, path: str = "") -> Any:
     if kind == "literal":
         return {"type": _json_type(ast.get("value"))}
     if kind == "function_expression":
-        t = _FUNCTION_TYPES.get(ast.get("value"))
+        name = ast.get("value")
+        if name in ("sum", "max", "min") and kids:  # sum of integers is an integer
+            arg = infer(kids[0], schema, path)
+            if isinstance(arg, _Missing):
+                return arg
+            if _types(_items(arg)) == {"integer"}:
+                return {"type": "integer"}
+        t = _FUNCTION_TYPES.get(name)
         return {"type": t} if t else None
     if kind in ("comparator", "and_expression", "or_expression", "not_expression"):
         return {"type": "boolean"} if kind != "or_expression" else None
@@ -315,15 +334,29 @@ def context_schema(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> dict
     nodes = {}
     for n in graph.nodes:
         s = services.get(n.service_id)
-        nodes[n.id] = {"type": "object", "properties": {"outputs": s.output_schema if s else {}}}
+        out = s.output_schema if s else {}
+        if n.for_each.strip():
+            out = {"type": "array", "items": out}  # one entry per item
+        nodes[n.id] = {"type": "object", "properties": {"outputs": out}}
     return {
         "type": "object",
         "properties": {
             "params": graph.params_schema,
             "nodes": {"type": "object", "properties": nodes, "additionalProperties": False},
             "item": {},
+            "index": {"type": "integer"},
         },
     }
+
+
+def loop_context(ctx: dict, for_each: str) -> dict:
+    """The context schema inside a loop: `item` typed from the list expression."""
+    try:
+        listed = infer(jmespath.compile(for_each).parsed, ctx)
+    except JMESPathError:
+        listed = None
+    item = _items(listed) if isinstance(listed, dict) else None
+    return {**ctx, "properties": {**ctx["properties"], "item": item or {}}}
 
 
 def ancestors(graph: Graph) -> dict[str, set[str]]:
@@ -391,7 +424,7 @@ def topological_order(graph: Graph) -> list[str]:
 
 
 def _check_expression(expr: str, *, ctx_schema: dict, target: Any, allowed_nodes: set[str] | None,
-                      node_ids: set[str], node_id: str | None, field: str) -> list[Issue]:
+                      node_ids: set[str], node_id: str | None, field: str, loop: bool = False) -> list[Issue]:
     issues: list[Issue] = []
 
     def add(level, msg):
@@ -405,8 +438,9 @@ def _check_expression(expr: str, *, ctx_schema: dict, target: Any, allowed_nodes
 
     for root in sorted(root_fields(ast) - set(CONTEXT_ROOTS)):
         add("warning", f"'{root}' is not part of the context (use params, nodes or item); it evaluates to null")
-    if "item" in root_fields(ast):
-        add("warning", "'item' is only set inside loops (step 3)")
+    if not loop and root_fields(ast) & {"item", "index"}:
+        where = "in 'for each' itself" if field == "for_each" else "unless the node has 'for each'"
+        add("warning", f"'item' and 'index' are not set {where}: they evaluate to null")
 
     for ref in sorted(referenced_nodes(ast)):
         if ref not in node_ids:
@@ -449,13 +483,20 @@ def validate_graph(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> list
             continue
         props = svc.input_schema.get("properties") or {}
         closed = svc.input_schema.get("additionalProperties") is False
+        node_ctx = ctx
+        common = dict(allowed_nodes=ups[n.id], node_ids=node_ids, node_id=n.id)
+        if n.when.strip():
+            issues += _check_expression(n.when, ctx_schema=ctx, target=None, field="when", **common)
+        if n.for_each.strip():
+            issues += _check_expression(n.for_each, ctx_schema=ctx, target={"type": "array"}, field="for_each", **common)
+            node_ctx = loop_context(ctx, n.for_each)
         for name, expr in n.inputs.items():
             if not expr.strip():
                 continue
             if name not in props and closed:
                 issues.append(Issue("warning", f"'{name}' is not an input of {svc.ref}", n.id, f"inputs.{name}"))
-            issues += _check_expression(expr, ctx_schema=ctx, target=props.get(name), allowed_nodes=ups[n.id],
-                                        node_ids=node_ids, node_id=n.id, field=f"inputs.{name}")
+            issues += _check_expression(expr, ctx_schema=node_ctx, target=props.get(name), field=f"inputs.{name}",
+                                        loop=bool(n.for_each.strip()), **common)
         for name in svc.input_schema.get("required") or []:
             if not n.inputs.get(name, "").strip():
                 issues.append(Issue("error", f"required input '{name}' is not mapped", n.id, f"inputs.{name}"))

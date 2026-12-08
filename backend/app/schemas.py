@@ -227,11 +227,13 @@ class RunCreate(BaseModel):
 class NodeRunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     node_id: str
+    item: int = Field(-1, description="-1 for a node; the item index for one item of a loop")
+    item_count: int | None = Field(None, description="loops: number of items")
     status: str
     attempt: int
     job_id: str | None
     inputs: dict[str, Any] | None
-    outputs: dict[str, Any] | None
+    outputs: dict[str, Any] | list[Any] | None
     error: dict[str, Any] | None
     warnings: list[str]
     progress: float | None
@@ -240,6 +242,7 @@ class NodeRunOut(BaseModel):
     log_count: int = 0
     started_at: datetime | None
     finished_at: datetime | None
+    items: list["NodeRunOut"] = Field(default_factory=list, description="loops: the state of each item")
 
 
 class RunSummary(BaseModel):
