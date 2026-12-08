@@ -253,6 +253,7 @@ class NodeRunOut(BaseModel):
     message: str | None
     logs: list[dict[str, Any]]
     log_count: int = 0
+    cached: bool = Field(False, description="outputs reused from the cache, the service was not called")
     started_at: datetime | None
     finished_at: datetime | None
     items: list["NodeRunOut"] = Field(default_factory=list, description="loops: the state of each item")

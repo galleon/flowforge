@@ -90,6 +90,9 @@ export interface GraphNode {
   for_each?: string;
   max_parallel?: number;
   trigger?: "all_succeeded" | "none_failed";
+  /** Reuse outputs of an earlier call with the same service version, inputs and config. */
+  cache?: boolean;
+  cache_ttl_s?: number | null;
 }
 
 export interface Graph {
@@ -187,6 +190,8 @@ export interface NodeRun {
   logs: { level: string; message: string }[];
   /** Lines ever logged (logs keeps the last ones). */
   log_count: number;
+  /** Outputs reused from the cache: the service was not called. */
+  cached?: boolean;
   started_at: string | null;
   finished_at: string | null;
 }

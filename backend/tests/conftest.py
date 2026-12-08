@@ -9,12 +9,14 @@ import pytest_asyncio
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk"))
+sys.path.insert(0, str(ROOT / "services" / "rag"))  # rag_common, shared by the two RAG services
 os.environ.setdefault("FLOWFORGE_ADMIN_EMAIL", "admin@test.io")
 os.environ.setdefault("FLOWFORGE_ADMIN_PASSWORD", "admin-pass")
 
 
-def load_service(name: str):
-    spec = importlib.util.spec_from_file_location(f"svc_{name}", ROOT / "services" / name / "app.py")
+def load_service(name: str, module: str = "app"):
+    folder = ROOT / "services" / name
+    spec = importlib.util.spec_from_file_location(f"svc_{name}_{module}", folder / f"{module}.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -37,6 +39,8 @@ async def api(tmp_path):
     adapter_http.MOUNTS["http://gzip-file"] = httpx.ASGITransport(app=load_service("gzip_file").app)
     adapter_http.MOUNTS["http://keyed-greeter"] = httpx.ASGITransport(app=load_service("keyed_greeter").app)
     adapter_http.MOUNTS["http://bookshelf"] = httpx.ASGITransport(app=load_service("bookshelf").app)
+    adapter_http.MOUNTS["http://rag-ingest"] = httpx.ASGITransport(app=load_service("rag", "ingest").app)
+    adapter_http.MOUNTS["http://rag-search"] = httpx.ASGITransport(app=load_service("rag", "search").app)
 
     app = create_app()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api") as c:

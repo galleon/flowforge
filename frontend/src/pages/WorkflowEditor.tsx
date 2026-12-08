@@ -107,6 +107,7 @@ function Editor() {
       ...n.data.node, templates: n.data.node.templates ?? {}, retries: n.data.node.retries ?? 2, timeout_s: n.data.node.timeout_s ?? null,
       when: n.data.node.when ?? "", for_each: n.data.node.for_each ?? "", max_parallel: n.data.node.max_parallel ?? 4,
       trigger: n.data.node.trigger ?? "all_succeeded",
+      cache: n.data.node.cache ?? false, cache_ttl_s: n.data.node.cache_ttl_s ?? null,
       position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
     })),
     edges: edges.map((e) => ({ source: e.source, target: e.target })),

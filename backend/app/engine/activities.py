@@ -7,9 +7,11 @@ a worker crash follows the job that is already running instead of starting the w
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import jmespath
@@ -20,7 +22,7 @@ from temporalio.exceptions import ApplicationError
 from .. import db, events, invocation, templates
 from ..adapters import AdapterError
 from ..contract import node_output_schema, validate_instance
-from ..models import Instance, NodeRun, Run, RunStatus, Schedule, Service
+from ..models import Instance, NodeCache, NodeRun, Run, RunStatus, Schedule, Service
 from ..security import decrypt_secret
 from ..routers.services import adapter_for
 from .scheduler import full_context, resolve_outputs
@@ -369,6 +371,41 @@ async def _follow(adapter, mode: str, job_id: str, progress: _Progress, emitter:
                 bool(err.get("retryable")), err)
 
 
+# ------------------------------------------------------------------------------ cache
+async def _cache_key(service_ref: str, inputs: dict, config: dict, secrets: dict) -> str:
+    """What determines a call's outputs: the service version, the inputs (files by content), the
+    config and the secrets (by digest only: another key may give other results)."""
+    secret_digest = hashlib.sha256(json.dumps(secrets, sort_keys=True, default=str).encode()).hexdigest()
+    material = {"service": service_ref, "inputs": await invocation.content_identity(inputs),
+                "config": config, "secrets": secret_digest}
+    return hashlib.sha256(json.dumps(material, sort_keys=True, default=str, separators=(",", ":")).encode()).hexdigest()
+
+
+async def _cache_get(key: str) -> dict | None:
+    async with db.SessionLocal() as s:
+        row = await s.get(NodeCache, key)
+        if row is None:
+            return None
+        expires = row.expires_at
+        if expires is not None and expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        if expires is not None and expires <= now():
+            await s.delete(row)
+            await s.commit()
+            return None
+        row.hits, row.last_hit_at = row.hits + 1, now()
+        outputs = row.outputs
+        await s.commit()
+        return outputs
+
+
+async def _cache_put(key: str, service_id, outputs: dict, ttl_s: int | None) -> None:
+    async with db.SessionLocal() as s:
+        await s.merge(NodeCache(key=key, service_id=service_id, outputs=outputs, created_at=now(), hits=0,
+                                expires_at=now() + timedelta(seconds=ttl_s) if ttl_s else None))
+        await s.commit()
+
+
 @activity.defn(name="flowforge.run_node")
 async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, item: int | None = None,
                    emit: bool = False) -> dict:
@@ -391,6 +428,7 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
                 raise _fail(f"service {node.get('service') or node['service_id']} is not registered", "service_missing", False)
             manifest = service.manifest
             adapter = adapter_for(service)
+            service_id, service_ref = service.id, f"{service.name}@{service.version}"
         secrets = await _secrets(run_id, node_id)
         progress.redact = Redactor(list(secrets.values()))
         if info.attempt > 1:
@@ -401,6 +439,15 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
         if errors:
             await _set_node(run_id, node_id, key, inputs=invocation.strip_urls(inputs))
             raise _fail("invalid inputs: " + "; ".join(errors), "invalid_inputs", False)
+        cache_key = None
+        if node.get("cache"):
+            cache_key = await _cache_key(service_ref, inputs, node.get("config") or {}, secrets)
+            hit = await _cache_get(cache_key)
+            if hit is not None:
+                await _set_node(run_id, node_id, key, status="succeeded", attempt=info.attempt, inputs=inputs,
+                                outputs=hit, cached=True, warnings=[], error=None, progress=1.0,
+                                message="from cache", started_at=now(), finished_at=now())
+                return hit
         try:
             call_inputs, artifacts = await invocation.prepare(inputs, run_id, node_id if item is None else f"{node_id}/{item}")
         except invocation.InvalidArtifact as e:
@@ -430,7 +477,9 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
         warnings = validate_instance(node_output_schema(manifest.get("output_schema"), config), outputs)
         warnings += await invocation.check_outputs(outputs, inputs, artifacts.get("prefix"))
         await progress.flush(force=True)
-        await _set_node(run_id, node_id, key, status="succeeded", outputs=outputs, warnings=warnings,
+        if cache_key:
+            await _cache_put(cache_key, service_id, outputs, node.get("cache_ttl_s"))
+        await _set_node(run_id, node_id, key, status="succeeded", outputs=outputs, warnings=warnings, cached=False,
                         progress=1.0, finished_at=now())
         return outputs
 
