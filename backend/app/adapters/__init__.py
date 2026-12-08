@@ -1,4 +1,4 @@
-from . import native  # noqa: F401  (registers the adapter)
+from . import native, rest  # noqa: F401  (registers the adapters)
 from .base import (
     Adapter,
     AdapterError,

@@ -368,3 +368,15 @@ td select { width: auto; min-height: 28px; padding: 2px 6px; }
 .react-flow__edge.stream-edge path.react-flow__edge-path { stroke: var(--stream, var(--accent)); stroke-width: 2; }
 .react-flow__edge.stream-edge .react-flow__edge-text { fill: var(--muted); font-size: 11px; }
 .schedule { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+
+/* ------------------------------------------------------------------ OpenAPI import */
+.op-list { display: grid; max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.op { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); cursor: pointer; min-width: 0; }
+.op:last-child { border-bottom: 0; }
+.op.disabled { opacity: .6; cursor: default; }
+.op-path { font-size: 12px; white-space: nowrap; }
+.op-title { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.method { font: 600 10.5px var(--mono, monospace); padding: 2px 6px; border-radius: 4px; min-width: 48px; text-align: center;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.method.m-get { color: var(--stream); background: color-mix(in srgb, var(--stream) 12%, transparent); }
+.method.m-delete { color: var(--err, #c0392b); background: color-mix(in srgb, var(--err, #c0392b) 12%, transparent); }

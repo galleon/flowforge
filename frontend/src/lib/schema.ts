@@ -34,6 +34,11 @@ export function types(schema: JSONSchema | undefined | null): string[] | null {
   if (Array.isArray(t) && t.length) return t;
   if ("const" in schema) return [jsonType(schema.const)];
   if (Array.isArray(schema.enum) && schema.enum.length) return [...new Set(schema.enum.map(jsonType))];
+  const alts = schema.anyOf ?? schema.oneOf;
+  if (Array.isArray(alts) && alts.length) { // a union (e.g. Optional[int]: anyOf integer, null)
+    const found = alts.map((a: JSONSchema) => types(a));
+    if (found.every(Boolean)) return [...new Set(found.flat() as string[])];
+  }
   return null;
 }
 

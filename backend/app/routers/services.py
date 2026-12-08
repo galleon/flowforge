@@ -9,13 +9,18 @@ from pydantic import ValidationError
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import invocation
+import httpx
+
+from .. import invocation, openapi
+from ..adapters.http import make_client
 from ..adapters import AdapterError, ServiceTarget, adapter_config_schema, adapter_kinds, build_adapter
 from ..contract import Manifest, validate_instance
 from ..db import get_db
 from ..deps import can_edit, current_user, require
 from ..models import Role, Service, User, Workflow, WorkflowVersion
 from ..schemas import (
+    OpenAPIImport,
+    OpenAPISource,
     ServiceCreate,
     ServiceImport,
     ServiceOut,
@@ -131,6 +136,11 @@ async def create_service(body: ServiceCreate, db: AsyncSession = Depends(get_db)
         except AdapterError as e:
             raise adapter_error(e)
 
+    return await _register(db, user, body.adapter, adapter, manifest, body.auth_token)
+
+
+async def _register(db: AsyncSession, user: User, kind: str, adapter, manifest: Manifest, token: str | None,
+                    commit: bool = True) -> ServiceOut:
     exists = await db.execute(select(Service).where(Service.name == manifest.name, Service.version == manifest.version))
     if exists.scalar_one_or_none():
         raise HTTPException(409, f"service {manifest.name}@{manifest.version} already registered")
@@ -138,9 +148,9 @@ async def create_service(body: ServiceCreate, db: AsyncSession = Depends(get_db)
     s = Service(
         name=manifest.name, version=manifest.version, title=manifest.title or manifest.name,
         description=manifest.description, mode=manifest.mode, tags=manifest.tags,
-        manifest=manifest.model_dump(exclude_none=True), adapter=body.adapter,
+        manifest=manifest.model_dump(exclude_none=True), adapter=kind,
         adapter_config=adapter.config.model_dump(mode="json", exclude_none=True),
-        auth_token_enc=encrypt_secret(body.auth_token) if body.auth_token else None, owner_id=user.id,
+        auth_token_enc=encrypt_secret(token) if token else None, owner_id=user.id,
     )
     healthy = await adapter.health()
     s.last_health, s.last_checked_at = ("ok" if healthy else "down"), datetime.now(timezone.utc)
@@ -157,6 +167,74 @@ async def import_native(body: ServiceImport, db: AsyncSession = Depends(get_db),
         ServiceCreate(adapter="native", adapter_config={"base_url": body.base_url}, auth_token=body.auth_token),
         db=db, user=user,
     )
+
+
+# ------------------------------------------------------------------------------ OpenAPI
+async def _openapi_doc(body: OpenAPISource) -> tuple[dict, str | None]:
+    if body.document is not None:
+        raw, url = body.document, None
+    elif body.url:
+        url = body.url
+        try:
+            async with make_client("", timeout=20) as c:
+                r = await c.get(url, follow_redirects=True)
+        except httpx.HTTPError as e:
+            raise HTTPException(422, detail={"code": "openapi_unreachable", "message": f"cannot fetch {url}: {e}"})
+        if r.status_code >= 400:
+            raise HTTPException(422, detail={"code": "openapi_unreachable", "message": f"{url}: HTTP {r.status_code}"})
+        if len(r.content) > 5_000_000:
+            raise HTTPException(422, detail={"code": "invalid_openapi", "message": "document larger than 5 MB"})
+        raw = r.text
+    else:
+        raise HTTPException(422, detail={"code": "invalid_openapi", "message": "give a url or a document"})
+    try:
+        return openapi.load(raw), url
+    except openapi.OpenAPIError as e:
+        raise HTTPException(422, detail={"code": "invalid_openapi", "message": str(e)})
+
+
+def _ops(doc: dict, url: str | None, body: OpenAPISource) -> list[openapi.Operation]:
+    if body.base_url:
+        doc = {**doc, "servers": [{"url": body.base_url}]}
+    prefix = openapi.slug((doc.get("info") or {}).get("title") or "api") if body.prefix is None else body.prefix
+    return openapi.operations(doc, url, prefix=prefix.strip())
+
+
+@router.post("/openapi/preview")
+async def openapi_preview(body: OpenAPISource, db: AsyncSession = Depends(get_db), _: User = Depends(require(Role.editor))):
+    """What importing this OpenAPI document would register: one service per operation."""
+    doc, url = await _openapi_doc(body)
+    ops = _ops(doc, url, body)
+    have = {(n, v): i for i, n, v in (await db.execute(select(Service.id, Service.name, Service.version))).all()}
+    info = doc.get("info") or {}
+    return {
+        "title": info.get("title"), "version": info.get("version"), "description": info.get("description") or "",
+        "base_url": openapi.base_url_of(doc, url) if not body.base_url else body.base_url.rstrip("/"),
+        "prefix": openapi.slug(info.get("title") or "api") if body.prefix is None else body.prefix,
+        "operations": [{**o.to_dict(), "registered": have.get((o.name, (o.manifest or {}).get("version")))} for o in ops],
+    }
+
+
+@router.post("/openapi/import")
+async def openapi_import(body: OpenAPIImport, db: AsyncSession = Depends(get_db), user: User = Depends(require(Role.editor))):
+    """Register the chosen operations (by key, e.g. "GET /books/{id}") as `rest` services."""
+    doc, url = await _openapi_doc(body)
+    ops = {o.key: o for o in _ops(doc, url, body)}
+    created, skipped = [], []
+    for key in dict.fromkeys(body.operations):
+        o = ops.get(key)
+        if o is None:
+            skipped.append({"key": key, "reason": "no such operation"})
+            continue
+        if not o.supported:
+            skipped.append({"key": key, "reason": o.reason})
+            continue
+        adapter = make_adapter("rest", o.adapter_config, o.manifest, body.auth_token)
+        try:
+            created.append(await _register(db, user, "rest", adapter, Manifest.model_validate(o.manifest), body.auth_token))
+        except HTTPException as e:
+            skipped.append({"key": key, "reason": e.detail if isinstance(e.detail, str) else str(e.detail)})
+    return {"created": created, "skipped": skipped}
 
 
 @router.patch("/{service_id}", response_model=ServiceOut)

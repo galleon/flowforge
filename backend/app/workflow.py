@@ -127,6 +127,11 @@ def _types(schema: Any) -> set[str] | None:
         return {_json_type(schema["const"])}
     if "enum" in schema and schema["enum"]:
         return {_json_type(v) for v in schema["enum"]}
+    alts = schema.get("anyOf") or schema.get("oneOf")
+    if isinstance(alts, list) and alts:  # a union (e.g. Optional[int]: anyOf integer, null)
+        found = [_types(a) for a in alts]
+        if all(found):
+            return set().union(*found)
     return None
 
 

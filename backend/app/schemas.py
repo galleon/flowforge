@@ -78,6 +78,18 @@ class ServiceImport(BaseModel):
     auth_token: str | None = None
 
 
+class OpenAPISource(BaseModel):
+    url: str | None = Field(None, description="Where to fetch the document (JSON or YAML)")
+    document: str | dict | None = Field(None, description="The document itself, instead of a URL")
+    base_url: str | None = Field(None, description="API root URL, when the document's servers are missing or wrong")
+    prefix: str | None = Field(None, description="Prefix of the service names (default: the API title)")
+
+
+class OpenAPIImport(OpenAPISource):
+    operations: list[str] = Field(min_length=1, description='Operation keys, e.g. "GET /books/{id}"')
+    auth_token: str | None = Field(None, description="API key or token used when an instance sets none (stored encrypted)")
+
+
 class ServiceUpdate(BaseModel):
     adapter_config: dict[str, Any] | None = None
     auth_token: str | None = Field(None, description="Empty string removes the token")
