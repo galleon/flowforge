@@ -114,6 +114,18 @@ services:
     ports:
       - "8104:8000"
 
+  # A plain REST API (not the SDK): import it from http://bookshelf:8000/openapi.json.
+  # Adding a book needs the API key (default "shelf-key-42").
+  bookshelf:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args: { SERVICE: bookshelf }
+    environment:
+      BOOKSHELF_API_KEY: ${BOOKSHELF_API_KEY:-shelf-key-42}
+    ports:
+      - "8105:8000"
+
 volumes:
   pgdata:
   seaweed:

@@ -10,7 +10,8 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 > files as service inputs and outputs, stored over the S3 API (SeaweedFS by default), and
 > running published workflows on Temporal (step 3a), and instances that keep a workflow's run
 > settings and encrypted secrets (step 3b), live run views (step 3c), and conditions and loops
-> (step 3d), cron schedules and streaming between nodes (step 4). Other adapters come next (see Roadmap).
+> (step 3d), cron schedules and streaming between nodes (step 4), and the `rest` adapter with
+> OpenAPI import (step 5a). Other adapters come next (see Roadmap).
 
 ## Architecture
 
@@ -22,7 +23,7 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 ┌───────────────────────────────────▼───────────────────────────────────┐
 │ Flowforge API (FastAPI)                                               │
 │  auth (JWT, roles) · service registry · workflows · instances · runs  │
-│  adapters: native ✅ · rest · docker · mcp · grpc · python (sandbox)   │
+│  adapters: native ✅ · rest ✅ · docker · mcp · grpc · python (sandbox)│
 └──────┬───────────────────────────────┬────────────────────────────────┘
        │ SQLAlchemy                     │ Temporal
    PostgreSQL                     workers ─ call services via adapters ─▶ remote services
@@ -72,13 +73,16 @@ docker compose up -d --build
 - API and Swagger UI: http://localhost:8000/docs (log in, then use **Authorize** with the token)
 - Demo services: `text-stats` (sync) on :8101, `slow-counter` (stream) on :8102 and
   `gzip-file` (file in, file out) on :8103, `keyed-greeter` (needs a secret API key,
-  `open-sesame-1234` by default) on :8104
+  `open-sesame-1234` by default) on :8104, and `bookshelf`, a plain REST API (not the SDK) to
+  import from its OpenAPI document, on :8105
 - File storage: SeaweedFS, reachable only inside the compose network (S3 API on `seaweedfs:8333`)
 - Workflow engine: Temporal dev server (UI on http://localhost:8233) and one `worker`
   (`docker compose up -d --scale worker=3` for more)
 
 Register the demo services from the UI (**Services → Register service**, URL `http://text-stats:8000`
-and `http://slow-counter:8000`), or with curl. Inside the compose network they are reachable by name:
+and `http://slow-counter:8000`), or with curl. Import the bookshelf API with **From OpenAPI**, URL
+`http://bookshelf:8000/openapi.json` (its API key is `shelf-key-42`). Inside the compose network
+they are reachable by name:
 
 ```bash
 TOKEN=$(curl -s localhost:8000/api/auth/login -H 'content-type: application/json' \
@@ -185,6 +189,7 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 | `GET/POST/PATCH/DELETE /api/users…` | admin |
 | `GET /api/services`, `GET /api/services/{id}`, `GET /api/services/adapters` | viewer+ |
 | `POST /api/services` (any adapter, manifest optional for native), `POST /api/services/import` | editor+ |
+| `POST /api/services/openapi/preview`, `…/openapi/import` (`{url or document, base_url?, prefix?, operations, auth_token?}`) | editor+ |
 | `PATCH`, `DELETE`, `POST …/refresh` on a service | owner or admin |
 | `POST /api/services/{id}/test`, `…/jobs/{job}/cancel` | editor+ |
 | `GET …/jobs/{job}`, `GET …/jobs/{job}/stream` (SSE relay), `POST …/health` | viewer+ |
@@ -244,4 +249,10 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
    streaming between nodes (a loop over what a stream node emits, while it runs; carried by
    Temporal signals and shown through the existing SSE stream, so no Redis or WebSocket).
    Run history and per-node logs came with step 3.
-5. Adapters: `rest` (OpenAPI), `docker`, `mcp`, `grpc`, `python` (sandboxed container, no network by default).
+5. Adapters:
+   - 5a ✅ `rest`: import an OpenAPI 3 document (JSON or YAML), one service per operation:
+     parameters and body become inputs, the response the outputs (JSON, text, or a file stored
+     as an artifact); multipart uploads take files; API keys per service or per instance
+   - 5b `mcp`: one service per tool of an MCP server
+   - 5c `docker` and `python` (sandboxed container, no network by default)
+   - 5d `grpc` (server reflection)

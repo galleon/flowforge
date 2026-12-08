@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, type AdapterKind, type Service, type ServiceSummary } from "../api";
 import { atLeast, useAuth } from "../auth";
@@ -70,7 +70,7 @@ export function Services() {
 function RegisterDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const navigate = useNavigate();
   const toast = useToast();
-  const [tab, setTab] = useState<"url" | "adapter">("url");
+  const [tab, setTab] = useState<"url" | "openapi" | "adapter">("url");
   const [baseUrl, setBaseUrl] = useState("http://");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
@@ -80,6 +80,13 @@ function RegisterDialog({ onClose, onDone }: { onClose: () => void; onDone: () =
   const [config, setConfig] = useState<any>({});
   const [manifest, setManifest] = useState<any>(undefined);
   const adapter = adapters.data?.find((a) => a.kind === kind);
+
+  if (tab === "openapi") {
+    return (
+      <OpenAPIImport onClose={onClose} onDone={onDone}
+        tabs={<Tabs tab={tab} setTab={setTab} />} />
+    );
+  }
 
   const submit = async () => {
     setBusy(true);
@@ -105,10 +112,7 @@ function RegisterDialog({ onClose, onDone }: { onClose: () => void; onDone: () =
         <button onClick={onClose}>Cancel</button>
         <button className="primary" onClick={submit} disabled={busy}>{busy ? "Contacting service…" : "Register"}</button>
       </>}>
-      <div className="tabs">
-        <button className={`tab ${tab === "url" ? "active" : ""}`} onClick={() => setTab("url")}>From URL</button>
-        <button className={`tab ${tab === "adapter" ? "active" : ""}`} onClick={() => setTab("adapter")}>With an adapter</button>
-      </div>
+      <Tabs tab={tab} setTab={setTab} />
       {tab === "url" ? (
         <>
           <p className="muted small-text">For services built with the SDK (or anything that implements the contract): the manifest is read from <code>GET /describe</code>.</p>
@@ -139,6 +143,162 @@ function RegisterDialog({ onClose, onDone }: { onClose: () => void; onDone: () =
         <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
         <span className="field-help">Sent on every call to the service. Stored encrypted, never shown again.</span>
       </label>
+      <ErrorText error={error} />
+    </Dialog>
+  );
+}
+
+type RegisterTab = "url" | "openapi" | "adapter";
+
+function Tabs({ tab, setTab }: { tab: RegisterTab; setTab: (t: RegisterTab) => void }) {
+  const tabs: [RegisterTab, string][] = [["url", "From URL"], ["openapi", "From OpenAPI"], ["adapter", "With an adapter"]];
+  return (
+    <div className="tabs">
+      {tabs.map(([t, label]) => (
+        <button key={t} className={`tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>{label}</button>
+      ))}
+    </div>
+  );
+}
+
+interface OpenAPIOperation {
+  key: string;
+  name: string;
+  title: string;
+  method: string;
+  path: string;
+  summary: string;
+  supported: boolean;
+  reason: string | null;
+  registered: string | null;
+  manifest: { version: string; config_schema?: unknown } | null;
+}
+interface OpenAPIPreview {
+  title: string | null;
+  version: string | null;
+  base_url: string | null;
+  prefix: string;
+  operations: OpenAPIOperation[];
+}
+
+/** Import an OpenAPI 3 document: one `rest` service per chosen operation. */
+function OpenAPIImport({ onClose, onDone, tabs }: { onClose: () => void; onDone: () => void; tabs: ReactNode }) {
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [url, setUrl] = useState("http://");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [prefix, setPrefix] = useState<string | null>(null);
+  const [token, setToken] = useState("");
+  const [preview, setPreview] = useState<OpenAPIPreview | null>(null);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const source = () => ({ url: url.trim(), base_url: baseUrl.trim() || null, prefix });
+
+  const load = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const p = await api.post<OpenAPIPreview>("/services/openapi/preview", source());
+      setPreview(p);
+      setPrefix(p.prefix);
+      setChosen(new Set(p.operations.filter((o) => o.supported && !o.registered).map((o) => o.key)));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const submit = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api.post<{ created: Service[]; skipped: { key: string; reason: string }[] }>("/services/openapi/import", {
+        ...source(), operations: [...chosen], auth_token: token || null,
+      });
+      toast(`Registered ${r.created.length} service${r.created.length === 1 ? "" : "s"}` +
+        (r.skipped.length ? `, skipped ${r.skipped.length}: ${r.skipped.map((x) => `${x.key} (${x.reason})`).join("; ")}` : ""),
+        r.skipped.length ? "error" : undefined);
+      onDone();
+      if (r.created.length === 1) navigate(`/services/${r.created[0].id}`);
+      else onClose();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const toggle = (key: string) => setChosen((c) => {
+    const n = new Set(c);
+    if (n.has(key)) n.delete(key); else n.add(key);
+    return n;
+  });
+  const needsKey = preview?.operations.some((o) => chosen.has(o.key) && o.manifest?.config_schema);
+
+  return (
+    <Dialog title="Register a service" onClose={onClose} wide
+      footer={<>
+        <button onClick={onClose}>Cancel</button>
+        {preview
+          ? <button className="primary" onClick={submit} disabled={busy || chosen.size === 0}>
+              {busy ? "Registering…" : `Register ${chosen.size} service${chosen.size === 1 ? "" : "s"}`}</button>
+          : <button className="primary" onClick={load} disabled={busy || !url.trim()}>{busy ? "Reading…" : "Read document"}</button>}
+      </>}>
+      {tabs}
+      <p className="muted small-text">Any HTTP API with an OpenAPI 3 description (JSON or YAML): each operation becomes a service, its parameters and body the inputs, its response the outputs.</p>
+      <label className="field">
+        <span className="field-label">OpenAPI document URL</span>
+        <input value={url} autoFocus placeholder="http://bookshelf:8000/openapi.json"
+          onChange={(e) => { setUrl(e.target.value); setPreview(null); }}
+          onKeyDown={(e) => e.key === "Enter" && !preview && load()} />
+        <span className="field-help">As reachable from the API server (inside Docker Compose: the service name).</span>
+      </label>
+      {preview && (
+        <>
+          <div className="two-col">
+            <label className="field">
+              <span className="field-label">API base URL</span>
+              <input value={baseUrl || preview.base_url || ""} placeholder="https://api.example.com/v1"
+                onChange={(e) => setBaseUrl(e.target.value)} onBlur={() => baseUrl && load()} />
+              <span className="field-help">From the document's servers; change it if the API lives elsewhere.</span>
+            </label>
+            <label className="field">
+              <span className="field-label">Name prefix</span>
+              <input value={prefix ?? ""} onChange={(e) => setPrefix(e.target.value)} onBlur={load} />
+              <span className="field-help">Service names are prefix-operation, e.g. {preview.operations[0]?.name ?? "api-get-item"}.</span>
+            </label>
+          </div>
+          <div className="row small-text">
+            <strong>{preview.title}</strong><span className="badge">v{preview.version}</span>
+            <span className="muted">{preview.operations.length} operations</span>
+            <span className="spacer" />
+            <button className="ghost small" onClick={() => setChosen(new Set(preview.operations.filter((o) => o.supported && !o.registered).map((o) => o.key)))}>All</button>
+            <button className="ghost small" onClick={() => setChosen(new Set())}>None</button>
+          </div>
+          <div className="op-list">
+            {preview.operations.map((o) => (
+              <label key={o.key} className={`op ${o.supported ? "" : "disabled"}`} title={o.reason ?? o.summary}>
+                <input type="checkbox" checked={chosen.has(o.key)} disabled={!o.supported || !!o.registered} onChange={() => toggle(o.key)} />
+                <span className={`method m-${o.method.toLowerCase()}`}>{o.method}</span>
+                <code className="op-path">{o.path}</code>
+                <span className="op-title">{o.title}</span>
+                <span className="spacer" />
+                {o.registered ? <Link className="small-text" to={`/services/${o.registered}`} onClick={onClose}>registered</Link>
+                  : !o.supported ? <span className="small-text error-text">{o.reason}</span>
+                  : <code className="small-text muted">{o.name}</code>}
+              </label>
+            ))}
+          </div>
+          <label className="field">
+            <span className="field-label">API key or token (optional)</span>
+            <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
+            <span className="field-help">
+              {needsKey ? "Some operations need a key. Set it here for everyone, or per instance (secret api_key). " : ""}
+              Stored encrypted, never shown again.
+            </span>
+          </label>
+        </>
+      )}
       <ErrorText error={error} />
     </Dialog>
   );
