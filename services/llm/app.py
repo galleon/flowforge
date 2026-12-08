@@ -1,4 +1,7 @@
-"""LLM node: one Claude call, streamed, with optional structured output.
+"""LLM node: one model call, streamed, with optional structured output.
+
+Claude by default; or a chat model declared on the platform (`chat_model`: gemma4 on a NIM,
+any OpenAI-compatible server), which the platform resolves before the call.
 
 Map `prompt` (usually from a template) and optionally `system` and `files`. With the
 `output_schema` config (a JSON Schema), the model answers with JSON matching it, returned as
@@ -14,14 +17,16 @@ import os
 from typing import Any, Literal
 
 import anthropic
+import httpx
 from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, Field, SecretStr
 
-from flowforge_sdk import Artifact, Context, Service, ServiceError
+from flowforge_sdk import Artifact, Context, Service, ServiceError, model_field
 
-#: Test hook: an httpx2 transport standing in for the Claude API.
+#: Test hooks: an httpx2 transport standing in for the Claude API, an httpx one for declared models.
 TRANSPORT = None
+OPENAI_TRANSPORT = None
 
 DEFAULT_MODEL = "claude-opus-5-5"
 # Models that accept server-side refusal fallbacks (fallbacks: "default").
@@ -66,11 +71,14 @@ class Emitted(BaseModel):
 
 
 class Config(BaseModel):
+    chat_model: str | None = model_field("chat", description="A chat model declared on the platform (e.g. gemma4). "
+                                                             "Empty: Claude, with the settings below")
     model: str = Field(DEFAULT_MODEL, description="Claude model id, e.g. claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5")
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = Field(
         "medium", description="How hard the model thinks: low for simple tasks, high or more for hard reasoning. "
                               "Empty for models without effort (Haiku 4.5)")
-    max_tokens: int = Field(64000, ge=1, le=128000, description="Longest answer, in tokens")
+    max_tokens: int | None = Field(None, ge=1, le=128000, description="Longest answer, in tokens. Default: 64000 for "
+                                                                  "Claude, the server's limit for a declared model")
     output_schema: dict | None = Field(
         None, description="JSON Schema of the answer: the model replies with JSON matching it, returned as `data`")
     fallback: bool = Field(True, description="If the model declines for safety reasons, let the API answer with a "
@@ -80,16 +88,16 @@ class Config(BaseModel):
 
 svc = Service(
     name="llm",
-    version="1.0.0",
+    version="1.1.0",
     mode="stream",
-    title="LLM (Claude)",
-    description="Calls a Claude model with a prompt (and files), streaming the answer. "
-                "Set an output schema for a typed JSON answer.",
+    title="LLM",
+    description="Calls Claude, or a chat model declared on the platform (gemma4…), with a prompt (and files), "
+                "streaming the answer. Set an output schema for a typed JSON answer.",
     inputs=Inputs,
     outputs=Outputs,
     config=Config,
     emits=Emitted,
-    tags=["llm", "genai", "anthropic"],
+    tags=["llm", "genai", "anthropic", "openai-compatible"],
     token=os.getenv("SERVICE_TOKEN") or None,
 )
 
@@ -159,12 +167,37 @@ async def run(inputs: Inputs, config: Config, ctx: Context) -> Outputs:
         if schema.get("type") not in (None, "object"):
             raise ServiceError("output_schema must describe an object (wrap lists in a property)", "invalid_config")
 
+    if config.chat_model:
+        text, model, stop_reason, usage = await _declared_model(ctx.model(config.chat_model, "chat"), inputs, config,
+                                                                schema, ctx)
+    else:
+        text, model, stop_reason, usage = await _claude(inputs, config, schema, ctx)
+    data = None
+    if schema is not None:
+        if stop_reason == "max_tokens":
+            raise ServiceError("the answer was cut at max_tokens before the JSON was complete: raise max_tokens",
+                               "max_tokens")
+        try:
+            data = json.loads(text)
+        except ValueError as e:
+            raise ServiceError(f"the answer is not JSON: {text[:200]}", "invalid_output", retryable=True) from e
+        errors = sorted(Draft202012Validator(schema).iter_errors(data), key=lambda e: list(e.path))
+        if errors:
+            where = "/".join(map(str, errors[0].absolute_path)) or "(root)"
+            raise ServiceError(f"the answer does not match output_schema at {where}: {errors[0].message}",
+                               "invalid_output", retryable=True)
+    elif stop_reason == "max_tokens":
+        ctx.log("the answer was cut at max_tokens", "warning")
+    return Outputs(text=text, data=data, model=model, stop_reason=stop_reason, usage=usage)
+
+
+async def _claude(inputs: Inputs, config: Config, schema: dict | None, ctx: Context) -> tuple[str, str, str, Usage]:
     output_config: dict = {}
     if config.effort:
         output_config["effort"] = config.effort
     if schema is not None:
         output_config["format"] = {"type": "json_schema", "schema": api_schema(schema)}
-    kwargs: dict = {"model": config.model, "max_tokens": config.max_tokens,
+    kwargs: dict = {"model": config.model, "max_tokens": config.max_tokens or 64000,
                     "messages": [{"role": "user", "content": await _content(inputs, ctx)}]}
     if inputs.system:
         kwargs["system"] = inputs.system
@@ -214,23 +247,74 @@ async def run(inputs: Inputs, config: Config, ctx: Context) -> Outputs:
         category = getattr(details, "category", None) if details else None
         raise ServiceError("the model declined to answer" + (f" ({category})" if category else ""), "refusal")
     text = "".join(b.text for b in final.content if b.type == "text")
-    data = None
+    return text, final.model, final.stop_reason or "", usage
+
+
+# ------------------------------------------------------------- declared chat models
+FINISH = {"stop": "end_turn", "length": "max_tokens", "tool_calls": "tool_use"}
+
+
+async def _openai_content(inputs: Inputs, ctx: Context) -> list[dict]:
+    parts: list[dict] = []
+    for f in inputs.files:
+        ctype = (f.content_type or "application/octet-stream").split(";")[0].lower()
+        data = await ctx.aread_artifact(f)
+        name = f.filename or f.ref.rsplit("/", 1)[-1]
+        if ctype in IMAGE_TYPES:
+            parts.append({"type": "image_url", "image_url": {"url": f"data:{ctype};base64,{base64.b64encode(data).decode()}"}})
+        elif ctype.startswith(TEXT_TYPES):
+            parts.append({"type": "text", "text": f"<file name=\"{name}\">\n{data.decode('utf-8', 'replace')}\n</file>"})
+        else:
+            raise ServiceError(f"{name}: {ctype} files go through the Docling node first (images and text are read "
+                               f"directly)", "unsupported_file")
+    parts.append({"type": "text", "text": inputs.prompt})
+    return parts
+
+
+async def _declared_model(m: dict, inputs: Inputs, config: Config, schema: dict | None,
+                          ctx: Context) -> tuple[str, str, str, Usage]:
+    """An OpenAI-compatible chat completion (NIM, vLLM…), streamed."""
+    messages = ([{"role": "system", "content": inputs.system}] if inputs.system else []) + \
+               [{"role": "user", "content": await _openai_content(inputs, ctx)}]
+    body: dict = {"model": m["model"], "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
+    if config.max_tokens:
+        body["max_tokens"] = config.max_tokens
     if schema is not None:
-        if final.stop_reason == "max_tokens":
-            raise ServiceError("the answer was cut at max_tokens before the JSON was complete: raise max_tokens",
-                               "max_tokens")
-        try:
-            data = json.loads(text)
-        except ValueError as e:
-            raise ServiceError(f"the answer is not JSON: {text[:200]}", "invalid_output", retryable=True) from e
-        errors = sorted(Draft202012Validator(schema).iter_errors(data), key=lambda e: list(e.path))
-        if errors:
-            where = "/".join(map(str, errors[0].absolute_path)) or "(root)"
-            raise ServiceError(f"the answer does not match output_schema at {where}: {errors[0].message}",
-                               "invalid_output", retryable=True)
-    elif final.stop_reason == "max_tokens":
-        ctx.log("the answer was cut at max_tokens", "warning")
-    return Outputs(text=text, data=data, model=final.model, stop_reason=final.stop_reason or "", usage=usage)
+        body["response_format"] = {"type": "json_schema",
+                                   "json_schema": {"name": "answer", "schema": api_schema(schema), "strict": True}}
+    headers = {"Authorization": f"Bearer {m['api_key']}"} if m.get("api_key") else {}
+    ctx.log(f"calling {m['name']} ({m['model']})")
+    text, model, finish, usage = [], m["model"], "", Usage()
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10), transport=OPENAI_TRANSPORT) as c:
+            async with c.stream("POST", f"{m['base_url'].rstrip('/')}/chat/completions", headers=headers, json=body) as r:
+                if r.status_code >= 400:
+                    detail = (await r.aread()).decode(errors="replace")[:300]
+                    code = {401: "auth_failed", 403: "auth_failed", 404: "not_found", 400: "bad_request"}.get(
+                        r.status_code, f"api_{r.status_code}")
+                    raise ServiceError(f"{m['name']}: HTTP {r.status_code}: {detail}", code,
+                                       retryable=r.status_code == 429 or r.status_code >= 500)
+                async for line in r.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    chunk = json.loads(data)
+                    model = chunk.get("model") or model
+                    for ch in chunk.get("choices") or []:
+                        piece = (ch.get("delta") or {}).get("content")
+                        if piece:
+                            text.append(piece)
+                            ctx.emit({"text": piece})
+                        finish = ch.get("finish_reason") or finish
+                    if u := chunk.get("usage"):
+                        usage = Usage(input_tokens=u.get("prompt_tokens") or 0, output_tokens=u.get("completion_tokens") or 0)
+    except httpx.HTTPError as e:
+        raise ServiceError(f"cannot reach {m['name']} at {m['base_url']}: {e}", "unreachable", retryable=True) from e
+    stop = FINISH.get(finish, finish or "end_turn")
+    ctx.log(f"{model}: {usage.input_tokens} tokens in, {usage.output_tokens} out, stop: {stop}")
+    return "".join(text), model, stop, usage
 
 
 app = svc.app

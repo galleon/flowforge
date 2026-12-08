@@ -142,7 +142,7 @@ services:
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: rag
-      POSTGRES_PASSWORD: rag
+      POSTGRES_PASSWORD: ${RAG_DB_PASSWORD:-rag}
       POSTGRES_DB: rag
     volumes:
       - vectordata:/var/lib/postgresql/data
@@ -151,15 +151,15 @@ services:
       interval: 5s
       retries: 10
 
+  # The RAG services hold no model: they use the embedding model chosen in the node config,
+  # among the models an admin declared (Models page), e.g. embedgemma2 below.
   rag-ingest:
     build:
       context: .
       dockerfile: services/Dockerfile
       args: { SERVICE: rag, MODULE: ingest }
     environment: &rag-env
-      RAG_DATABASE_URL: postgresql://rag:rag@vectordb:5432/rag
-      FASTEMBED_CACHE_PATH: /srv/models
-      VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
+      RAG_DATABASE_URL: postgresql://rag:${RAG_DB_PASSWORD:-rag}@vectordb:5432/rag
     depends_on:
       vectordb: { condition: service_healthy }
     ports:
@@ -176,8 +176,125 @@ services:
     ports:
       - "8108:8000"
 
+  # ---------------------------------------------------------------- optional profiles
+  # docker compose --profile docling up -d : document conversion (PDF, Office, images → Markdown)
+  docling:
+    profiles: [docling]
+    image: ${DOCLING_IMAGE:-quay.io/docling-project/docling-serve-cpu:latest}
+    environment:
+      DOCLING_SERVE_MAX_SYNC_WAIT: "900"
+    volumes:
+      - doclingcache:/opt/app-root/src/.cache
+
+  docling-convert:
+    profiles: [docling]
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args: { SERVICE: docling }
+    environment:
+      DOCLING_URL: http://docling:5001
+    ports:
+      - "8109:8000"
+
+  # Models, on NVIDIA's vLLM container (NGC). They need an NVIDIA GPU and a Hugging Face
+  # token with the Gemma licence accepted. Not published on the host: services reach them on the
+  # compose network, through the platform's model registry (Models page). Both can share a
+  # GPU: keep the two memory shares below 1 together.
+  #
+  # docker compose --profile gemma4 up -d
+  # Declare on the Models page (preset "gemma4"): kind chat, base URL http://gemma4:8000/v1,
+  # model gemma4.
+  gemma4:
+    profiles: [gemma4]
+    image: nvcr.io/nvidia/vllm:${VLLM_NGC_TAG:-26.11-py3}
+    restart: unless-stopped
+    volumes: &hf-cache
+      - ${HF_CACHE_DIR:-./hf_cache}:/root/.cache/huggingface
+    command:
+      - "vllm"
+      - "serve"
+      - "${GEMMA4_MODEL:-nvidia/Gemma-4-26B-A4B-NVFP4}"
+      - "--served-model-name"
+      - "gemma4"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8000"
+      - "--tensor-parallel-size"
+      - "${GEMMA4_TENSOR_PARALLEL_SIZE:-1}"
+      - "--max-model-len"
+      - "${GEMMA4_MAX_MODEL_LEN:-32768}"
+      - "--gpu-memory-utilization"
+      - "${GEMMA4_GPU_MEMORY_UTILIZATION:-0.55}"
+      - "--max-num-seqs"
+      - "${GEMMA4_MAX_NUM_SEQS:-8}"
+      - "--kv-cache-dtype"
+      - "${GEMMA4_KV_CACHE_DTYPE:-fp8}"
+      - "--trust-remote-code"
+      - "--enable-auto-tool-choice"
+      - "--tool-call-parser"
+      - "gemma4"
+      - "--reasoning-parser"
+      - "gemma4"
+    environment:
+      - HUGGING_FACE_HUB_TOKEN=${HUGGING_FACE_HUB_TOKEN:-}
+      # FP4 MoE kernels: required for NVFP4 MoE models (Gemma-4-26B-A4B), harmless otherwise
+      - VLLM_USE_FLASHINFER_MOE_FP4=${VLLM_USE_FLASHINFER_MOE_FP4:-1}
+      - VLLM_FLASHINFER_MOE_BACKEND=${VLLM_FLASHINFER_MOE_BACKEND:-throughput}
+    ipc: host
+    ulimits: &gpu-ulimits
+      memlock: -1
+      stack: 67108864
+    deploy: &gpu
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck: &vllm-health
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 1200s
+
+  # docker compose --profile embedgemma2 up -d
+  # Declare on the Models page (preset "embedgemma2"): kind embedding, base URL
+  # http://embedgemma2:8000/v1, model embedgemma2, with EmbeddingGemma's task prefixes.
+  embedgemma2:
+    profiles: [embedgemma2]
+    image: nvcr.io/nvidia/vllm:${VLLM_NGC_TAG:-26.11-py3}
+    restart: unless-stopped
+    volumes: *hf-cache
+    command:
+      - "vllm"
+      - "serve"
+      - "${EMBEDGEMMA2_MODEL:-google/embeddinggemma-2}"
+      - "--served-model-name"
+      - "embedgemma2"
+      - "--runner"
+      - "pooling"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8000"
+      - "--max-model-len"
+      - "${EMBEDGEMMA2_MAX_MODEL_LEN:-8192}"
+      - "--gpu-memory-utilization"
+      - "${EMBEDGEMMA2_GPU_MEMORY_UTILIZATION:-0.15}"
+      - "--trust-remote-code"
+    environment:
+      - HUGGING_FACE_HUB_TOKEN=${HUGGING_FACE_HUB_TOKEN:-}
+    ipc: host
+    ulimits: *gpu-ulimits
+    deploy: *gpu
+    healthcheck: *vllm-health
+
 volumes:
   pgdata:
   vectordata:
+  doclingcache:
   seaweed:
   temporal:

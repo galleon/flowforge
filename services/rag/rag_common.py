@@ -1,31 +1,29 @@
 """Shared by rag-ingest and rag-search: text extraction, chunking, embedders, vector stores.
 
-Store: pgvector when RAG_DATABASE_URL is set (postgresql://…), otherwise in memory (for
-tests and trials: lost on restart). Each collection remembers the embedder it was built with,
-so searches embed the query the same way.
+Embeddings come from a model declared on the platform (Models page: embedgemma2 on vLLM, a NIM,
+Voyage AI…), which the platform resolves into ctx.models before each call: the services hold
+no model of their own. Store: pgvector when RAG_DATABASE_URL is set (postgresql://…), otherwise
+in memory (tests and trials: lost on restart). Each collection remembers the model it was built
+with, so searches embed the query the same way.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
 import json
-import math
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Protocol
 
 import httpx
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 
 from flowforge_sdk import ServiceError
 
 COLLECTION_RE = r"^[a-z0-9][a-z0-9_-]{0,62}$"
-Embedder = Literal["local", "voyage", "hash"]
-DEFAULT_MODELS = {"local": "BAAI/bge-small-en-v1.5", "voyage": "voyage-3.5", "hash": "hash-512"}
-VOYAGE_URL = "https://api.voyageai.com/v1/embeddings"
-#: Test hook: an httpx transport standing in for the Voyage API.
+VOYAGE_URL = "https://api.voyageai.com/v1"
+#: Test hook: an httpx transport standing in for the embedding servers.
 TRANSPORT = None
 
 
@@ -39,28 +37,20 @@ class Hit(BaseModel):
 
 
 # --------------------------------------------------------------------------- text
+TEXT_SUFFIXES = (".txt", ".md", ".markdown", ".csv", ".json", ".html", ".htm", ".xml", ".yaml", ".yml", ".rst")
 TEXT_TYPES = ("text/", "application/json", "application/xml", "application/yaml", "application/x-yaml")
 
 
 def extract_text(data: bytes, filename: str, content_type: str | None) -> str:
+    """Text files only: PDFs, Office files and images go through the Docling node first."""
     ct = (content_type or "").split(";")[0].strip().lower()
-    name = filename.lower()
-    if ct == "application/pdf" or name.endswith(".pdf"):
-        try:
-            from pypdf import PdfReader
-        except ImportError as e:  # pragma: no cover
-            raise ServiceError("PDF support needs pypdf", "unsupported_file") from e
-        try:
-            reader = PdfReader(io.BytesIO(data))
-            return "\n\n".join((p.extract_text() or "") for p in reader.pages)
-        except Exception as e:
-            raise ServiceError(f"{filename}: cannot read the PDF ({e})", "bad_file") from e
-    if ct.startswith(TEXT_TYPES) or name.endswith((".txt", ".md", ".markdown", ".csv", ".json", ".html", ".htm", ".xml", ".yaml", ".yml", ".rst")) or not ct:
+    if ct.startswith(TEXT_TYPES) or filename.lower().endswith(TEXT_SUFFIXES):
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError:
             return data.decode("latin-1")
-    raise ServiceError(f"{filename}: unsupported file type {ct or '?'} (text, Markdown, JSON, PDF)", "unsupported_file")
+    raise ServiceError(f"{filename}: {ct or 'this file type'} is not text: convert it with the Docling node "
+                       f"(PDF, Word, PowerPoint, HTML, images) and map its markdown here", "unsupported_file")
 
 
 def chunk_text(text: str, size: int, overlap: int) -> list[str]:
@@ -92,77 +82,75 @@ def chunk_text(text: str, size: int, overlap: int) -> list[str]:
     return chunks
 
 
-# ---------------------------------------------------------------------- embedders
-def _normalize(v: list[float]) -> list[float]:
-    n = math.sqrt(sum(x * x for x in v)) or 1.0
-    return [x / n for x in v]
+HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 
 
-def hash_embed(texts: list[str], dims: int = 512) -> list[list[float]]:
-    """Lexical embedding by feature hashing (words and word pairs): offline and exact
-    repeatable, but matches words, not meaning. For tests and demos."""
-    out = []
-    for t in texts:
-        v = [0.0] * dims
-        words = re.findall(r"\w+", t.lower())
-        for f in words + [a + " " + b for a, b in zip(words, words[1:])]:
-            h = int.from_bytes(hashlib.blake2b(f.encode(), digest_size=8).digest(), "big")
-            v[h % dims] += 1.0 if (h >> 32) & 1 else -1.0
-        out.append(_normalize(v))
+def chunk_markdown(text: str, size: int, overlap: int) -> list[str]:
+    """Markdown (Docling's output): passages stay within a section and start with the path of
+    headings above them ("Report > Results > Costs"), so a passage carries its context."""
+    sections: list[tuple[list[str], list[str]]] = [([], [])]
+    trail: list[tuple[int, str]] = []
+    in_code = False
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        m = None if in_code else HEADING.match(line)
+        if m:
+            level = len(m.group(1))
+            trail = [t for t in trail if t[0] < level] + [(level, m.group(2).strip())]
+            sections.append(([t[1] for t in trail], []))
+        else:
+            sections[-1][1].append(line)
+    out: list[str] = []
+    for path, lines in sections:
+        body = "\n".join(lines).strip()
+        if not body:
+            continue
+        head = " > ".join(path)
+        room = max(200, size - len(head) - 2) if head else size
+        out += [f"{head}\n\n{c}" if head else c for c in chunk_text(body, room, min(overlap, room // 2))]
     return out
 
 
-_local_models: dict[str, object] = {}
+def looks_like_markdown(text: str, filename: str = "") -> bool:
+    return filename.lower().endswith((".md", ".markdown")) or bool(re.search(r"^#{1,6} \S", text, re.M))
 
 
-def _local_embed(model: str, texts: list[str], query: bool) -> list[list[float]]:
-    try:
-        from fastembed import TextEmbedding
-    except ImportError as e:
-        raise ServiceError("the local embedder needs fastembed (installed in the rag image)", "no_embedder") from e
-    m = _local_models.get(model)
-    if m is None:
-        m = _local_models[model] = TextEmbedding(model_name=model, cache_dir=os.environ.get("FASTEMBED_CACHE_PATH"))
-    vecs = m.query_embed(texts) if query else m.embed(texts)
-    return [[float(x) for x in v] for v in vecs]
-
-
-async def embed(embedder: str, model: str, texts: list[str], *, query: bool, api_key: SecretStr | None) -> list[list[float]]:
+# ---------------------------------------------------------------------- embeddings
+async def embed(model: dict, texts: list[str], *, query: bool) -> list[list[float]]:
+    """Embed with a declared model (ctx.model(...)): OpenAI-compatible servers (NIM, vLLM, TEI…)
+    or Voyage AI. The model's query/document prefixes are added (EmbeddingGemma expects them)."""
     if not texts:
         return []
-    if embedder == "hash":
-        return hash_embed(texts, int(model.rsplit("-", 1)[-1]) if model.startswith("hash-") else 512)
-    if embedder == "local":
-        return await asyncio.to_thread(_local_embed, model, texts, query)
-    if embedder == "voyage":
-        key = api_key.get_secret_value() if api_key else os.environ.get("VOYAGE_API_KEY")
-        if not key:
-            raise ServiceError("no Voyage API key: set the api_key secret on the instance, or VOYAGE_API_KEY on the "
-                               "rag services", "no_api_key")
-        out: list[list[float]] = []
-        async with httpx.AsyncClient(timeout=120, transport=TRANSPORT) as c:
-            for i in range(0, len(texts), 128):
-                try:
-                    r = await c.post(VOYAGE_URL, headers={"Authorization": f"Bearer {key}"},
-                                     json={"input": texts[i:i + 128], "model": model,
-                                           "input_type": "query" if query else "document"})
-                except httpx.HTTPError as e:
-                    raise ServiceError(f"cannot reach Voyage AI: {e}", "unreachable", retryable=True) from e
-                if r.status_code in (429,) or r.status_code >= 500:
-                    raise ServiceError(f"Voyage AI: HTTP {r.status_code}", "embedding_failed", retryable=True)
-                if r.status_code >= 400:
-                    raise ServiceError(f"Voyage AI: HTTP {r.status_code}: {r.text[:300]}", "embedding_failed")
-                out += [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
-        return out
-    raise ServiceError(f"unknown embedder {embedder!r}", "bad_config")
+    prefix = model.get("query_prefix" if query else "document_prefix") or ""
+    texts = [prefix + t for t in texts]
+    protocol = model.get("protocol", "openai")
+    base = (model.get("base_url") or (VOYAGE_URL if protocol == "voyage" else "")).rstrip("/")
+    headers = {"Authorization": f"Bearer {model['api_key']}"} if model.get("api_key") else {}
+    out: list[list[float]] = []
+    async with httpx.AsyncClient(timeout=300, transport=TRANSPORT) as c:
+        for i in range(0, len(texts), 64):
+            body: dict = {"model": model["model"], "input": texts[i:i + 64]}
+            if protocol == "voyage":
+                body["input_type"] = "query" if query else "document"
+            try:
+                r = await c.post(f"{base}/embeddings", headers=headers, json=body)
+            except httpx.HTTPError as e:
+                raise ServiceError(f"embedding model {model['name']} unreachable: {e}", "unreachable", retryable=True) from e
+            if r.status_code == 429 or r.status_code >= 500:
+                raise ServiceError(f"embedding model {model['name']}: HTTP {r.status_code}", "embedding_failed", retryable=True)
+            if r.status_code >= 400:
+                raise ServiceError(f"embedding model {model['name']}: HTTP {r.status_code}: {r.text[:300]}", "embedding_failed")
+            out += [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
+    return out
 
 
 # ------------------------------------------------------------------------- stores
 @dataclass
 class CollectionInfo:
     name: str
-    embedder: str
-    model: str
+    embedder: str  # name of the declared model
+    model: str  # model id at its endpoint
     dims: int
 
 

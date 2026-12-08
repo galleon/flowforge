@@ -137,6 +137,30 @@ class Schedule(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class AIModel(Base):
+    """A model endpoint declared by an admin (gemma4 on a NIM, embedgemma2 on vLLM, Voyage AI…).
+    Services pick one by name in a config field marked `x-model`; the worker hands them its
+    address and key at call time. The platform checks it regularly."""
+
+    __tablename__ = "ai_models"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # chat | embedding
+    protocol: Mapped[str] = mapped_column(String(20))  # openai | voyage
+    base_url: Mapped[str] = mapped_column(String(500))
+    model: Mapped[str] = mapped_column(String(200))  # model id at the endpoint
+    description: Mapped[str] = mapped_column(Text, default="")
+    api_key_enc: Mapped[str | None] = mapped_column(Text)
+    dims: Mapped[int | None] = mapped_column(Integer)  # embeddings: vector size, learnt on check
+    query_prefix: Mapped[str] = mapped_column(Text, default="")  # embeddings: prepended to queries
+    document_prefix: Mapped[str] = mapped_column(Text, default="")  # … and to documents
+    last_health: Mapped[str | None] = mapped_column(String(20))  # ok | down | None
+    last_error: Mapped[str | None] = mapped_column(Text)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class NodeCache(Base):
     """Outputs of a service call, by what determines them (service version, inputs, config):
     nodes with `cache` reuse them instead of calling the service again."""
