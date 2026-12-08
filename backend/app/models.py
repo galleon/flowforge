@@ -137,6 +137,21 @@ class Schedule(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class NodeCache(Base):
+    """Outputs of a service call, by what determines them (service version, inputs, config):
+    nodes with `cache` reuse them instead of calling the service again."""
+
+    __tablename__ = "node_cache"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256 hex
+    service_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("services.id", ondelete="CASCADE"), index=True)
+    outputs: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    hits: Mapped[int] = mapped_column(Integer, default=0)
+    last_hit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class RunStatus(str, enum.Enum):
     queued = "queued"
     running = "running"
@@ -200,5 +215,6 @@ class NodeRun(Base):
     message: Mapped[str | None] = mapped_column(Text)
     logs: Mapped[list] = mapped_column(JSON, default=list)
     log_count: Mapped[int] = mapped_column(Integer, default=0)  # log lines ever written (logs keeps the last ones)
+    cached: Mapped[bool] = mapped_column(default=False)  # outputs reused from the cache
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

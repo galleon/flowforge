@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
-from sqlalchemy import or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import httpx
@@ -17,7 +17,7 @@ from ..adapters import AdapterError, ServiceTarget, adapter_config_schema, adapt
 from ..contract import Manifest, node_output_schema, validate_instance
 from ..db import get_db
 from ..deps import can_edit, current_user, require
-from ..models import Role, Service, User, Workflow, WorkflowVersion
+from ..models import NodeCache, Role, Service, User, Workflow, WorkflowVersion
 from ..schemas import (
     OpenAPIImport,
     OpenAPISource,
@@ -278,8 +278,29 @@ async def delete_service(service_id: uuid.UUID, db: AsyncSession = Depends(get_d
     check_edit(user, s)
     if users := await workflows_using(db, s.id):
         raise HTTPException(409, f"used by workflow(s): {', '.join(users)}. Remove it from them first")
+    await db.execute(delete(NodeCache).where(NodeCache.service_id == s.id))  # (SQLite ignores ON DELETE)
     await db.delete(s)
     await db.commit()
+
+
+# ------------------------------------------------------------------------------ cache
+@router.get("/{service_id}/cache")
+async def cache_stats(service_id: uuid.UUID, db: AsyncSession = Depends(get_db), _: User = Depends(current_user)):
+    """Cached outputs of this service (nodes with `cache` reuse them)."""
+    await get_service(db, service_id)
+    entries, hits, last = (await db.execute(
+        select(func.count(NodeCache.key), func.coalesce(func.sum(NodeCache.hits), 0), func.max(NodeCache.last_hit_at))
+        .where(NodeCache.service_id == service_id))).one()
+    return {"entries": entries, "hits": int(hits), "last_hit_at": last}
+
+
+@router.delete("/{service_id}/cache")
+async def clear_cache(service_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require(Role.editor))):
+    """Forget the cached outputs of this service: the next calls run again."""
+    await get_service(db, service_id)
+    n = (await db.execute(delete(NodeCache).where(NodeCache.service_id == service_id))).rowcount
+    await db.commit()
+    return {"deleted": n}
 
 
 # ---------------------------------------------------------------------- run / test console

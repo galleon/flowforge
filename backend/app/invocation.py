@@ -51,6 +51,24 @@ async def prepare(inputs: dict, run_id: str, node_id: str) -> tuple[dict, dict]:
     return map_artifacts(inputs, enrich), {"bucket": st.bucket, "prefix": prefix, "upload": st.presign_upload(prefix)}
 
 
+async def content_identity(inputs: Any) -> Any:
+    """Inputs with each file reference replaced by what identifies its content (fingerprint and
+    size), so the same bytes stored twice (uploaded again, say) count as the same input."""
+    st = get_storage()
+    refs = find_artifacts(inputs)
+    if st is None or not refs:
+        return inputs
+    ids: dict[str, dict] = {}
+    for ref in refs:
+        try:
+            info = await st.head(st.key_of(ref))
+        except StorageError:
+            info = None
+        ids[ref["$artifact"]] = ({"$content": info.etag, "size": info.size} if info and info.etag
+                                 else {"$artifact": ref["$artifact"]})
+    return map_artifacts(inputs, lambda ref: ids[ref["$artifact"]])
+
+
 def strip_urls(data: Any) -> Any:
     """Pre-signed URLs are per call: never keep them in stored data."""
     return map_artifacts(data, lambda ref: {k: v for k, v in ref.items() if k != "url"})
