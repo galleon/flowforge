@@ -126,6 +126,17 @@ services:
     ports:
       - "8105:8000"
 
+  # LLM node (Claude). Give it a key here (ANTHROPIC_API_KEY) or per instance (secret api_key).
+  llm:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args: { SERVICE: llm }
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ports:
+      - "8106:8000"
+
 volumes:
   pgdata:
   seaweed:
