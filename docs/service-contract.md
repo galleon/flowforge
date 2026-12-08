@@ -182,11 +182,36 @@ platform side.
 | Adapter | Settings | How it maps the contract |
 |---|---|---|
 | `native` | `base_url`, optional token | Direct pass-through. |
-| `rest` | `base_url`, `method`, `path`, body/query JMESPath mapping, OpenAPI URL (optional) | `invoke` → one HTTP call; response mapped to outputs with JMESPath. Always `sync`. |
+| `rest` ✅ | `base_url`, `method`, `path`, `params` (path/query/header ← input), `body` (json, form, multipart; whole input or fields), `output` (json, text, file), `auth` | `invoke` → one HTTP call. Usually imported from an OpenAPI document (below). Always `sync`. |
 | `docker` | `image`, command, resources (CPU/GPU/memory), network on/off | `invoke` → container started with inputs on stdin / `/io/inputs.json`; outputs read from `/io/outputs.json`; stdout lines → `log` events. `async`. |
 | `mcp` | server URL / transport, tool name | `describe` built from the tool's `inputSchema`; `invoke` → `tools/call`. |
 | `grpc` | target, proto / reflection, method | Unary → `sync`, server-streaming → `stream`. |
 | `python` | code written in the UI, requirements | Runs as a `docker` service in an ephemeral sandbox, **network disabled by default**. |
+
+### `rest`: importing an OpenAPI document
+
+**Services → Register service → From OpenAPI** (or `POST /api/services/openapi/preview`, then
+`…/import` with the chosen operation keys such as `"GET /books/{book_id}"`) reads an OpenAPI 3.0 or
+3.1 document and registers one service per operation, named `<prefix>-<operationId>`, versioned
+with `info.version`:
+
+- **Inputs**: path, query and header parameters, plus the request body. A JSON (or form,
+  multipart) object body is flattened into the inputs; any other body, or one whose fields clash
+  with a parameter, is a single `body` input. `format: binary` fields become files (artifacts),
+  sent as multipart parts.
+- **Outputs**: the first 2xx response. A JSON object is the outputs as is; any other JSON value is
+  wrapped as `result`; `text/*` as `text`; anything else (images, PDF…) is stored as an artifact,
+  `file`. 204 gives no outputs.
+- **Schemas**: `$ref`s are inlined (recursion is cut), and OpenAPI 3.0 forms (`nullable`, boolean
+  `exclusiveMinimum`…) are converted to JSON Schema.
+- **Auth**: if the operation requires an API key (header or query) or a bearer token, the
+  service gets a secret config field `api_key`, set per instance. Without it, the token given at
+  import is used.
+- **Errors**: 4xx are final (except 408 and 429), 5xx are retried. The message is taken from the
+  response (`detail`, `message`, `error`…).
+
+Not supported yet: Swagger 2.0 (convert it first), cookie parameters, raw binary request bodies,
+OAuth flows (paste a token instead).
 
 ---
 

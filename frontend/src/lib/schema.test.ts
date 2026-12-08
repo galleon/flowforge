@@ -35,6 +35,8 @@ describe("schema helpers", () => {
     const img = { ...file, "x-content-type": "image/*" };
     expect(typeLabel(file)).toBe("file");
     expect(typeLabel({ anyOf: [img, { type: "null" }] })).toBe("file<image/*>");
+    expect(typeLabel({ anyOf: [{ type: "integer" }, { type: "null" }] })).toBe("integer | null");
+    expect(compatible({ anyOf: [{ type: "integer" }, { type: "null" }] }, { type: "string" })).toBe(false);
     expect(compatible(file, { type: "string" })).toBe(false);
     expect(compatible({ ...file, "x-content-type": "image/png" }, img)).toBe(true);
     expect(compatible({ ...file, "x-content-type": "application/pdf" }, img)).toBe(false);
