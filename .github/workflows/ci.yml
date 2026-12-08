@@ -27,7 +27,7 @@ jobs:
             services/*/requirements.txt
             sdk/pyproject.toml
       - name: Install
-        run: pip install -r backend/requirements-dev.txt -r services/llm/requirements.txt -e sdk
+        run: pip install -r backend/requirements-dev.txt -r services/llm/requirements.txt "pypdf>=4.0" -e sdk
       - name: SDK tests
         working-directory: sdk
         run: pytest -q

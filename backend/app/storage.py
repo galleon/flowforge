@@ -45,6 +45,7 @@ def safe_filename(name: str | None) -> str:
 class ObjectInfo:
     size: int
     content_type: str | None
+    etag: str | None = None  # content fingerprint (MD5 for single-part uploads)
 
 
 class Storage:
@@ -119,7 +120,8 @@ class Storage:
             raise StorageError(str(e)) from e
         except Exception as e:
             raise StorageError(f"storage unreachable: {e}") from e
-        return ObjectInfo(size=r["ContentLength"], content_type=r.get("ContentType"))
+        return ObjectInfo(size=r["ContentLength"], content_type=r.get("ContentType"),
+                          etag=(r.get("ETag") or "").strip('"') or None)
 
     async def open(self, key: str):
         r = await self._call(self.client.get_object, Bucket=self.bucket, Key=key)

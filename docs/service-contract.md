@@ -248,3 +248,10 @@ filters, `json` (and `tojson`) give compact JSON without HTML escaping. The vali
 syntax and every path read (`{{ nodes.x.outputs.y }}`) like an expression: unknown fields,
 nodes that are not upstream, `item` outside a loop. An input has an expression or a template,
 not both.
+
+**Caching.** A node with `cache: true` (optional `cache_ttl_s`) reuses the outputs of an earlier
+successful call when the service (name and version), the inputs, the config and the secrets
+are the same; file inputs compare by content (their S3 ETag and size), not by reference, so
+the same bytes uploaded twice hit the cache. Secrets enter the key only as a digest. A node
+whose stream another node consumes cannot be cached (a cached result emits nothing). Release a
+new service version when its behaviour changes: the cache is keyed by version.

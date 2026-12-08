@@ -222,7 +222,7 @@ async def test_migrate_stamps_step1_database(tmp_path):
     async with db.engine.connect() as conn:
         tables = await conn.run_sync(lambda c: set(inspect(c).get_table_names()))
         version = (await conn.exec_driver_sql("select version_num from alembic_version")).scalar_one()
-    assert {"workflows", "workflow_versions"} <= tables and version == "0007"
+    assert {"workflows", "workflow_versions"} <= tables and version == "0008"
     await db.engine.dispose()
 
 

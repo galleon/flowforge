@@ -76,7 +76,8 @@ docker compose up -d --build
   `gzip-file` (file in, file out) on :8103, `keyed-greeter` (needs a secret API key,
   `open-sesame-1234` by default) on :8104, and `bookshelf`, a plain REST API (not the SDK) to
   import from its OpenAPI document, on :8105, and `llm` (Claude: set `ANTHROPIC_API_KEY` in
-  `.env`, or the `api_key` secret on an instance) on :8106
+  `.env`, or the `api_key` secret on an instance) on :8106, and `rag-ingest` / `rag-search`
+  (vector search over your documents) on :8107 / :8108, backed by `vectordb` (pgvector)
 - File storage: SeaweedFS, reachable only inside the compose network (S3 API on `seaweedfs:8333`)
 - Workflow engine: Temporal dev server (UI on http://localhost:8233) and one `worker`
   (`docker compose up -d --scale worker=3` for more)
@@ -189,6 +190,30 @@ for safety reasons, the API answers with a fallback model). An answer that does 
 is retried; a refusal is final. The API key is the `api_key` secret of an instance, or
 `ANTHROPIC_API_KEY` on the service.
 
+**Caching.** Tick **Reuse earlier results** on a node (`cache: true`) and a call with the same
+service version, inputs (files compared by content) and config reuses the outputs stored by an
+earlier one instead of calling the service: useful for LLM and embedding calls, which are slow
+and paid. `cache_ttl_s` limits how long results are kept. The run shows the node as *cached*;
+the service page shows the cache and can clear it. Only cache services whose answer depends on
+their inputs alone (not a "fetch the latest prices" call).
+
+**RAG (retrieval).** `rag-ingest` cuts files (text, Markdown, JSON, PDF) and texts into passages,
+embeds them and stores them in a collection of the `vectordb` (pgvector, HNSW index). A document
+already in the collection (same content) is skipped, so indexing a folder on every run only
+embeds what is new. `rag-search` returns the passages closest in meaning to a query (`hits`:
+text, score, document, metadata). Embedders: `local` (BAAI/bge-small-en-v1.5 on the service, no
+key, the default), `voyage` (Voyage AI, set `VOYAGE_API_KEY` or the `api_key` secret) and `hash`
+(words only, for tests). A collection keeps the embedder it was built with. An agentic RAG
+workflow chains them with LLM nodes:
+
+```
+plan   (llm, output_schema {queries: [string]})  prompt: "Write search queries for: {{ params.question }}"
+search (rag-search, for each nodes.plan.outputs.data.queries)  query: item
+answer (llm)  prompt: "Sources:{% for r in nodes.search.outputs %}{% for h in r.hits %}
+               [{{ h.document }}] {{ h.text }}{% endfor %}{% endfor %}
+               Question: {{ params.question }}"
+```
+
 Secret config fields (`x-secret` / `format: password`, e.g. a pydantic `SecretStr`) can only be
 set on an instance, never in a workflow. They are encrypted in the database (Fernet, key derived
 from `FLOWFORGE_SECRET_KEY`), never returned by the API, and never handed to Temporal (whose
@@ -274,5 +299,5 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
 6. GenAI workflows (issue #8):
    - 6a ✅ text templates for inputs (Jinja, checked like expressions), outputs typed per node
      (`x-schema-from-config`), the `llm` service (Claude, streaming, structured output, files)
-   - 6b caching per node, pgvector, ingestion and query services (RAG)
+   - 6b ✅ caching per node, pgvector, `rag-ingest` and `rag-search` (local or Voyage embeddings)
    - 6c MCP in both directions, then an agent node; token and cost tracking; human approval

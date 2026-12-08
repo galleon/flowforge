@@ -65,6 +65,7 @@ export function ServiceDetail() {
         </div>
       </div>
       {s.description && <p style={{ marginBottom: 20, maxWidth: 760 }}>{s.description}</p>}
+      <CacheInfo serviceId={s.id} canClear={atLeast(user, "editor")} />
 
       <div className="two-col">
         <div className="stack">
@@ -250,6 +251,30 @@ function EventLog({ events }: { events: StreamEvent[] }) {
           <span>{e.event === "log" ? e.data.message : e.event === "data" ? JSON.stringify(e.data.data) : JSON.stringify(e.data)}</span>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Cached outputs of this service (nodes with "Reuse earlier results"); shown once there are some. */
+function CacheInfo({ serviceId, canClear }: { serviceId: string; canClear: boolean }) {
+  const toast = useToast();
+  const { data, reload } = useLoad(() => api.get<{ entries: number; hits: number; last_hit_at: string | null }>(`/services/${serviceId}/cache`), [serviceId]);
+  if (!data?.entries) return null;
+  return (
+    <div className="row small-text muted" style={{ marginBottom: 16 }}>
+      <Icon name="refresh" size={14} />
+      <span>Cache: {data.entries} result{data.entries > 1 ? "s" : ""}, reused {data.hits} time{data.hits === 1 ? "" : "s"}{data.last_hit_at ? `, last ${timeAgo(data.last_hit_at)}` : ""}</span>
+      {canClear && (
+        <button className="ghost small" onClick={async () => {
+          try {
+            await api.del(`/services/${serviceId}/cache`);
+            toast("Cache cleared");
+            reload();
+          } catch (e) {
+            toast((e as Error).message, "error");
+          }
+        }}>Clear</button>
+      )}
     </div>
   );
 }

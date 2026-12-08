@@ -59,6 +59,9 @@ class Node(BaseModel):
     when: str = Field("", max_length=2000, description="JMESPath condition; the node is skipped when it is falsy")
     for_each: str = Field("", max_length=2000, description="JMESPath giving a list; the node runs once per element")
     max_parallel: int = Field(4, ge=1, le=100, description="loop items running at the same time")
+    cache: bool = Field(False, description="reuse the outputs of an earlier call with the same service version, "
+                                           "inputs (files by content) and config instead of calling again")
+    cache_ttl_s: int | None = Field(None, gt=0, description="how long cached outputs stay valid (default: forever)")
     trigger: Literal["all_succeeded", "none_failed"] = Field(
         "all_succeeded", description="all_succeeded: skipped if a parent was skipped; none_failed: runs unless a parent failed")
 
@@ -530,6 +533,9 @@ def validate_graph(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> list
                         break
         elif n.for_each.strip():
             issues += _check_expression(n.for_each, ctx_schema=ctx, target={"type": "array"}, field="for_each", **common)
+        if n.cache and any(stream_source(x.for_each) == n.id for x in graph.nodes):
+            issues.append(Issue("error", "a node whose stream another node consumes cannot be cached: "
+                                         "a cached result emits nothing", n.id, "cache"))
             node_ctx = loop_context(ctx, n.for_each)
         for name, expr in n.inputs.items():
             if not expr.strip():

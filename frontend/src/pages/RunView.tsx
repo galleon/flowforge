@@ -180,7 +180,7 @@ function RunPage() {
                       <div key={n.node_id} className="node-item" onClick={() => setSelected(n.node_id)}>
                         <code>{n.node_id}</code>
                         <span className="faint small-text">{n.started_at ? duration(n.started_at, n.finished_at) : ""}</span>
-                        <StatusBadge status={n.status} attempt={n.attempt} />
+                        <span className="row tight">{n.cached && <CachedBadge />}<StatusBadge status={n.status} attempt={n.attempt} /></span>
                       </div>
                     ))}
                   </div>
@@ -239,7 +239,7 @@ function NodeDetails({ node, onBack }: { node: NodeRun; onBack: () => void }) {
               <div key={i.item} className="node-item" onClick={() => setItemIdx(i.item)}>
                 <span><code>#{i.item}</code> <span className="faint small-text">{summary(i.inputs)}</span></span>
                 <span className="faint small-text">{i.started_at ? duration(i.started_at, i.finished_at) : ""}</span>
-                <StatusBadge status={i.status} attempt={i.attempt} />
+                <span className="row tight">{i.cached && <CachedBadge />}<StatusBadge status={i.status} attempt={i.attempt} /></span>
               </div>
             ))}
           </div>
@@ -263,6 +263,7 @@ function UnitDetails({ n, title, back, onBack, children }: {
         <div className="row">
           <button className="ghost small" onClick={onBack}>{back}</button>
           <span className="spacer" />
+          {n.cached && <CachedBadge />}
           <StatusBadge status={n.status} attempt={n.attempt} />
         </div>
         <h2>{title}</h2>
@@ -334,4 +335,8 @@ function LogView({ logs, total }: { logs: NodeRun["logs"]; total: number }) {
       </div>
     </>
   );
+}
+
+function CachedBadge() {
+  return <span className="badge" title="Outputs reused from an earlier call with the same inputs: the service was not called">cached</span>;
 }

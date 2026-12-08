@@ -137,6 +137,7 @@ label.field { display: grid; gap: 5px; }
 .spacer { flex: 1; }
 .stack { display: grid; gap: 12px; }
 .stack.tight { gap: 6px; }
+.row.tight { gap: 4px; }
 .muted { color: var(--muted); }
 .faint { color: var(--faint); }
 .small-text { font-size: 12px; }

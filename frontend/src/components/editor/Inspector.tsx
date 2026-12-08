@@ -277,6 +277,19 @@ export function NodePanel({ node, ...c }: Common & { node: GraphNode }) {
           </label>
         </div>
         <p className="field-help">Retries apply to failures the service marks as retryable (timeouts, unreachable, overload). The timeout bounds one attempt.</p>
+        <label className="row small-text">
+          <input type="checkbox" checked={!!node.cache} disabled={c.readOnly}
+            onChange={(e) => c.actions.updateNode(node.id, { cache: e.target.checked })} />
+          Reuse earlier results
+        </label>
+        {node.cache && (
+          <label className="field">
+            <span className="field-label">Keep results for (s)</span>
+            <input type="number" min={1} placeholder="forever" value={node.cache_ttl_s ?? ""} disabled={c.readOnly}
+              onChange={(e) => c.actions.updateNode(node.id, { cache_ttl_s: e.target.value ? Number(e.target.value) : null })} />
+          </label>
+        )}
+        <p className="field-help">With the same service version, inputs (files by content) and config, the outputs of an earlier call are reused instead of calling the service: for slow or paid calls (LLM, embeddings). Only for services whose answer depends on nothing else.</p>
       </section>
 
       {svc?.manifest.config_schema && (
