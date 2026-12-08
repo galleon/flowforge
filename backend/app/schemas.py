@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from typing import Annotated
 
@@ -253,6 +253,7 @@ class RunSummary(BaseModel):
     version: int
     instance_id: uuid.UUID | None = None
     instance_name: str | None = None
+    schedule_id: uuid.UUID | None = None
     status: str
     created_by_email: str | None
     created_at: datetime
@@ -315,3 +316,43 @@ class InstanceOut(BaseModel):
 
 class InstanceRunIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict, description="Merged over the instance parameters")
+
+
+# ------------------------------------------------------------------------ schedules
+Overlap = Literal["skip", "buffer_one", "allow_all"]
+
+
+class ScheduleIn(BaseModel):
+    cron: str = Field(min_length=1, max_length=200, description='Cron expression, e.g. "0 6 * * 1-5", or @daily, @hourly…')
+    timezone: str = Field("UTC", max_length=64, description="IANA time zone, e.g. Europe/Paris")
+    overlap: Overlap = Field("skip", description="If the previous run is still going: skip, run after it (buffer_one), or run anyway")
+    paused: bool = False
+    note: str = ""
+
+
+class ScheduleUpdate(BaseModel):
+    cron: str | None = Field(None, min_length=1, max_length=200)
+    timezone: str | None = Field(None, max_length=64)
+    overlap: Overlap | None = None
+    paused: bool | None = None
+    note: str | None = None
+
+
+class ScheduleOut(BaseModel):
+    id: uuid.UUID
+    instance_id: uuid.UUID
+    instance_name: str
+    workflow_id: uuid.UUID
+    workflow_title: str
+    cron: str
+    timezone: str
+    overlap: str
+    paused: bool
+    note: str
+    owner_email: str | None
+    can_edit: bool
+    next_runs: list[datetime] = Field(default_factory=list, description="Next fire times (empty when paused or the engine is unreachable)")
+    engine_error: str | None = None
+    last_run: RunSummary | None = None
+    created_at: datetime
+    updated_at: datetime

@@ -8,11 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
 from ..deps import can_edit, current_user, require
-from ..models import Instance, Role, Run, User, WorkflowVersion
+from ..models import Instance, Role, Run, Schedule, User, WorkflowVersion
 from ..schemas import InstanceCreate, InstanceOut, InstanceRunIn, InstanceUpdate, RunOut
 from ..security import encrypt_secret
 from ..settings_check import check_settings
 from ..workflow import Graph
+from . import schedules
 from .runs import launch
 from .workflows import get_workflow, service_infos
 
@@ -157,6 +158,11 @@ async def delete_instance(instance_id: uuid.UUID, db: AsyncSession = Depends(get
         raise HTTPException(409, "this instance has runs in progress (they need its secrets): cancel them first")
     for r in (await db.execute(select(Run).where(Run.instance_id == inst.id))).scalars():
         r.instance_id = None  # keep the history (SQLite does not apply ON DELETE SET NULL)
+        r.schedule_id = None
+    scheds = (await db.execute(select(Schedule).where(Schedule.instance_id == inst.id))).scalars().all()
+    await schedules.forget(list(scheds))
+    for sc in scheds:
+        await db.delete(sc)
     await db.delete(inst)
     await db.commit()
 

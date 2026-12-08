@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, TERMINAL, type RunSummary, type WorkflowSummary } from "../api";
-import { duration, Empty, ErrorText, StatusBadge, timeAgo, useLoad } from "../components/ui";
+import { duration, Empty, ErrorText, Icon, StatusBadge, timeAgo, useLoad } from "../components/ui";
 
 export function Runs() {
   const navigate = useNavigate();
@@ -62,7 +62,7 @@ export function Runs() {
                     <span className="badge">v{r.version}</span>
                   </td>
                   <td>{r.instance_name ? <Link to={`/instances/${r.instance_id}`} onClick={(e) => e.stopPropagation()}>{r.instance_name}</Link> : <span className="faint">—</span>}</td>
-                  <td><StatusBadge status={r.status} /></td>
+                  <td><StatusBadge status={r.status} />{r.schedule_id && <span className="faint" title="Started by a schedule"> <Icon name="clock" size={12} /></span>}</td>
                   <td className="muted" title={r.created_at}>{timeAgo(r.created_at)}</td>
                   <td className="muted">{duration(r.started_at, r.finished_at)}</td>
                   <td className="muted">{r.created_by_email ?? "—"}</td>

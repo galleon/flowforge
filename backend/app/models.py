@@ -118,6 +118,25 @@ class Instance(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class Schedule(Base):
+    """Runs an instance on a cron schedule (a Temporal schedule, id `schedule-<id>`, mirrors it)."""
+
+    __tablename__ = "schedules"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    instance_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instances.id", ondelete="CASCADE"), index=True)
+    instance: Mapped[Instance] = relationship(lazy="joined")
+    cron: Mapped[str] = mapped_column(String(200))
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+    overlap: Mapped[str] = mapped_column(String(20), default="skip")  # skip | buffer_one | allow_all
+    paused: Mapped[bool] = mapped_column(default=False)
+    note: Mapped[str] = mapped_column(Text, default="")
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    owner: Mapped[User | None] = relationship(lazy="joined")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class RunStatus(str, enum.Enum):
     queued = "queued"
     running = "running"
@@ -141,6 +160,8 @@ class Run(Base):
     instance_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("instances.id", ondelete="SET NULL"), index=True)
     instance: Mapped[Instance | None] = relationship(lazy="joined")
     config: Mapped[dict] = mapped_column(JSON, default=dict)  # non-secret overrides used: {node_id: {field: value}}
+    schedule_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schedules.id", ondelete="SET NULL"), index=True)
+    engine_id: Mapped[str | None] = mapped_column(String(200))  # Temporal workflow id, when not run-<id>
     status: Mapped[str] = mapped_column(String(20), default=RunStatus.queued.value, index=True)
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     outputs: Mapped[dict | None] = mapped_column(JSON)

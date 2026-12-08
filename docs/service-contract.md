@@ -40,6 +40,7 @@ same contract into REST calls, `docker run`, MCP `tools/call`, gRPC, etc.
 | `input_schema` | yes | JSON Schema (draft 2020-12) of the node **inputs** — the data flowing in from upstream nodes. Must be `type: object`. |
 | `output_schema` | yes | JSON Schema of the node **outputs** — what downstream nodes can map from. Must be `type: object`. |
 | `config_schema` | no | JSON Schema of the **configuration** set once per node / per workflow instance (endpoints, thresholds, model names…). |
+| `stream_schema` | no | `stream` mode: JSON Schema of each `data` event's payload. A downstream node looping over this node's stream gets it as the type of `item` (SDK: `Service(..., emits=Model)`). |
 
 ### Secrets
 
@@ -146,7 +147,7 @@ incremental `id` so a client can resume with `Last-Event-ID` (or `?from=<id>`).
 | `event:` | `data:` | Meaning |
 |---|---|---|
 | `progress` | `{"progress":0.5,"message":"…"}` | Progress update. |
-| `data` | `{"data": <any>}` | A chunk of streamed output (token, frame ref, record…). Downstream streaming nodes consume these. |
+| `data` | `{"data": <any>}` | A chunk of streamed output (token, frame ref, record…). A node with `for_each: nodes.<this node>.stream` runs once per chunk, as chunks arrive. |
 | `log` | `{"level":"info","message":"…"}` | Log line shown in the run view. |
 | `result` | `{"outputs": {…}}` | Terminal: success. |
 | `error` | `{"error": {…}}` | Terminal: failure. |
@@ -168,7 +169,7 @@ Best-effort cancellation. Returns the job status. Idempotent.
 |---|---|---|
 | `sync` | the outputs | One HTTP call. Suitable for < ~30 s. |
 | `async` | a job id | Polls `GET /jobs/{id}` (or listens to the stream if available) until terminal. Survives platform restarts (Temporal). |
-| `stream` | a job id | Consumes the SSE stream, forwards `data` events to the UI and to downstream streaming nodes, takes `result` as final outputs. |
+| `stream` | a job id | Consumes the SSE stream, forwards `data` events to the nodes that loop over this node's stream (each chunk becomes one item, shown live on the run page), takes `result` as final outputs. |
 
 ---
 
