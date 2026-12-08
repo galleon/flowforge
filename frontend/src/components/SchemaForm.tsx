@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import type { JSONSchema } from "../api";
 import { defaultValue, isArtifact, isRequired, properties, typeLabel, types } from "../lib/schema";
+import { modelKind, useModels } from "../lib/models";
 import { FileInput } from "./Files";
-import { Icon } from "./ui";
+import { HealthDot, Icon } from "./ui";
 
 interface Props {
   schema: JSONSchema | null | undefined;
@@ -68,6 +69,8 @@ function Field(props: {
 
 function Input({ schema, value, onChange, disabled, name }: { schema: JSONSchema; value: any; onChange: (v: any) => void; disabled?: boolean; name: string }) {
   if (isArtifact(schema)) return <FileInput schema={schema} value={value} onChange={onChange} disabled={disabled} />;
+  const mk = modelKind(schema);
+  if (mk) return <ModelSelect kind={mk} value={value} onChange={onChange} disabled={disabled} name={name} />;
   const t = (types(schema) ?? []).filter((x) => x !== "null");
   const kind = t.length === 1 ? t[0] : schema.properties ? "object" : null;
 
@@ -204,5 +207,23 @@ export function SchemaTable({ schema }: { schema: JSONSchema | null | undefined 
         ))}
       </tbody>
     </table>
+  );
+}
+
+/** Pick one of the declared models of a kind (config fields marked x-model). */
+function ModelSelect({ kind, value, onChange, disabled, name }: { kind: string; value: any; onChange: (v: any) => void; disabled?: boolean; name: string }) {
+  const models = useModels();
+  const options = (models ?? []).filter((m) => m.kind === kind);
+  const current = options.find((m) => m.name === value);
+  return (
+    <div className="stack tight">
+      <select value={value ?? ""} disabled={disabled} aria-label={name} onChange={(e) => onChange(e.target.value || undefined)}>
+        <option value="">—</option>
+        {options.map((m) => <option key={m.id} value={m.name}>{m.name} · {m.model}{m.last_health === "down" ? " (down)" : ""}</option>)}
+        {value && !current && models && <option value={value}>{value} (not declared)</option>}
+      </select>
+      {models && !options.length && <span className="field-help">No {kind} model declared yet: an admin adds them on the Models page.</span>}
+      {current && <span className="row small-text muted"><HealthDot health={current.last_health} /> {current.last_health ?? "not checked"}{current.dims ? ` · ${current.dims} dims` : ""}</span>}
+    </div>
   );
 }

@@ -118,3 +118,22 @@ async def test_thread_handler_and_errors():
             await asyncio.sleep(0.02)
         assert a["status"] == "succeeded" and a["outputs"] == {"ok": True}
         assert b["status"] == "failed" and b["error"] == {"code": "boom", "message": "nope", "retryable": True}
+
+
+def test_model_field_and_ctx_model():
+    import pytest
+    from pydantic import BaseModel
+
+    from flowforge_sdk import Context, ServiceError, model_field
+
+    class Config(BaseModel):
+        embedding_model: str | None = model_field("embedding")
+
+    prop = Config.model_json_schema()["properties"]["embedding_model"]
+    assert prop["x-model"] == "embedding"
+    ctx = Context({"models": {"e": {"name": "e", "kind": "embedding", "base_url": "http://x/v1", "model": "m"}}}, None)
+    assert ctx.model("e", "embedding")["model"] == "m"
+    for name, kind, code in ((None, "embedding", "no_model"), ("z", None, "unknown_model"), ("e", "chat", "wrong_model_kind")):
+        with pytest.raises(ServiceError) as e:
+            ctx.model(name, kind)
+        assert e.value.code == code

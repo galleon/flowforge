@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import templates
 from ..db import get_db
 from ..deps import can_edit, current_user, require
-from ..models import Instance, NodeRun, Role, Run, Schedule, Service, User, Workflow, WorkflowVersion
+from ..models import AIModel, Instance, NodeRun, Role, Run, Schedule, Service, User, Workflow, WorkflowVersion
 from ..schemas import (
     DraftOut,
     EvaluateIn,
@@ -53,7 +53,8 @@ async def normalized(db: AsyncSession, graph: Graph) -> tuple[Graph, list[IssueO
     for n in graph.nodes:
         if n.service_id in infos:
             n.service = infos[n.service_id].ref
-    issues = [IssueOut(**i.to_dict()) for i in validate_graph(graph, infos)]
+    models = {m.name: {"kind": m.kind, "last_health": m.last_health} for m in (await db.execute(select(AIModel))).scalars()}
+    issues = [IssueOut(**i.to_dict()) for i in validate_graph(graph, infos, models)]
     return graph, issues
 
 

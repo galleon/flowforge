@@ -255,3 +255,24 @@ are the same; file inputs compare by content (their S3 ETag and size), not by re
 the same bytes uploaded twice hit the cache. Secrets enter the key only as a digest. A node
 whose stream another node consumes cannot be cached (a cached result emits nothing). Release a
 new service version when its behaviour changes: the cache is keyed by version.
+
+## Models
+
+A config field marked `"x-model": "chat"` or `"x-model": "embedding"` (SDK:
+`model_field("embedding")`) holds the **name** of a model declared on the platform (Models
+page). Before each call the platform resolves the names used by the config and sends them in
+the invocation context:
+
+```json
+"context": { "models": { "embedgemma2": {
+  "name": "embedgemma2", "kind": "embedding", "protocol": "openai",
+  "base_url": "http://embedgemma2:8000/v1", "model": "embedgemma2", "api_key": null,
+  "dims": 768, "query_prefix": "task: search result | query: ", "document_prefix": "title: none | text: " } } }
+```
+
+`protocol: openai` means the OpenAI HTTP API (`POST {base_url}/embeddings`,
+`/chat/completions`); `voyage` means Voyage AI. In the SDK, `ctx.model(config.embedding_model,
+"embedding")` returns it (or fails clearly when none is chosen or it is not declared). The key
+is redacted from logs like secrets and stays out of cache keys, which use what the model
+points to (endpoint, model id, prefixes): a name moved to another model is a new call.
+

@@ -41,6 +41,7 @@ async def api(tmp_path):
     adapter_http.MOUNTS["http://bookshelf"] = httpx.ASGITransport(app=load_service("bookshelf").app)
     adapter_http.MOUNTS["http://rag-ingest"] = httpx.ASGITransport(app=load_service("rag", "ingest").app)
     adapter_http.MOUNTS["http://rag-search"] = httpx.ASGITransport(app=load_service("rag", "search").app)
+    adapter_http.MOUNTS["http://docling"] = httpx.ASGITransport(app=load_service("docling").app)
 
     app = create_app()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api") as c:
