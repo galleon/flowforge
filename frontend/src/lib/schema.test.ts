@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseBlock } from "../api";
-import { findArtifacts, compatible, defaultValue, exampleValue, referencedNodes, renameRefs, schemaPaths, typeLabel, uniqueId } from "./schema";
+import { findArtifacts, compatible, nodeOutputSchema, defaultValue, exampleValue, referencedNodes, renameRefs, schemaPaths, typeLabel, uniqueId } from "./schema";
 
 const out = {
   type: "object",
@@ -62,5 +62,12 @@ describe("schema helpers", () => {
   it("parses SSE blocks", () => {
     expect(parseBlock('id: 4\nevent: data\ndata: {"data":{"value":4}}')).toEqual({ id: 4, event: "data", data: { data: { value: 4 } } });
     expect(parseBlock(": keep-alive")).toBeNull();
+  });
+
+  it("types an output from the node's config (x-schema-from-config)", () => {
+    const out = { type: "object", properties: { text: { type: "string" }, data: { "x-schema-from-config": "output_schema" } } };
+    const typed = nodeOutputSchema(out, { output_schema: { type: "object", properties: { answer: { type: "string" } } } });
+    expect(schemaPaths(typed, "o").map((p) => `${p.path}:${typeLabel(p.schema)}`)).toContain("o.data.answer:string");
+    expect(nodeOutputSchema(out, {})).toBe(out);
   });
 });

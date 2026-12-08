@@ -115,6 +115,7 @@ button.danger:hover:not(:disabled) { border-color: var(--err); }
 button.ghost { border-color: transparent; background: transparent; color: var(--muted); }
 button.ghost:hover:not(:disabled) { background: var(--sunken); color: var(--text); border-color: transparent; }
 button.small { height: 26px; padding: 0 8px; font-size: 12px; }
+select.small { height: 26px; padding: 0 6px; font-size: 12px; max-width: 220px; }
 button.icon { width: 28px; height: 28px; padding: 0; }
 
 input, select, textarea {
@@ -380,3 +381,11 @@ td select { width: auto; min-height: 28px; padding: 2px 6px; }
   color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .method.m-get { color: var(--stream); background: color-mix(in srgb, var(--stream) 12%, transparent); }
 .method.m-delete { color: var(--err, #c0392b); background: color-mix(in srgb, var(--err, #c0392b) 12%, transparent); }
+
+/* ------------------------------------------------------------------- templates */
+.mode-switch { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.mode-switch button { height: 20px; padding: 0 7px; border: 0; border-radius: 0; font-size: 11px; background: none; color: var(--muted); }
+.mode-switch button.on { background: var(--accent); color: white; }
+.template-input { width: 100%; resize: vertical; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; }
+.template-preview { white-space: pre-wrap; }
+.ff-node-input .v.tpl { font-style: italic; }

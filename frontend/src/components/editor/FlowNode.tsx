@@ -43,12 +43,13 @@ export const FlowNode = memo(function FlowNode({ data, selected }: NodeProps<FFN
       {inputs.length > 0 && (
         <div className="ff-node-inputs">
           {inputs.map(([name]) => {
-            const expr = n.inputs[name]?.trim();
+            const tpl = n.templates?.[name]?.trim();
+            const expr = tpl ? `“${tpl.replace(/\s+/g, " ")}”` : n.inputs[name]?.trim();
             const req = isRequired(svc?.manifest.input_schema, name);
             return (
               <div key={name} className="ff-node-input">
                 <span className="k">{name}{req && <span className="req">*</span>}</span>
-                <span className={`v ${expr ? "" : req ? "unset missing" : "unset"}`} title={expr}>{expr || "not mapped"}</span>
+                <span className={`v ${expr ? "" : req ? "unset missing" : "unset"} ${tpl ? "tpl" : ""}`} title={tpl ?? expr}>{expr || "not mapped"}</span>
               </div>
             );
           })}

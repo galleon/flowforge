@@ -23,10 +23,14 @@ from typing import Any, Literal
 
 import jmespath
 from jmespath.exceptions import JMESPathError
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .engine.scheduler import stream_source
-from .contract import EMPTY_OBJECT, check_object_schema, is_artifact_schema, secret_fields, validate_instance
+from . import templates as tpl
+from .contract import (EMPTY_OBJECT, check_object_schema, is_artifact_schema, node_output_schema,
+                       schema_fields_from_config, secret_fields, validate_instance)
 
 NODE_ID_PATTERN = r"^[a-z_][a-z0-9_]*$"  # a bare JMESPath identifier: nodes.<id>.outputs…
 CONTEXT_ROOTS = ("params", "nodes", "item", "index")
@@ -47,6 +51,8 @@ class Node(BaseModel):
     label: str = ""
     position: Position = Field(default_factory=Position)
     inputs: dict[str, str] = Field(default_factory=dict, description="input property -> JMESPath expression")
+    templates: dict[str, str] = Field(default_factory=dict,
+                                      description="input property -> text template (Jinja) over the same context")
     config: dict[str, Any] = Field(default_factory=dict, description="non-secret config defaults")
     retries: int = Field(2, ge=0, le=20, description="extra attempts after a retryable failure")
     timeout_s: float | None = Field(None, gt=0, le=7 * 86400, description="limit for one attempt (default: 24 h)")
@@ -342,7 +348,7 @@ def context_schema(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> dict
     nodes = {}
     for n in graph.nodes:
         s = services.get(n.service_id)
-        out = s.output_schema if s else {}
+        out = node_output_schema(s.output_schema, n.config) if s else {}
         if n.for_each.strip():
             out = {"type": "array", "items": out}  # one entry per item
         nodes[n.id] = {"type": "object", "properties": {"outputs": out}}
@@ -532,10 +538,20 @@ def validate_graph(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> list
                 issues.append(Issue("warning", f"'{name}' is not an input of {svc.ref}", n.id, f"inputs.{name}"))
             issues += _check_expression(expr, ctx_schema=node_ctx, target=props.get(name), field=f"inputs.{name}",
                                         loop=bool(n.for_each.strip()), **common)
+        for name, text in n.templates.items():
+            issues += _check_template(name, text, n, props, closed, svc, node_ctx, common)
         for name in svc.input_schema.get("required") or []:
-            if not n.inputs.get(name, "").strip():
+            if not n.inputs.get(name, "").strip() and not n.templates.get(name, "").strip():
                 issues.append(Issue("error", f"required input '{name}' is not mapped", n.id, f"inputs.{name}"))
 
+        for field in sorted(schema_fields_from_config(svc.output_schema)):
+            value = n.config.get(field)
+            if value in (None, {}):
+                continue
+            try:
+                Draft202012Validator.check_schema(value)
+            except SchemaError as e:
+                issues.append(Issue("error", f"config {field}: not a valid JSON Schema: {e.message}", n.id, f"config.{field}"))
         secrets = secret_fields(svc.config_schema)
         for name in sorted(secrets & set(n.config)):
             issues.append(Issue("error", f"'{name}' is a secret: set it on the workflow instance, not in the workflow",
@@ -551,6 +567,36 @@ def validate_graph(graph: Graph, services: dict[uuid.UUID, ServiceInfo]) -> list
     for name, expr in graph.outputs.items():
         issues += _check_expression(expr, ctx_schema=ctx, target=None, allowed_nodes=None,
                                     node_ids=node_ids, node_id=None, field=f"outputs.{name}")
+    return issues
+
+
+def _check_template(name: str, text: str, n: Node, props: dict, closed: bool, svc: ServiceInfo, ctx: dict,
+                    common: dict) -> list[Issue]:
+    issues: list[Issue] = []
+    field = f"inputs.{name}"
+    if not text.strip():
+        return issues
+    if n.inputs.get(name, "").strip():
+        issues.append(Issue("error", f"'{name}' has both an expression and a template: keep one", n.id, field))
+    if name not in props and closed:
+        issues.append(Issue("warning", f"'{name}' is not an input of {svc.ref}", n.id, field))
+    error, refs, unknown = tpl.check(text)
+    if error:
+        return [*issues, Issue("error", f"invalid template: {error}", n.id, field)]
+    for root in sorted(unknown):
+        issues.append(Issue("warning", f"'{root}' is not part of the context (use params, nodes or item); "
+                                       f"it renders as an empty string", n.id, field))
+    seen: set[str] = set()
+    loop = bool(n.for_each.strip())
+    for ref in refs:
+        for i in _check_expression(ref.expression, ctx_schema=ctx, target=None, field=field, loop=loop, **common):
+            if i.message not in seen:
+                seen.add(i.message)
+                issues.append(Issue(i.level, f"{i.message} (template line {ref.line})" if "line" not in i.message
+                                    else i.message, n.id, field))
+    target = props.get(name)
+    if target is not None and not compatible({"type": "string"}, target):
+        issues.append(Issue("warning", f"type mismatch: a template gives a string, expected {_describe(target)}", n.id, field))
     return issues
 
 

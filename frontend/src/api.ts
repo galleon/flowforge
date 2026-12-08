@@ -79,6 +79,8 @@ export interface GraphNode {
   label: string;
   position: { x: number; y: number };
   inputs: Record<string, string>;
+  /** input -> text template (Jinja) over the same context as the expressions. */
+  templates?: Record<string, string>;
   config: Record<string, unknown>;
   retries?: number;
   timeout_s?: number | null;

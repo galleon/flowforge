@@ -14,7 +14,7 @@ import httpx
 from .. import invocation, openapi
 from ..adapters.http import make_client
 from ..adapters import AdapterError, ServiceTarget, adapter_config_schema, adapter_kinds, build_adapter
-from ..contract import Manifest, validate_instance
+from ..contract import Manifest, node_output_schema, validate_instance
 from ..db import get_db
 from ..deps import can_edit, current_user, require
 from ..models import Role, Service, User, Workflow, WorkflowVersion
@@ -314,7 +314,8 @@ async def test_invoke(service_id: uuid.UUID, body: TestInvokeIn, db: AsyncSessio
         raise adapter_error(e)
     ms = int((time.perf_counter() - t0) * 1000)
     outputs = invocation.strip_urls(res.outputs)
-    warnings = validate_instance(s.manifest.get("output_schema"), outputs) if outputs is not None else []
+    out_schema = node_output_schema(s.manifest.get("output_schema"), body.config)
+    warnings = validate_instance(out_schema, outputs) if outputs is not None else []
     warnings += await invocation.check_outputs(outputs, body.inputs, artifacts.get("prefix"))
     return TestInvokeOut(status=res.status, outputs=outputs, job_id=res.job_id, output_warnings=warnings, duration_ms=ms)
 
