@@ -288,6 +288,8 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 
 | `POST /api/workflows/{id}/runs` (`{version?, params}`) | editor+ |
 | `GET /api/runs?workflow_id=&status=`, `GET /api/runs/{id}` (with node states) | viewer+ |
+| `GET /api/metrics/catalog`, `POST /api/metrics/query` (`{metrics, group_by?, by_day?, start, end, tz, workflow_id?, reference_model?, compare?}`) | viewer+ |
+| `GET/PUT/DELETE /api/dashboard` (your Overview layout; DELETE: back to the default) | viewer+ |
 | `GET /api/runs/{id}/events` (SSE: `snapshot`, then `run`, `node`, `logs` changes, `end`) | viewer+ |
 | `POST /api/runs/{id}/cancel` | who started it, workflow owner, admin |
 | `GET /api/instances?workflow_id=`, `GET /api/instances/{id}` (secrets: names only) | viewer+ |
@@ -357,5 +359,9 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
    - ✅ token and cost tracking: services report their model calls, the worker prices them
      (declared models' prices, Claude list prices) and the run page, run lists and API show
      tokens and cost per node and per run
+   - ✅ Overview page: configurable widgets (numbers with trend and change vs the previous
+     period, daily charts split by workflow, model, status or trigger, tables), from a catalogue
+     of platform metrics: runs, success rate, durations, tokens, cost, Claude-equivalent cost and
+     savings; one layout per user
    - 6c MCP in both directions, then an agent node
    - human approval

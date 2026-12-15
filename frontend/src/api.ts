@@ -482,3 +482,76 @@ export function uploadFile(file: File, onProgress?: (fraction: number) => void, 
 export async function artifactLink(ref: ArtifactRef): Promise<string> {
   return (await api.post<{ url: string }>("/artifacts/link", { ref })).url;
 }
+
+// ------------------------------------------------------------------------ overview
+export type MetricUnit = "count" | "ratio" | "seconds" | "tokens" | "usd";
+export type GroupKey = "workflow" | "instance" | "status" | "trigger" | "model";
+
+export interface MetricInfo {
+  key: string;
+  label: string;
+  unit: MetricUnit;
+  description: string;
+  /** Sums across days and groups: can be stacked. */
+  additive: boolean;
+  per_model: boolean;
+  /** null: neither direction is good or bad. */
+  higher_is_better: boolean | null;
+  /** The groups it can be split by. */
+  groups: GroupKey[];
+}
+
+export interface MetricsCatalog {
+  metrics: MetricInfo[];
+  groups: { key: GroupKey; label: string }[];
+  reference_models: { key: string; prices: Record<string, number> }[];
+  default_reference: string;
+  prices_as_of: string;
+  max_days: number;
+}
+
+export interface MetricsQuery {
+  metrics: string[];
+  group_by?: GroupKey | null;
+  by_day?: boolean;
+  start: string;
+  end: string;
+  tz: string;
+  workflow_id?: string | null;
+  reference_model: string;
+  limit?: number;
+  compare?: boolean;
+}
+
+export type MetricValues = Record<string, number | null>;
+
+export interface MetricsResult {
+  start: string;
+  end: string;
+  days: string[] | null;
+  groups: { key: string; label: string; totals: MetricValues }[] | null;
+  rows: { group: string | null; day: string | null; values: MetricValues }[];
+  totals: MetricValues;
+  previous?: MetricValues;
+  previous_window?: { start: string; end: string };
+  unpriced_calls: number;
+  reference_model: string;
+}
+
+export interface Widget {
+  id: string;
+  type: "stat" | "chart" | "table";
+  title?: string | null;
+  metric?: string | null;
+  metrics?: string[] | null;
+  group_by?: GroupKey | null;
+  form?: "columns" | "line" | null;
+  /** Columns of a 4-column grid. */
+  width: number;
+}
+
+export interface Dashboard {
+  settings: { days: number; reference_model: string };
+  widgets: Widget[];
+  is_default: boolean;
+}

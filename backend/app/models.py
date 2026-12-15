@@ -27,6 +27,7 @@ class User(Base):
     hashed_password: Mapped[str] = mapped_column(String(200))
     role: Mapped[Role] = mapped_column(Enum(Role, native_enum=False), default=Role.viewer)
     is_active: Mapped[bool] = mapped_column(default=True)
+    dashboard: Mapped[dict | None] = mapped_column(JSON)  # Overview page layout; None: the default one
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

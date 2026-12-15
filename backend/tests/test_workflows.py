@@ -218,11 +218,12 @@ async def test_migrate_stamps_step1_database(tmp_path):
     db.configure(f"sqlite+aiosqlite:///{tmp_path}/old.db")
     async with db.engine.begin() as conn:
         await conn.run_sync(lambda c: db.Base.metadata.create_all(c, tables=[models.User.__table__, models.Service.__table__]))
+        await conn.exec_driver_sql("ALTER TABLE users DROP COLUMN dashboard")  # added later, by 0013
     await db.migrate()
     async with db.engine.connect() as conn:
         tables = await conn.run_sync(lambda c: set(inspect(c).get_table_names()))
         version = (await conn.exec_driver_sql("select version_num from alembic_version")).scalar_one()
-    assert {"workflows", "workflow_versions"} <= tables and version == "0012"
+    assert {"workflows", "workflow_versions"} <= tables and version == "0013"
     await db.engine.dispose()
 
 

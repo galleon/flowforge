@@ -8,6 +8,7 @@ import { Icon, ToastProvider } from "./components/ui";
 import { Account } from "./pages/Account";
 import { Login } from "./pages/Login";
 import { Models } from "./pages/Models";
+import { Overview } from "./pages/Overview";
 import { Instances } from "./pages/Instances";
 import { InstanceView } from "./pages/InstanceView";
 import { Runs } from "./pages/Runs";
@@ -29,6 +30,7 @@ function Shell() {
         <div className="brand">
           <span className="brand-mark">F</span> Flowforge
         </div>
+        <NavLink to="/overview" className="nav-link"><Icon name="grid" /> Overview</NavLink>
         <NavLink to="/services" className="nav-link"><Icon name="services" /> Services</NavLink>
         <NavLink to="/workflows" className="nav-link"><Icon name="workflows" /> Workflows</NavLink>
         <NavLink to="/instances" className="nav-link"><Icon name="instances" /> Instances</NavLink>
@@ -59,6 +61,7 @@ const router = createBrowserRouter([
     element: <Shell />,
     children: [
       { index: true, element: <Navigate to="/services" replace /> },
+      { path: "/overview", element: <Overview /> },
       { path: "/services", element: <Services /> },
       { path: "/services/:id", element: <ServiceDetail /> },
       { path: "/workflows", element: <Workflows /> },
@@ -70,7 +73,7 @@ const router = createBrowserRouter([
       { path: "/users", element: <Users /> },
       { path: "/models", element: <Models /> },
       { path: "/account", element: <Account /> },
-      { path: "*", element: <Navigate to="/services" replace /> },
+      { path: "*", element: <Navigate to="/overview" replace /> },
     ],
   },
 ]);
