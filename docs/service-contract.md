@@ -268,6 +268,27 @@ requests (sampling, elicitation), resources and prompts, files as tool arguments
 
 ---
 
+### Flowforge as an MCP server
+
+The other direction: `POST /api/mcp` (streamable HTTP, JSON answers, stateless; protocol revisions
+2024-11-05 to 2025-11-25) offers **instances** as tools. On an instance, *Offer as a tool* adds it,
+named `<workflow>__<instance>`:
+
+- arguments: the workflow's parameters, the instance's saved values as defaults (not required);
+  file parameters take `{filename, content_type, content_base64}` (25 MB at most) or a file reference;
+- the call starts a run (trigger `mcp`) and waits for it, up to `FLOWFORGE_MCP_WAIT_S` (240 s); the
+  result's `structuredContent` is `{run_id, status, outputs, error, run_url}`, `isError` when the run
+  did not succeed or the arguments were refused;
+- `get_run {run_id}` returns a run's state later, for runs that outlast the wait.
+
+Clients sign in with `Authorization: Bearer <token>`: a personal API token (`ffk_…`, Account page),
+which also works for the whole REST API. Tools run as that user, who must be an editor or an admin.
+
+```bash
+claude mcp add --transport http flowforge http://<flowforge>:3000/api/mcp \
+  --header "Authorization: Bearer ffk_…"
+```
+
 ## 5. Data mapping between nodes
 
 In a workflow, each input field of a node is filled with a **JMESPath** expression evaluated

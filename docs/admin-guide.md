@@ -192,6 +192,7 @@ Compose they both read `.env`.
 | `FLOWFORGE_TEMPORAL_NAMESPACE` | `default` | Temporal namespace. |
 | `FLOWFORGE_TEMPORAL_TASK_QUEUE` | `flowforge` | Temporal task queue shared by `api` and `worker`. Give each Flowforge installation its own queue if several use one Temporal cluster. |
 | `FLOWFORGE_MODEL_CHECK_INTERVAL_S` | `60` | How often the API checks the declared models, in seconds. |
+| `FLOWFORGE_MCP_WAIT_S` | `240` | How long an MCP tool call waits for its run before answering with the run id (`get_run` then gives the state). |
 | `FLOWFORGE_MODEL_PRICES` | none | Prices of models that are not declared, or that differ from the built-in Claude list prices, as JSON: `{"<model id>": {"input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75}}`, USD per million tokens (see 6.4). Read by the worker. |
 | `FLOWFORGE_CLI_PASSWORD` | none | Password for the `python -m app.cli` commands, so they don't prompt for it (see 5.4). Pass it to one command only; don't keep it in `.env`. |
 

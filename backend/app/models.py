@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid
+from sqlalchemy import false as sa_false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -29,6 +30,23 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(default=True)
     dashboard: Mapped[dict | None] = mapped_column(JSON)  # Overview page layout; None: the default one
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ApiToken(Base):
+    """A personal API token: signs its user in without a password (scripts, MCP clients).
+    Stored as a SHA-256 hash; the token itself is shown once, when created."""
+
+    __tablename__ = "api_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user: Mapped[User] = relationship(lazy="joined")
+    name: Mapped[str] = mapped_column(String(100))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    prefix: Mapped[str] = mapped_column(String(16))  # first characters, to recognise it in a list
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Service(Base):
@@ -116,6 +134,8 @@ class Instance(Base):
     # Webhook trigger: SHA-256 of the secret token in its URL (the token itself is shown once).
     webhook_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     webhook_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Offered as a tool by Flowforge's MCP server (/api/mcp), to signed-in editors.
+    mcp_enabled: Mapped[bool] = mapped_column(default=False, server_default=sa_false())
     owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     owner: Mapped[User | None] = relationship(lazy="joined")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

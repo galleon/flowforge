@@ -10,7 +10,7 @@ from . import db, events
 from .config import get_settings
 from .models import Role, User
 from . import model_registry
-from .routers import (artifacts, auth, hooks, instances, metrics, models, runs, schedules, services,
+from .routers import (artifacts, auth, hooks, instances, mcp, metrics, models, runs, schedules, services, tokens,
                       users, workflows)
 from .security import hash_password
 from .storage import StorageError, get_storage
@@ -66,6 +66,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"], allow_headers=["*"],
     )
     for r in (auth.router, users.router, services.router, workflows.router, artifacts.router, runs.router, instances.router, schedules.router, models.router, metrics.router,
+              mcp.router, tokens.router,
               hooks.router):
         app.include_router(r, prefix="/api")
 

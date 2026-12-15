@@ -309,7 +309,7 @@ class RunSummary(BaseModel):
     instance_id: uuid.UUID | None = None
     instance_name: str | None = None
     schedule_id: uuid.UUID | None = None
-    trigger: str = Field("manual", description="What started the run: manual, schedule or webhook")
+    trigger: str = Field("manual", description="What started the run: manual, schedule, webhook or mcp")
     usage: UsageOut | None = Field(None, description="Tokens and cost of the run's model calls")
     status: str
     created_by_email: str | None
@@ -350,6 +350,7 @@ class InstanceUpdate(BaseModel):
     config: dict[str, dict[str, Any]] | None = None
     secrets: dict[str, dict[str, str | None]] | None = Field(
         None, description="A string sets a secret, null removes it; fields not listed keep their value")
+    mcp_enabled: bool | None = Field(None, description="Offer it as a tool of Flowforge's MCP server")
 
 
 class InstanceOut(BaseModel):
@@ -368,6 +369,8 @@ class InstanceOut(BaseModel):
     can_edit: bool
     issues: list[IssueOut]
     webhook: bool = Field(False, description="A webhook URL starts runs of this instance")
+    mcp_enabled: bool = Field(False, description="Offered as a tool by Flowforge's MCP server (/api/mcp)")
+    mcp_tool: str | None = Field(None, description="Its tool name there")
     webhook_created_at: datetime | None = None
     created_at: datetime
     updated_at: datetime

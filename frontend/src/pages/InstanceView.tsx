@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { atLeast, useAuth } from "../auth";
 import { RunDialog } from "../components/RunDialog";
 import { Schedules } from "../components/Schedules";
+import { McpTool } from "../components/McpTool";
 import { Webhook } from "../components/Webhook";
 import { JsonInput, SchemaForm } from "../components/SchemaForm";
 import { Dialog, duration, Empty, ErrorText, Icon, StatusBadge, timeAgo, UsageText, useLoad, useToast } from "../components/ui";
@@ -191,6 +192,7 @@ export function InstanceView() {
       <Webhook inst={inst} editable={editable} params={graph?.params_schema}
         onChange={(i) => { setInst(i); }} />
 
+      <McpTool inst={inst} editable={editable} onChange={setInst} />
 
       <section className="panel pad stack">
         <div className="stack tight">
@@ -283,7 +285,7 @@ export function InstanceView() {
 /** What started a run. */
 function Trigger({ run }: { run: RunSummary }) {
   const t = run.trigger ?? (run.schedule_id ? "schedule" : "manual");
-  const icon = t === "schedule" ? "clock" : t === "webhook" ? "link" : "play";
+  const icon = t === "schedule" ? "clock" : t === "webhook" || t === "mcp" ? "link" : "play";
   return <span className="trigger"><Icon name={icon} size={12} /> {t}</span>;
 }
 

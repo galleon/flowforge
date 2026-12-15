@@ -191,7 +191,7 @@ export interface RunSummary {
   instance_id: string | null;
   instance_name: string | null;
   schedule_id: string | null;
-  trigger?: "manual" | "schedule" | "webhook";
+  trigger?: "manual" | "schedule" | "webhook" | "mcp";
   /** Model calls of the run: tokens and cost. */
   usage?: Usage | null;
   status: RunStatus;
@@ -276,6 +276,9 @@ export interface Instance {
   /** A webhook URL starts runs of this instance (the URL itself is shown only when made). */
   webhook: boolean;
   webhook_created_at: string | null;
+  /** Offered as a tool by Flowforge's MCP server. */
+  mcp_enabled: boolean;
+  mcp_tool: string | null;
   created_at: string;
   updated_at: string;
 }

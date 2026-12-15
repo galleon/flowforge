@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import api_tokens
 from .db import get_db
 from .models import Role, User
 from .security import decode_access_token
@@ -22,6 +23,11 @@ async def current_user(
     unauthorized = HTTPException(status.HTTP_401_UNAUTHORIZED, "not authenticated", headers={"WWW-Authenticate": "Bearer"})
     if creds is None:
         raise unauthorized
+    if creds.credentials.startswith(api_tokens.PREFIX):
+        user = await api_tokens.user_for(db, creds.credentials)
+        if user is None:
+            raise unauthorized
+        return user
     try:
         payload = decode_access_token(creds.credentials)
         user_id = uuid.UUID(payload["sub"])

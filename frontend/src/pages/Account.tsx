@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { api } from "../api";
 import { useAuth } from "../auth";
-import { ErrorText, useToast } from "../components/ui";
+import { ErrorText, timeAgo, useLoad, useToast } from "../components/ui";
+
+interface ApiToken { id: string; name: string; prefix: string; created_at: string; last_used_at: string | null; expires_at: string | null }
 
 export function Account() {
   const { user } = useAuth();
@@ -43,6 +45,78 @@ export function Account() {
           <div><button className="primary">Change password</button></div>
         </div>
       </form>
+      <ApiTokens />
     </div>
+  );
+}
+
+function ApiTokens() {
+  const toast = useToast();
+  const { data, error, reload } = useLoad(() => api.get<ApiToken[]>("/me/tokens"), []);
+  const [name, setName] = useState("");
+  const [days, setDays] = useState("");
+  const [created, setCreated] = useState<{ name: string; token: string } | null>(null);
+  const [err, setErr] = useState<unknown>();
+
+  const create = async (e: FormEvent) => {
+    e.preventDefault();
+    setErr(undefined);
+    try {
+      const t = await api.post<ApiToken & { token: string }>("/me/tokens", { name, expires_in_days: days ? Number(days) : null });
+      setCreated({ name: t.name, token: t.token });
+      setName("");
+      reload();
+    } catch (x) {
+      setErr(x);
+    }
+  };
+  const revoke = async (t: ApiToken) => {
+    if (!confirm(`Revoke "${t.name}"? Clients using it are signed out at once.`)) return;
+    try { await api.del(`/me/tokens/${t.id}`); reload(); } catch (x) { toast((x as Error).message, "error"); }
+  };
+
+  return (
+    <section className="panel" style={{ marginTop: 16 }}>
+      <div className="panel-head"><h2>API tokens</h2></div>
+      <div className="panel-body stack">
+        <p className="muted small-text">
+          Sign in from scripts and MCP clients (Claude Code, Claude Desktop…) without your password:
+          <code> Authorization: Bearer ffk_…</code>. A token acts as you, with your role. Revoke it when it is no longer used.
+        </p>
+        {created && (
+          <div className="stack tight">
+            <p className="notice">Copy the token for "{created.name}" now: it is not shown again.</p>
+            <div className="row">
+              <code className="small-text" style={{ wordBreak: "break-all" }}>{created.token}</code>
+              <button className="ghost small" onClick={() => navigator.clipboard?.writeText(created.token).then(() => toast("Copied"), () => {})}>Copy</button>
+            </div>
+          </div>
+        )}
+        <ErrorText error={error ?? err} />
+        {!!data?.length && (
+          <table>
+            <thead><tr><th>Name</th><th>Token</th><th>Last used</th><th>Expires</th><th /></tr></thead>
+            <tbody>
+              {data.map((t) => (
+                <tr key={t.id}>
+                  <td>{t.name}</td>
+                  <td><code className="small-text">{t.prefix}…</code></td>
+                  <td className="muted">{t.last_used_at ? timeAgo(t.last_used_at) : "never"}</td>
+                  <td className="muted">{t.expires_at ? new Date(t.expires_at).toLocaleDateString() : "never"}</td>
+                  <td style={{ textAlign: "right" }}><button className="ghost small danger" onClick={() => revoke(t)}>Revoke</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <form className="row" onSubmit={create} style={{ flexWrap: "wrap" }}>
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="What for, e.g. Claude Code on my laptop" required maxLength={100} style={{ flex: "1 1 220px" }} />
+          <select value={days} onChange={(e) => setDays(e.target.value)} aria-label="Expires" style={{ width: "auto" }}>
+            <option value="">Never expires</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option>
+          </select>
+          <button className="primary">Create token</button>
+        </form>
+      </div>
+    </section>
   );
 }

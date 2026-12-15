@@ -14,7 +14,7 @@ from ..schemas import InstanceCreate, InstanceOut, InstanceRunIn, InstanceUpdate
 from ..security import encrypt_secret
 from ..settings_check import check_settings
 from ..workflow import Graph
-from . import hooks, schedules
+from . import hooks, mcp, schedules
 from .runs import launch
 from .workflows import get_workflow, service_infos
 
@@ -47,6 +47,7 @@ async def _out(db: AsyncSession, inst: Instance, user: User) -> InstanceOut:
         owner_email=inst.owner.email if inst.owner else None,
         can_edit=user.role != Role.viewer and can_edit(user, inst.owner_id),
         issues=[i.to_dict() for i in issues], webhook=inst.webhook_hash is not None,
+        mcp_enabled=bool(inst.mcp_enabled), mcp_tool=mcp.tool_name(inst.workflow.name, inst.name),
         webhook_created_at=inst.webhook_created_at, created_at=inst.created_at, updated_at=inst.updated_at)
 
 
@@ -135,6 +136,8 @@ async def update_instance(instance_id: uuid.UUID, body: InstanceUpdate, db: Asyn
         inst.version = body.version
     if body.params is not None:
         inst.params = body.params
+    if body.mcp_enabled is not None:
+        inst.mcp_enabled = body.mcp_enabled
     if body.config is not None:
         inst.config = _clean(body.config)
     if body.secrets is not None:

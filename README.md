@@ -290,6 +290,8 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 | `GET /api/runs?workflow_id=&status=`, `GET /api/runs/{id}` (with node states) | viewer+ |
 | `GET /api/metrics/catalog`, `POST /api/metrics/query` (`{metrics, group_by?, by_day?, start, end, tz, workflow_id?, reference_model?, compare?}`) | viewer+ |
 | `GET/PUT/DELETE /api/dashboard` (your Overview layout; DELETE: back to the default) | viewer+ |
+| `GET/POST /api/me/tokens`, `DELETE /api/me/tokens/{id}` (personal API tokens `ffk_…`, usable as `Bearer` everywhere) | viewer+ |
+| `POST /api/mcp` (MCP server: instances offered as tools, plus `get_run`) | editor+ to call |
 | `GET /api/runs/{id}/events` (SSE: `snapshot`, then `run`, `node`, `logs` changes, `end`) | viewer+ |
 | `POST /api/runs/{id}/cancel` | who started it, workflow owner, admin |
 | `GET /api/instances?workflow_id=`, `GET /api/instances/{id}` (secrets: names only) | viewer+ |
