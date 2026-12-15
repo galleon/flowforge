@@ -89,6 +89,11 @@ It reads the Flowforge admin sign-in from the repository's `.env` and the MCP to
 webhook URL and saves it in `flowforge/.webhook`. Re-run it whenever the laptop's address changes:
 it re-points the Odoo tools and makes a new webhook URL (`--keep-webhook` keeps the current one).
 
+Odoo on the same machine as Flowforge works too: the two stay separate compose projects (no shared
+network, database or volume), and Flowforge reaches the gateway through the host, as
+`--mcp-url http://host.docker.internal:8070/mcp` (set `ODOO_PUBLIC_URL` to the machine's LAN address
+so the bill links open in a browser).
+
 ## 3. Run the demo
 
 ```bash
