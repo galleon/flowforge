@@ -42,6 +42,7 @@ Flowforge runs as a set of containers described in `docker-compose.yml`.
 |---|---|---|---|
 | `llm` | LLM node: Claude, or a declared chat model | 8106 | none |
 | `extract` | Fields from a document as JSON matching a schema set on the node (Docling, then a declared chat model) | 8110 | none |
+| `agent` | Agent node: Claude or a declared chat model calling registered services as tools | 8111 | none |
 | `rag-ingest`, `rag-search` | Add documents to, and search, vector collections | 8107, 8108 | none |
 | `vectordb` | Vector store for the RAG services (PostgreSQL + pgvector) | none | `vectordata` |
 | `text-stats`, `slow-counter`, `gzip-file`, `keyed-greeter`, `bookshelf` | Demo services | 8101 to 8105 | none |
@@ -192,6 +193,8 @@ Compose they both read `.env`.
 | `FLOWFORGE_TEMPORAL_NAMESPACE` | `default` | Temporal namespace. |
 | `FLOWFORGE_TEMPORAL_TASK_QUEUE` | `flowforge` | Temporal task queue shared by `api` and `worker`. Give each Flowforge installation its own queue if several use one Temporal cluster. |
 | `FLOWFORGE_MODEL_CHECK_INTERVAL_S` | `60` | How often the API checks the declared models, in seconds. |
+| `FLOWFORGE_INTERNAL_API_URL` | `http://api:8000` | The API as service containers reach it: agent nodes call their tools back there. |
+| `FLOWFORGE_AGENT_TOOLS_TTL_S` | `3600` | How long an agent node may call its tools (lifetime of its tool token), in seconds. |
 | `FLOWFORGE_MCP_WAIT_S` | `240` | How long an MCP tool call waits for its run before answering with the run id (`get_run` then gives the state). |
 | `FLOWFORGE_MODEL_PRICES` | none | Prices of models that are not declared, or that differ from the built-in Claude list prices, as JSON: `{"<model id>": {"input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75}}`, USD per million tokens (see 6.4). Read by the worker. |
 | `FLOWFORGE_CLI_PASSWORD` | none | Password for the `python -m app.cli` commands, so they don't prompt for it (see 5.4). Pass it to one command only; don't keep it in `.env`. |
@@ -214,7 +217,7 @@ inside the database first (see 10), then update `.env`.
 
 | Variable | Default | Used by | Description |
 |---|---|---|---|
-| `ANTHROPIC_API_KEY` | empty | `llm` | Claude API key used when a workflow instance gives none (its `api_key` secret). Leave empty to require a key per instance. |
+| `ANTHROPIC_API_KEY` | empty | `llm`, `agent` | Claude API key used when a workflow instance gives none (its `api_key` secret). Leave empty to require a key per instance. |
 | `GREETER_API_KEY` | `open-sesame-1234` | `keyed-greeter` (demo) | The key that demo service expects. |
 | `BOOKSHELF_API_KEY` | `shelf-key-42` | `bookshelf` (demo) | The key that demo REST API expects. |
 
@@ -252,7 +255,7 @@ Set in `docker-compose.yml`; listed here for when you run services elsewhere.
 | `SERVICE_TOKEN` | services built with the Flowforge SDK | When set, the service requires `Authorization: Bearer <token>`. Give the same token when registering the service in Flowforge. |
 | `RAG_DATABASE_URL` | `rag-ingest`, `rag-search` | Vector store (`postgresql://user:password@host:5432/db`, pgvector installed or installable). Empty: an in-memory store, lost on restart (tests only). |
 | `DOCLING_URL` | `docling-convert`, `extract` | Address of docling-serve (default `http://docling:5001`). |
-| `ANTHROPIC_API_KEY` | `llm` | See 4.2. |
+| `ANTHROPIC_API_KEY` | `llm`, `agent` | See 4.2. |
 
 The web app (`ui`) has no variables: it calls the API on its own origin, under `/api/`.
 
@@ -407,7 +410,7 @@ entry point, behind HTTPS:
 | 3000 | `ui`: web app and `/api/` | Keep, behind a TLS reverse proxy |
 | 8000 | `api` directly | Close (the `ui` container already forwards `/api/`) |
 | 8233 | Temporal web UI: **no authentication**, shows workflow data | Close, or restrict to administrators |
-| 8101 to 8110 | Services, directly | Close: the worker reaches them on the compose network |
+| 8101 to 8111 | Services, directly | Close: the worker reaches them on the compose network |
 
 To close a port, delete its `ports:` lines in `docker-compose.yml`, or bind it to the loopback
 interface (`"127.0.0.1:8233:8233"`) and reach it through an SSH tunnel.

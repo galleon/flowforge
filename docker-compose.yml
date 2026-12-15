@@ -143,6 +143,18 @@ services:
     ports:
       - "8106:8000"
 
+  # Agent node: Claude or a declared chat model calling registered services as tools, through
+  # the platform (it calls the API back at FLOWFORGE_INTERNAL_API_URL, http://api:8000 here).
+  agent:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args: { SERVICE: agent }
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ports:
+      - "8111:8000"
+
   # Fields from documents as JSON matching a schema set on the node: Docling (profile `docling`)
   # converts the file, a declared chat model (e.g. gemma4) fills the schema. Text needs no Docling.
   extract:

@@ -289,6 +289,26 @@ claude mcp add --transport http flowforge http://<flowforge>:3000/api/mcp \
   --header "Authorization: Bearer ffk_…"
 ```
 
+### Agent tools
+
+A config field marked `"x-services": true` (an array of service names, `name` or `name@version`)
+lists services an agent may call while it runs. The worker resolves them and sends
+`context.tools`:
+
+```json
+"tools": { "url": "http://api:8000/api/tools/call", "token": "eyJ…",
+           "list": [ { "name": "odoo_search_records", "service": "odoo.search_records@0.9.0",
+                       "description": "…", "input_schema": { … } } ] }
+```
+
+The service calls a tool with `POST {url}`, `Authorization: Bearer {token}`,
+`{"tool": "<name>", "inputs": {…}}`. The platform checks the inputs against the tool's schema,
+signs file URLs, invokes the service through its adapter (REST and MCP services included), waits
+for its job, and answers `{"outputs": {…}, "usage": […]}` or `{"error": {code, message}}`, which
+the agent should hand back to its model rather than fail. The token is valid for this run and
+node, for these services only, for `FLOWFORGE_AGENT_TOOLS_TTL_S` (1 h); the platform redacts it
+from logs. In the SDK: `ctx.tools`. The `agent` service is the reference implementation.
+
 ## 5. Data mapping between nodes
 
 In a workflow, each input field of a node is filled with a **JMESPath** expression evaluated

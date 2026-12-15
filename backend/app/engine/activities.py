@@ -19,7 +19,7 @@ from sqlalchemy import select, update
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from .. import db, events, invocation, model_registry, templates
+from .. import agent_tools, db, events, invocation, model_registry, templates
 from .. import usage as usage_mod
 from ..models import AIModel
 from ..adapters import AdapterError
@@ -480,7 +480,14 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
             service_id, service_ref = service.id, f"{service.name}@{service.version}"
         secrets = await _secrets(run_id, node_id)
         models = await model_registry.resolve(manifest.get("config_schema"), {**(node.get("config") or {}), **secrets})
-        progress.redact = Redactor(list(secrets.values()) + [m["api_key"] for m in models.values() if m.get("api_key")])
+        try:
+            async with db.SessionLocal() as s:
+                tools = await agent_tools.for_call(s, manifest.get("config_schema"), {**(node.get("config") or {}), **secrets},
+                                                   run_id, node_id, key)
+        except agent_tools.ToolsError as e:
+            raise _fail(str(e), "invalid_config", False) from e
+        progress.redact = Redactor(list(secrets.values()) + [m["api_key"] for m in models.values() if m.get("api_key")]
+                                   + ([tools["token"]] if tools else []))
         if info.attempt > 1:
             await progress.resume(info.attempt)
 
@@ -509,6 +516,8 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
         call_ctx = {"run_id": run_id, "node_id": node_id, "attempt": info.attempt, "artifacts": artifacts}
         if models:
             call_ctx["models"] = models
+        if tools:
+            call_ctx["tools"] = tools
 
         job_id = await _resumable_job(adapter, run_id, node_id, key, hb_details["job_id"], info.attempt)
         if job_id:

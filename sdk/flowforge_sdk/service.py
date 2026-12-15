@@ -161,6 +161,9 @@ class Context:
         #: Declared models named in the config (x-model fields), resolved by the platform:
         #: name -> {kind, protocol, base_url, model, api_key, dims, query_prefix, document_prefix}.
         self.models: dict = payload.get("models") or {}
+        #: Agent tools (a config field marked x-services): {url, token, list: [{name, service,
+        #: description, input_schema}]}. Call one with POST url, Bearer token, {tool, inputs}.
+        self.tools: dict = payload.get("tools") or {}
         self.raw: dict = payload
         self._job = job
         self._usage: list[dict] = job.usage if job else []

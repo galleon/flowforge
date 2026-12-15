@@ -146,6 +146,8 @@ app = svc.app        # uvicorn mymodule:app
 - `mode="async"` or `"stream"`: `invoke` returns a job. Use `ctx.progress(0.4, "msg")`,
   `ctx.emit(chunk)` (stream), `ctx.log("…")` and `ctx.cancelled` / `ctx.check_cancelled()`.
 - Raise `ServiceError(message, code=…, retryable=True)` for structured errors.
+- An agent? Mark a config field `x-services` (a list of service names): `ctx.tools` gives the tools
+  and how to call them through the platform ([contract](docs/service-contract.md#agent-tools)).
 - Calling a model? Report each call with `ctx.usage(model, input_tokens, output_tokens, …)`
   (`declared=` the declared model's name): runs show their tokens and cost
   ([contract §2.7](docs/service-contract.md#27-usage-tokens-and-cost)).
@@ -292,6 +294,7 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 | `GET/PUT/DELETE /api/dashboard` (your Overview layout; DELETE: back to the default) | viewer+ |
 | `GET/POST /api/me/tokens`, `DELETE /api/me/tokens/{id}` (personal API tokens `ffk_…`, usable as `Bearer` everywhere) | viewer+ |
 | `POST /api/mcp` (MCP server: instances offered as tools, plus `get_run`) | editor+ to call |
+| `POST /api/tools/call` (agent nodes call their tools; tool token from `context.tools`) | tool token |
 | `GET /api/runs/{id}/events` (SSE: `snapshot`, then `run`, `node`, `logs` changes, `end`) | viewer+ |
 | `POST /api/runs/{id}/cancel` | who started it, workflow owner, admin |
 | `GET /api/instances?workflow_id=`, `GET /api/instances/{id}` (secrets: names only) | viewer+ |
@@ -365,5 +368,8 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
      period, daily charts split by workflow, model, status or trigger, tables), from a catalogue
      of platform metrics: runs, success rate, durations, tokens, cost, Claude-equivalent cost and
      savings; one layout per user
-   - 6c MCP in both directions, then an agent node
+   - ✅ MCP in both directions: Flowforge is an MCP server too (`/api/mcp`): instances offered as
+     tools, files inline, personal API tokens; the `agent` node: Claude or a declared chat model
+     (gemma4) calling registered services as tools through the platform (REST and MCP ones
+     included), typed final answer, tools' tokens counted in the node's usage
    - human approval

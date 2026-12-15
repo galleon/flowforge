@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     temporal_namespace: str = "default"
     temporal_task_queue: str = "flowforge"
 
+    # The API as services reach it, to call back (agent nodes calling their tools).
+    internal_api_url: str = "http://api:8000"
+    # How long an agent node may call its tools, in seconds (the lifetime of its tool token).
+    agent_tools_ttl_s: int = 3600
+
 
 @lru_cache
 def get_settings() -> Settings:

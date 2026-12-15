@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { JSONSchema } from "../api";
 import { defaultValue, isArtifact, isRequired, properties, typeLabel, types } from "../lib/schema";
 import { modelKind, useModels } from "../lib/models";
+import { isServiceList, useServices } from "../lib/services";
 import { FileInput } from "./Files";
 import { HealthDot, Icon } from "./ui";
 
@@ -69,6 +70,7 @@ function Field(props: {
 
 function Input({ schema, value, onChange, disabled, name }: { schema: JSONSchema; value: any; onChange: (v: any) => void; disabled?: boolean; name: string }) {
   if (isArtifact(schema)) return <FileInput schema={schema} value={value} onChange={onChange} disabled={disabled} />;
+  if (isServiceList(schema)) return <ServicePicker value={value} onChange={onChange} disabled={disabled} name={name} />;
   const mk = modelKind(schema);
   if (mk) return <ModelSelect kind={mk} value={value} onChange={onChange} disabled={disabled} name={name} fallback={schema.default} />;
   const t = (types(schema) ?? []).filter((x) => x !== "null");
@@ -227,6 +229,41 @@ export function SchemaTable({ schema }: { schema: JSONSchema | null | undefined 
         ))}
       </tbody>
     </table>
+  );
+}
+
+/** Pick the services an agent may call (config fields marked x-services): names, newest version. */
+function ServicePicker({ value, onChange, disabled, name }: {
+  value: any; onChange: (v: any) => void; disabled?: boolean; name: string;
+}) {
+  const services = useServices();
+  const chosen: string[] = Array.isArray(value) ? value : [];
+  const byName = new Map<string, { title: string; description: string; count: number }>();
+  for (const s of services ?? []) {
+    const e = byName.get(s.name);
+    byName.set(s.name, { title: s.title, description: s.description, count: (e?.count ?? 0) + 1 });
+  }
+  const names = [...byName.keys()].filter((n) => n !== "agent" && !chosen.includes(n)).sort();
+  const set = (next: string[]) => onChange(next.length ? next : undefined);
+  return (
+    <div className="stack tight">
+      {chosen.length > 0 && (
+        <div className="chips">
+          {chosen.map((n) => (
+            <span key={n} className="chip" title={byName.get(n.split("@")[0])?.description}>
+              <code>{n}</code>{services && !byName.has(n.split("@")[0]) && <span className="error-text"> (not registered)</span>}
+              {!disabled && <button type="button" className="ghost small" aria-label={`Remove ${n}`} onClick={() => set(chosen.filter((x) => x !== n))}><Icon name="x" size={11} /></button>}
+            </span>
+          ))}
+        </div>
+      )}
+      {!disabled && (
+        <select value="" aria-label={`Add to ${name}`} onChange={(e) => e.target.value && set([...chosen, e.target.value])}>
+          <option value="">{chosen.length ? "Add a tool…" : "Choose the tools…"}</option>
+          {names.map((n) => <option key={n} value={n}>{n} · {byName.get(n)!.title}</option>)}
+        </select>
+      )}
+    </div>
   );
 }
 
