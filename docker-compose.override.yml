@@ -1,0 +1,16 @@
+# Local overrides for this DGX Spark (GB10, sm_121, 99 KiB shared memory per block).
+#
+# embedgemma2: on nvcr.io/nvidia/vllm:26.11-py3, the Triton encoder prefill kernel picks 128-wide
+# tiles for EmbeddingGemma's 256-wide heads in bf16 and needs 160 KiB of shared memory:
+#   OutOfResources: out of resource: shared memory, Required: 163840, Hardware limit: 101376
+# Fixed upstream in vllm-project/vllm#60942 (commit fe77d09), not yet in the NGC image, so the
+# patched file is bind-mounted over the image's copy (see docker/vllm-patches/).
+# Drop this mount once an NGC tag ships the fix: check that
+#   grep _fit_block_to_shared_memory .../vllm/v1/attention/ops/triton_prefill_attention.py
+# matches inside the new image.
+# (Other encoder backends fail on this model too: FLASH_ATTN rejects head size 256,
+# FLEX_ATTENTION breaks under CUDA graphs, --dtype float32 still needs 132 KiB.)
+services:
+  embedgemma2:
+    volumes:
+      - ./docker/vllm-patches/triton_prefill_attention.py:/usr/local/lib/python3.12/dist-packages/vllm/v1/attention/ops/triton_prefill_attention.py:ro
