@@ -238,6 +238,8 @@ async def _claude(inputs: Inputs, config: Config, schema: dict | None, ctx: Cont
     usage = Usage(input_tokens=u.input_tokens or 0, output_tokens=u.output_tokens or 0,
                   cache_read_input_tokens=getattr(u, "cache_read_input_tokens", None) or 0,
                   cache_creation_input_tokens=getattr(u, "cache_creation_input_tokens", None) or 0)
+    ctx.usage(final.model, usage.input_tokens, usage.output_tokens, cache_read_tokens=usage.cache_read_input_tokens,
+              cache_write_tokens=usage.cache_creation_input_tokens)
     ctx.log(f"{final.model}: {usage.input_tokens} tokens in, {usage.output_tokens} out, stop: {final.stop_reason}")
     if final.model != config.model:
         ctx.log(f"{config.model} declined; {final.model} answered", "warning")
@@ -309,9 +311,13 @@ async def _declared_model(m: dict, inputs: Inputs, config: Config, schema: dict 
                             ctx.emit({"text": piece})
                         finish = ch.get("finish_reason") or finish
                     if u := chunk.get("usage"):
-                        usage = Usage(input_tokens=u.get("prompt_tokens") or 0, output_tokens=u.get("completion_tokens") or 0)
+                        cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+                        usage = Usage(input_tokens=max(0, (u.get("prompt_tokens") or 0) - cached),
+                                      output_tokens=u.get("completion_tokens") or 0, cache_read_input_tokens=cached)
     except httpx.HTTPError as e:
         raise ServiceError(f"cannot reach {m['name']} at {m['base_url']}: {e}", "unreachable", retryable=True) from e
+    ctx.usage(model, usage.input_tokens, usage.output_tokens, cache_read_tokens=usage.cache_read_input_tokens,
+              declared=m["name"])
     stop = FINISH.get(finish, finish or "end_turn")
     ctx.log(f"{model}: {usage.input_tokens} tokens in, {usage.output_tokens} out, stop: {stop}")
     return "".join(text), model, stop, usage

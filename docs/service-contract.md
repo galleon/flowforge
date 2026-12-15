@@ -129,15 +129,17 @@ Returns the manifest. Used by the platform to import and refresh a service.
   { "status": "failed", "error": { "code": "invalid_input", "message": "…", "retryable": false } }
   ```
   `retryable: true` tells the engine it may retry (timeouts, overload, transient failures).
+- Both may carry a `usage` list, the model calls made (§2.7); an error lists the calls made before
+  it failed.
 
 ### 2.3 `GET /jobs/{job_id}`
 
 ```json
 { "job_id": "4e1f…", "status": "running", "progress": 0.42, "message": "frame 42/100",
-  "outputs": null, "error": null }
+  "outputs": null, "error": null, "usage": [] }
 ```
 `status` ∈ `queued | running | succeeded | failed | cancelled`. `outputs` is set when
-`succeeded`; `error` when `failed`.
+`succeeded`; `error` when `failed`. `usage` (optional): every model call of the job so far (§2.7).
 
 ### 2.4 `GET /jobs/{job_id}/stream` (Server-Sent Events)
 
@@ -149,8 +151,9 @@ incremental `id` so a client can resume with `Last-Event-ID` (or `?from=<id>`).
 | `progress` | `{"progress":0.5,"message":"…"}` | Progress update. |
 | `data` | `{"data": <any>}` | A chunk of streamed output (token, frame ref, record…). A node with `for_each: nodes.<this node>.stream` runs once per chunk, as chunks arrive. |
 | `log` | `{"level":"info","message":"…"}` | Log line shown in the run view. |
-| `result` | `{"outputs": {…}}` | Terminal: success. |
-| `error` | `{"error": {…}}` | Terminal: failure. |
+| `usage` | `{"usage": {…}}` | One model call (§2.7), as it ends: the run view counts it at once. |
+| `result` | `{"outputs": {…}, "usage": […]}` | Terminal: success. `usage` (optional): every call of the job. |
+| `error` | `{"error": {…}, "usage": […]}` | Terminal: failure. |
 | `cancelled` | `{}` | Terminal: cancelled. |
 
 The stream closes after a terminal event.
@@ -160,6 +163,36 @@ Best-effort cancellation. Returns the job status. Idempotent.
 
 ### 2.6 `GET /health`
 `200 {"status":"ok"}` when the service can accept work.
+
+### 2.7 Usage: tokens and cost
+
+A service that calls models reports each call, so the platform can show the tokens and cost of
+every node and run. One entry per call:
+
+```json
+{ "model": "claude-opus-5-5", "declared": null, "input_tokens": 1200, "output_tokens": 350,
+  "cache_read_tokens": 0, "cache_write_tokens": 0, "cost_usd": null }
+```
+
+- `model`: the model id that answered; `declared`: the declared model's name (§Models) when the
+  call used one, so the platform prices it with that model's prices.
+- `input_tokens` counts **uncached** input only; prompt-cache reads and writes go in their own
+  fields. (An OpenAI-compatible server's `prompt_tokens` includes its `cached_tokens`: subtract them.)
+- `cost_usd`: only when the service knows the actual cost; the platform prices the other calls.
+
+Where it goes: in the `usage` list of a sync answer or an error body; in the job status (all calls
+so far); as a `usage` event per call on the stream, and again as the full list in `result` /
+`error`. The full lists win over the events, and a job followed again after a worker restart is
+counted once. All optional: a service that reports nothing simply shows no usage.
+
+The worker prices each call when it records it, so a run keeps the prices of its day, in this
+order: the declared model's prices (Models page), `FLOWFORGE_MODEL_PRICES`, then the built-in
+Claude list prices. A call priced by none of them counts its tokens and is marked *unpriced*.
+Every attempt counts, failed ones included; a node served from the cache makes no call.
+In the API, nodes and runs have a `usage` summary: totals and a `by_model` breakdown.
+
+SDK: `ctx.usage(model, input_tokens, output_tokens, cache_read_tokens=…, cache_write_tokens=…,
+declared=…, cost_usd=…)`, in any mode.
 
 ---
 

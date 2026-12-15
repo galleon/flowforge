@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, TERMINAL, type RunSummary, type WorkflowSummary } from "../api";
-import { duration, Empty, ErrorText, Icon, StatusBadge, timeAgo, useLoad } from "../components/ui";
+import { duration, Empty, ErrorText, Icon, StatusBadge, timeAgo, UsageText, useLoad } from "../components/ui";
 
 export function Runs() {
   const navigate = useNavigate();
@@ -53,7 +53,7 @@ export function Runs() {
       ) : (
         <div className="panel" style={{ overflowX: "auto" }}>
           <table>
-            <thead><tr><th>Workflow</th><th>Instance</th><th>Status</th><th>Started</th><th>Duration</th><th>By</th></tr></thead>
+            <thead><tr><th>Workflow</th><th>Instance</th><th>Status</th><th>Started</th><th>Duration</th><th>Model usage</th><th>By</th></tr></thead>
             <tbody>
               {data?.map((r) => (
                 <tr key={r.id} className="clickable" onClick={() => navigate(`/runs/${r.id}`)}>
@@ -65,6 +65,7 @@ export function Runs() {
                   <td><StatusBadge status={r.status} />{r.schedule_id && <span className="faint" title="Started by a schedule"> <Icon name="clock" size={12} /></span>}</td>
                   <td className="muted" title={r.created_at}>{timeAgo(r.created_at)}</td>
                   <td className="muted">{duration(r.started_at, r.finished_at)}</td>
+                  <td className="muted"><UsageText usage={r.usage} /></td>
                   <td className="muted">{r.created_by_email ?? "—"}</td>
                 </tr>
               ))}

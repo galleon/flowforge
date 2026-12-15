@@ -7,7 +7,7 @@ import { RunDialog } from "../components/RunDialog";
 import { Schedules } from "../components/Schedules";
 import { Webhook } from "../components/Webhook";
 import { JsonInput, SchemaForm } from "../components/SchemaForm";
-import { Dialog, duration, Empty, ErrorText, Icon, StatusBadge, timeAgo, useLoad, useToast } from "../components/ui";
+import { Dialog, duration, Empty, ErrorText, Icon, StatusBadge, timeAgo, UsageText, useLoad, useToast } from "../components/ui";
 import { properties, secretFields } from "../lib/schema";
 
 type Settings = Pick<Instance, "name" | "description" | "version" | "params" | "config">;
@@ -191,6 +191,7 @@ export function InstanceView() {
       <Webhook inst={inst} editable={editable} params={graph?.params_schema}
         onChange={(i) => { setInst(i); }} />
 
+
       <section className="panel pad stack">
         <div className="stack tight">
           <h2>Node settings</h2>
@@ -241,7 +242,7 @@ export function InstanceView() {
         {runs.data?.length === 0 ? <Empty title="Not run yet" /> : (
           <div className="panel" style={{ overflowX: "auto" }}>
             <table>
-              <thead><tr><th>Status</th><th>Trigger</th><th>Version</th><th>Started</th><th>Duration</th><th>By</th></tr></thead>
+              <thead><tr><th>Status</th><th>Trigger</th><th>Version</th><th>Started</th><th>Duration</th><th>Model usage</th><th>By</th></tr></thead>
               <tbody>
                 {runs.data?.map((r) => (
                   <tr key={r.id} className="clickable" onClick={() => navigate(`/runs/${r.id}`)}>
@@ -250,6 +251,7 @@ export function InstanceView() {
                     <td><span className="badge">v{r.version}</span></td>
                     <td className="muted">{timeAgo(r.created_at)}</td>
                     <td className="muted">{duration(r.started_at, r.finished_at)}</td>
+                    <td className="muted"><UsageText usage={r.usage} /></td>
                     <td className="muted">{r.created_by_email ?? "—"}</td>
                   </tr>
                 ))}

@@ -1,12 +1,12 @@
 import { Background, Controls, MarkerType, ReactFlow, ReactFlowProvider, type Edge } from "@xyflow/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
-import { api, ApiError, readEvents, TERMINAL, type NodeRun, type Run, type Service, type StreamEvent } from "../api";
+import { api, ApiError, readEvents, TERMINAL, type NodeRun, type Run, type Service, type StreamEvent, type Usage } from "../api";
 import { atLeast, useAuth } from "../auth";
 import { EditorContext } from "../components/editor/context";
 import { FlowNode, type FFNode } from "../components/editor/FlowNode";
 import { OutputFiles } from "../components/Files";
-import { duration, ErrorText, Icon, JsonView, StatusBadge, timeAgo, useToast } from "../components/ui";
+import { cost, duration, ErrorText, Icon, JsonView, StatusBadge, timeAgo, tokens, UsageText, useToast } from "../components/ui";
 
 const nodeTypes = { service: FlowNode };
 
@@ -143,6 +143,7 @@ function RunPage() {
           {live && !done && <span className="live-dot" title="Updates arrive as they happen">live</span>}
           <span className="small-text muted">
             {run.created_by_email ?? "—"} · {timeAgo(run.created_at)} · {duration(run.started_at, run.finished_at)}
+            {run.usage && <> · <UsageText usage={run.usage} /></>}
           </span>
           <span className="spacer" />
           <span className="row small-text muted">{counts.map(([s, c]) => <span key={s}>{c} {s}</span>)}</span>
@@ -179,7 +180,10 @@ function RunPage() {
                     {[...run.nodes].sort((a, b) => (a.started_at ?? "~").localeCompare(b.started_at ?? "~")).map((n) => (
                       <div key={n.node_id} className="node-item" onClick={() => setSelected(n.node_id)}>
                         <code>{n.node_id}</code>
-                        <span className="faint small-text">{n.started_at ? duration(n.started_at, n.finished_at) : ""}</span>
+                        <span className="faint small-text">
+                          {n.started_at ? duration(n.started_at, n.finished_at) : ""}
+                          {n.usage && <> · <UsageText usage={n.usage} /></>}
+                        </span>
                         <span className="row tight">{n.cached && <CachedBadge />}<StatusBadge status={n.status} attempt={n.attempt} /></span>
                       </div>
                     ))}
@@ -282,6 +286,7 @@ function UnitDetails({ n, title, back, onBack, children }: {
         {n.status === "skipped" && <p className="muted small-text">{n.message ?? "Not run: an upstream node did not succeed."}</p>}
         {n.item_count != null && <p className="small-text muted">Loop over {n.item_count} item{n.item_count === 1 ? "" : "s"}.</p>}
       </section>
+      {n.usage && <UsageTable usage={n.usage} />}
       {children}
       {n.error && (
         <section>
@@ -339,4 +344,32 @@ function LogView({ logs, total }: { logs: NodeRun["logs"]; total: number }) {
 
 function CachedBadge() {
   return <span className="badge" title="Outputs reused from an earlier call with the same inputs: the service was not called">cached</span>;
+}
+
+function UsageTable({ usage }: { usage: Usage }) {
+  const rows = usage.by_model.length > 1 ? [...usage.by_model, { ...usage, model: "Total" }] : usage.by_model;
+  const cache = usage.cache_read_tokens + usage.cache_write_tokens > 0;
+  return (
+    <section>
+      <h3>Model usage</h3>
+      <table className="usage-table">
+        <thead><tr><th>Model</th><th>Calls</th><th>In</th><th>Out</th>{cache && <th>Cache r/w</th>}<th>Cost</th></tr></thead>
+        <tbody>
+          {rows.map((m) => (
+            <tr key={m.model} className={m.model === "Total" && rows.length > 1 ? "total" : undefined}>
+              <td><code className="small-text">{m.model}</code></td>
+              <td>{m.calls}</td>
+              <td title={m.input_tokens.toLocaleString()}>{tokens(m.input_tokens)}</td>
+              <td title={m.output_tokens.toLocaleString()}>{tokens(m.output_tokens)}</td>
+              {cache && <td>{tokens(m.cache_read_tokens)} / {tokens(m.cache_write_tokens)}</td>}
+              <td title={m.unpriced ? "Some calls have no known price: set it on the Models page" : undefined}>
+                {m.unpriced && m.cost_usd === 0 ? <span className="faint">unpriced</span> : <>{cost(m.cost_usd)}{m.unpriced && "+"}</>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="faint small-text">Every attempt counts. Input excludes prompt-cache reads and writes.</p>
+    </section>
+  );
 }

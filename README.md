@@ -146,6 +146,9 @@ app = svc.app        # uvicorn mymodule:app
 - `mode="async"` or `"stream"`: `invoke` returns a job. Use `ctx.progress(0.4, "msg")`,
   `ctx.emit(chunk)` (stream), `ctx.log("…")` and `ctx.cancelled` / `ctx.check_cancelled()`.
 - Raise `ServiceError(message, code=…, retryable=True)` for structured errors.
+- Calling a model? Report each call with `ctx.usage(model, input_tokens, output_tokens, …)`
+  (`declared=` the declared model's name): runs show their tokens and cost
+  ([contract §2.7](docs/service-contract.md#27-usage-tokens-and-cost)).
 - Files: declare fields with the `Artifact` type, read them with `ctx.read_artifact(ref)` and
   produce them with `ctx.write_artifact(data, filename, content_type)` (async: `aread_artifact`,
   `awrite_artifact`). See `services/gzip_file/app.py`.
@@ -351,4 +354,8 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
    - ✅ `extract`: a document's fields as JSON matching a schema set on the node (Docling, then a
      declared chat model with constrained decoding, validated, retried with the errors); webhook
      triggers on instances
-   - 6c MCP in both directions, then an agent node; token and cost tracking; human approval
+   - ✅ token and cost tracking: services report their model calls, the worker prices them
+     (declared models' prices, Claude list prices) and the run page, run lists and API show
+     tokens and cost per node and per run
+   - 6c MCP in both directions, then an agent node
+   - human approval

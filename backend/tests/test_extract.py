@@ -46,7 +46,7 @@ def setup(model_server):  # noqa: F811
 async def test_extract_in_a_workflow(api, s3, engine, model_server):  # noqa: F811
     calls = setup(model_server)
     h = await login(api)
-    await declare(api, h, name="chatty", kind="chat", model="chat-1")
+    await declare(api, h, name="chatty", kind="chat", model="chat-1", prices={"input": 1.0, "output": 2.0})
     (extract,) = await services(api, h, "extract")
     wid = await publish(api, h, {
         "params_schema": {"type": "object", "properties": {"invoice": {"type": "object", "format": "artifact"}},
@@ -86,6 +86,14 @@ async def test_extract_in_a_workflow(api, s3, engine, model_server):  # noqa: F8
     assert "lines/0/unit_price" in retry
     out = nodes_by_id(run)["read"]["outputs"]
     assert out["markdown"] == INVOICE_MD and out["usage"]["input_tokens"] == 24
+    # Both model calls count, priced with the declared model's prices (12 in, 5 out each).
+    usage = nodes_by_id(run)["read"]["usage"]
+    assert usage["calls"] == 2 and usage["input_tokens"] == 24 and usage["output_tokens"] == 10
+    assert usage["cost_usd"] == 2 * (12 * 1.0 + 5 * 2.0) / 1e6 and not usage["unpriced"]
+    assert usage["by_model"][0]["model"] == "chatty"
+    assert run["usage"]["cost_usd"] == usage["cost_usd"]
+    summary = next(r for r in (await api.get("/api/runs", headers=h)).json() if r["id"] == run["id"])
+    assert summary["usage"]["calls"] == 2  # the run lists show it too
 
 
 async def test_extract_gives_up(api, s3, engine, model_server):  # noqa: F811
@@ -103,3 +111,7 @@ async def test_extract_gives_up(api, s3, engine, model_server):  # noqa: F811
     err = nodes_by_id(run)["read"]["error"]
     assert run["status"] == "failed" and err["code"] == "invalid_output", run
     assert "after 2 attempt(s)" in err["message"] and "required property" in err["message"]
+    # The tokens of a failed node still count; the declared model has no prices here.
+    usage = nodes_by_id(run)["read"]["usage"]
+    assert usage["calls"] == 2 and usage["unpriced"] and usage["cost_usd"] == 0
+    assert run["usage"]["input_tokens"] == 24

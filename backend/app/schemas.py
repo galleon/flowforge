@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 
 from .contract import Manifest
 from .models import Role
@@ -248,6 +248,34 @@ class RunCreate(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class UsageByModel(BaseModel):
+    model: str = Field(description="Declared model name, or the model id")
+    calls: int
+    input_tokens: int = Field(description="Uncached input tokens")
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    cost_usd: float = Field(description="Cost of the priced calls, USD")
+    unpriced: bool = Field(description="Some calls have no known price: the cost is a lower bound")
+
+
+class UsageOut(BaseModel):
+    """Model calls of a node or a run: tokens and cost (see app.usage)."""
+    calls: int
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    cost_usd: float
+    unpriced: bool
+    by_model: list[UsageByModel]
+
+
+def _usage_summary(v: Any) -> Any:
+    from .usage import summarize
+    return summarize(v) if isinstance(v, list) else v
+
+
 class NodeRunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     node_id: str
@@ -265,6 +293,8 @@ class NodeRunOut(BaseModel):
     logs: list[dict[str, Any]]
     log_count: int = 0
     cached: bool = Field(False, description="outputs reused from the cache, the service was not called")
+    usage: Annotated[UsageOut | None, BeforeValidator(_usage_summary)] = Field(
+        None, description="Model calls of this node (all attempts; a loop: all its items)")
     started_at: datetime | None
     finished_at: datetime | None
     items: list["NodeRunOut"] = Field(default_factory=list, description="loops: the state of each item")
@@ -280,6 +310,7 @@ class RunSummary(BaseModel):
     instance_name: str | None = None
     schedule_id: uuid.UUID | None = None
     trigger: str = Field("manual", description="What started the run: manual, schedule or webhook")
+    usage: UsageOut | None = Field(None, description="Tokens and cost of the run's model calls")
     status: str
     created_by_email: str | None
     created_at: datetime

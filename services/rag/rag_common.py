@@ -117,9 +117,10 @@ def looks_like_markdown(text: str, filename: str = "") -> bool:
 
 
 # ---------------------------------------------------------------------- embeddings
-async def embed(model: dict, texts: list[str], *, query: bool) -> list[list[float]]:
+async def embed(model: dict, texts: list[str], *, query: bool, ctx=None) -> list[list[float]]:
     """Embed with a declared model (ctx.model(...)): OpenAI-compatible servers (NIM, vLLM, TEI…)
-    or Voyage AI. The model's query/document prefixes are added (EmbeddingGemma expects them)."""
+    or Voyage AI. The model's query/document prefixes are added (EmbeddingGemma expects them).
+    With `ctx`, each request's tokens are reported (ctx.usage)."""
     if not texts:
         return []
     prefix = model.get("query_prefix" if query else "document_prefix") or ""
@@ -141,7 +142,12 @@ async def embed(model: dict, texts: list[str], *, query: bool) -> list[list[floa
                 raise ServiceError(f"embedding model {model['name']}: HTTP {r.status_code}", "embedding_failed", retryable=True)
             if r.status_code >= 400:
                 raise ServiceError(f"embedding model {model['name']}: HTTP {r.status_code}: {r.text[:300]}", "embedding_failed")
-            out += [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
+            answer = r.json()
+            out += [d["embedding"] for d in sorted(answer["data"], key=lambda d: d["index"])]
+            u = answer.get("usage") or {}
+            tokens = u.get("prompt_tokens") or u.get("total_tokens") or 0
+            if ctx is not None and tokens:
+                ctx.usage(answer.get("model") or model["model"], tokens, 0, declared=model["name"])
     return out
 
 

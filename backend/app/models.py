@@ -158,6 +158,8 @@ class AIModel(Base):
     dims: Mapped[int | None] = mapped_column(Integer)  # embeddings: vector size, learnt on check
     query_prefix: Mapped[str] = mapped_column(Text, default="")  # embeddings: prepended to queries
     document_prefix: Mapped[str] = mapped_column(Text, default="")  # … and to documents
+    # USD per million tokens: {input, output, cache_read, cache_write}; None: not priced
+    prices: Mapped[dict | None] = mapped_column(JSON)
     last_health: Mapped[str | None] = mapped_column(String(20))  # ok | down | None
     last_error: Mapped[str | None] = mapped_column(Text)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -209,6 +211,7 @@ class Run(Base):
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     outputs: Mapped[dict | None] = mapped_column(JSON)
     error: Mapped[dict | None] = mapped_column(JSON)
+    usage: Mapped[dict | None] = mapped_column(JSON)  # totals of its nodes' model calls (usage.summarize)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_by: Mapped[User | None] = relationship(lazy="joined")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
@@ -237,6 +240,7 @@ class NodeRun(Base):
     job_id: Mapped[str | None] = mapped_column(String(200))
     inputs: Mapped[dict | None] = mapped_column(JSON)
     outputs: Mapped[dict | list | None] = mapped_column(JSON)  # a list for loops
+    usage: Mapped[list | None] = mapped_column(JSON)  # model calls, one entry each (usage.normalize), all attempts
     error: Mapped[dict | None] = mapped_column(JSON)
     warnings: Mapped[list] = mapped_column(JSON, default=list)
     progress: Mapped[float | None] = mapped_column(Float)

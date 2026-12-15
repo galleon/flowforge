@@ -17,6 +17,14 @@ from ..security import encrypt_secret
 router = APIRouter(prefix="/models", tags=["models"])
 
 
+class Prices(BaseModel):
+    """USD per million tokens. Empty cache prices are charged as input."""
+    input: float | None = Field(None, ge=0)
+    output: float | None = Field(None, ge=0)
+    cache_read: float | None = Field(None, ge=0)
+    cache_write: float | None = Field(None, ge=0)
+
+
 class ModelIn(BaseModel):
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9_.-]{0,63}$", description="How workflows refer to it, e.g. gemma4")
     kind: Literal["chat", "embedding"]
@@ -28,6 +36,7 @@ class ModelIn(BaseModel):
     api_key: str | None = Field(None, description="Set to change, empty string to remove")
     query_prefix: str = ""
     document_prefix: str = ""
+    prices: Prices | None = Field(None, description="To price its calls in runs; none: tokens are counted, not priced")
 
 
 class ModelOut(BaseModel):
@@ -42,6 +51,7 @@ class ModelOut(BaseModel):
     dims: int | None
     query_prefix: str
     document_prefix: str
+    prices: Prices | None
     last_health: str | None
     last_error: str | None
     last_checked_at: datetime | None
@@ -50,7 +60,7 @@ class ModelOut(BaseModel):
 def out(m: AIModel) -> ModelOut:
     return ModelOut(id=m.id, name=m.name, kind=m.kind, protocol=m.protocol, base_url=m.base_url, model=m.model,
                     description=m.description or "", has_api_key=bool(m.api_key_enc), dims=m.dims,
-                    query_prefix=m.query_prefix or "", document_prefix=m.document_prefix or "",
+                    query_prefix=m.query_prefix or "", document_prefix=m.document_prefix or "", prices=m.prices,
                     last_health=m.last_health, last_error=m.last_error, last_checked_at=m.last_checked_at)
 
 
@@ -60,6 +70,8 @@ def _apply(m: AIModel, body: ModelIn) -> None:
     changed = (m.base_url, m.model, m.protocol) != (body.base_url, body.model, body.protocol)
     for f in ("name", "kind", "protocol", "base_url", "model", "description", "query_prefix", "document_prefix"):
         setattr(m, f, getattr(body, f))
+    p = body.prices.model_dump() if body.prices else {}
+    m.prices = p if any(v is not None for v in p.values()) else None
     if body.api_key is not None:
         m.api_key_enc = encrypt_secret(body.api_key) if body.api_key else None
     if changed:

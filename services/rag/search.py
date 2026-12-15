@@ -45,7 +45,7 @@ async def run(inputs: Inputs, config: Config, ctx: Context) -> Outputs:
     if (info.embedder, info.model) != (model["name"], model["model"]):
         raise ServiceError(f"collection {config.collection!r} was built with {info.embedder} ({info.model}): "
                            f"search it with that model", "embedder_mismatch")
-    (vector,) = await embed(model, [inputs.query], query=True)
+    (vector,) = await embed(model, [inputs.query], query=True, ctx=ctx)
     hits = await store.search(info, vector, inputs.top_k, inputs.documents)
     return Outputs(hits=[h for h in hits if h.score >= config.min_score], collection=config.collection)
 

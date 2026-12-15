@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import type { Mode } from "../api";
+import type { Mode, Usage } from "../api";
 
 // ------------------------------------------------------------------------- badges
 export function ModeBadge({ mode }: { mode: Mode }) {
@@ -25,6 +25,41 @@ export function duration(start: string | null | undefined, end: string | null | 
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
   const m = Math.floor(ms / 60_000);
   return m < 60 ? `${m} min ${Math.round((ms % 60_000) / 1000)} s` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+/** 1234 -> "1.2k", 2_500_000 -> "2.5M". */
+export function tokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+/** USD, with enough digits for small amounts: "$0.0031", "$1.24". */
+export function cost(usd: number): string {
+  if (usd === 0) return "$0";
+  if (usd < 0.01) return `$${usd.toPrecision(2)}`;
+  return `$${usd.toFixed(usd < 100 ? 2 : 0)}`;
+}
+
+function usageTitle(u: Usage): string {
+  const parts = [`${u.calls} model call${u.calls === 1 ? "" : "s"}`, `${u.input_tokens.toLocaleString()} input tokens`,
+    `${u.output_tokens.toLocaleString()} output tokens`];
+  if (u.cache_read_tokens) parts.push(`${u.cache_read_tokens.toLocaleString()} read from cache`);
+  if (u.cache_write_tokens) parts.push(`${u.cache_write_tokens.toLocaleString()} written to cache`);
+  if (u.unpriced) parts.push("some calls have no known price: set them on the Models page");
+  return parts.join(" · ");
+}
+
+/** Tokens and cost in one short line, e.g. "3.4k tok · $0.012". */
+export function UsageText({ usage, empty = "—" }: { usage?: Usage | null; empty?: string }) {
+  if (!usage) return <span className="faint">{empty}</span>;
+  const all = usage.input_tokens + usage.output_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
+  const priced = usage.cost_usd > 0 || !usage.unpriced;
+  return (
+    <span className="usage-text" title={usageTitle(usage)}>
+      {tokens(all)} tok{priced && <> · {cost(usage.cost_usd)}{usage.unpriced && "+"}</>}
+    </span>
+  );
 }
 
 export function HealthDot({ health }: { health: string | null }) {

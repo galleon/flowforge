@@ -62,6 +62,7 @@ class ServiceError(Exception):
         self.code = code
         self.message = message
         self.retryable = retryable
+        self.usage: list[dict] | None = None  # model calls made before the failure (sync services)
 
     def to_dict(self) -> dict:
         return {"code": self.code, "message": self.message, "retryable": self.retryable}
@@ -83,6 +84,7 @@ class Job:
     message: str | None = None
     outputs: dict | None = None
     error: dict | None = None
+    usage: list[dict] = field(default_factory=list)  # model calls reported with ctx.usage
     events: list[dict] = field(default_factory=list)
     cancel_flag: threading.Event = field(default_factory=threading.Event)
     task: asyncio.Task | None = None
@@ -117,11 +119,12 @@ class Job:
         self.outputs = outputs
         self.error = error
         self.finished_at = time.time()
+        extra = {"usage": list(self.usage)} if self.usage else {}
         if status == "succeeded":
             self.progress = 1.0
-            self._push("result", {"outputs": outputs})
+            self._push("result", {"outputs": outputs, **extra})
         elif status == "failed":
-            self._push("error", {"error": error})
+            self._push("error", {"error": error, **extra})
         else:
             self._push("cancelled", {})
 
@@ -133,10 +136,18 @@ class Job:
             "message": self.message,
             "outputs": self.outputs,
             "error": self.error,
+            "usage": list(self.usage),
         }
 
 
 TERMINAL_EVENTS = {"result", "error", "cancelled"}
+
+
+def _on_loop(loop: asyncio.AbstractEventLoop) -> bool:
+    try:
+        return asyncio.get_running_loop() is loop
+    except RuntimeError:
+        return False
 
 
 class Context:
@@ -152,6 +163,7 @@ class Context:
         self.models: dict = payload.get("models") or {}
         self.raw: dict = payload
         self._job = job
+        self._usage: list[dict] = job.usage if job else []
 
     @property
     def job_id(self) -> str | None:
@@ -184,6 +196,28 @@ class Context:
         """Send a chunk of streamed output (stream mode)."""
         if self._job:
             self._job.push("data", {"data": _jsonable(data)})
+
+    def usage(self, model: str, input_tokens: int = 0, output_tokens: int = 0, *, cache_read_tokens: int = 0,
+              cache_write_tokens: int = 0, declared: str | None = None, cost_usd: float | None = None) -> None:
+        """Report one model call, so the platform counts its tokens and cost.
+
+        `model`: the model id that ran; `declared`: the declared model's name when the call used one
+        (ctx.model(...)["name"]), so the platform prices it with that model's prices.
+        `input_tokens` counts uncached input only; prompt-cache reads and writes go apart.
+        `cost_usd`: only if you know the real cost (the platform prices the others).
+        """
+        entry = {"model": model, "declared": declared, "input_tokens": int(input_tokens or 0),
+                 "output_tokens": int(output_tokens or 0), "cache_read_tokens": int(cache_read_tokens or 0),
+                 "cache_write_tokens": int(cache_write_tokens or 0), "cost_usd": cost_usd}
+        if self._job:
+            # On the job's event loop, in order with the event: the final result lists every call.
+            self._job.push("usage", {"usage": entry})
+            if _on_loop(self._job.loop):
+                self._job.usage.append(entry)
+            else:
+                self._job.loop.call_soon_threadsafe(self._job.usage.append, entry)
+        else:
+            self._usage.append(entry)
 
     def log(self, message: str, level: str = "info") -> None:
         if self._job:
@@ -365,7 +399,10 @@ class Service:
         @app.exception_handler(ServiceError)
         async def _service_error(_: Request, exc: ServiceError):
             status = 400 if exc.code.startswith("invalid_") else 500
-            return JSONResponse({"status": "failed", "error": exc.to_dict()}, status_code=status)
+            body = {"status": "failed", "error": exc.to_dict()}
+            if exc.usage:
+                body["usage"] = exc.usage
+            return JSONResponse(body, status_code=status)
 
         @app.get("/health")
         async def health():
@@ -383,11 +420,17 @@ class Service:
                 ctx = Context(body.get("context") or {}, None)
                 try:
                     outputs = await self._call(inputs, config, ctx)
-                except ServiceError:
+                except ServiceError as e:
+                    e.usage = ctx._usage or None
                     raise
                 except Exception as e:  # noqa: BLE001
-                    raise ServiceError(repr(e), code="internal_error", retryable=True)
-                return {"status": "succeeded", "outputs": outputs}
+                    err = ServiceError(repr(e), code="internal_error", retryable=True)
+                    err.usage = ctx._usage or None
+                    raise err
+                result = {"status": "succeeded", "outputs": outputs}
+                if ctx._usage:
+                    result["usage"] = ctx._usage
+                return result
             job = Job(id=uuid.uuid4().hex, loop=asyncio.get_running_loop())
             ctx = Context(body.get("context") or {}, job)
             self._register(job)

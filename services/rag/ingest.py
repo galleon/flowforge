@@ -91,7 +91,7 @@ async def run(inputs: Inputs, config: Config, ctx: Context) -> Outputs:
             results.append(Indexed(name=name, doc_id=doc_id, status="empty", chunks=0))
             continue
         ctx.progress(0.2 + 0.8 * i / len(docs), f"embedding {name} ({len(chunks)} passages)")
-        vectors = await embed(model, chunks, query=False)
+        vectors = await embed(model, chunks, query=False, ctx=ctx)
         if info is None:
             info = CollectionInfo(config.collection, model["name"], model["model"], len(vectors[0]))
             await store.create_collection(info)

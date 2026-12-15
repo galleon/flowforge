@@ -103,6 +103,10 @@ async def test_llm_node_with_template_and_structured_output(api, engine, claude)
     assert ask["inputs"]["prompt"] == "Answer for kids:\nCapital of France?"  # the rendered template is shown
     # the key never shows up in the run
     assert KEY not in json.dumps(run)
+    # Claude calls are priced from the built-in list prices (Opus 5.5: $4 in, $20 out per MTok).
+    assert ask["usage"]["by_model"][0]["model"] == "claude-opus-5-5"
+    assert ask["usage"]["cost_usd"] == (42 * 4 + 7 * 20) / 1e6
+    assert run["usage"]["calls"] == 1 and nodes_by_id(run)["count"]["usage"] is None
 
 
 async def test_llm_errors(api, engine, claude):

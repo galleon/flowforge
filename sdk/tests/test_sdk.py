@@ -137,3 +137,41 @@ def test_model_field_and_ctx_model():
         with pytest.raises(ServiceError) as e:
             ctx.model(name, kind)
         assert e.value.code == code
+
+
+@pytest.mark.asyncio
+async def test_usage_reported_with_results_jobs_and_errors():
+    from flowforge_sdk import Service, ServiceError
+
+    sync = Service(name="u-sync", version="1.0.0", mode="sync")
+
+    @sync.handler
+    async def run_sync(inputs, config, ctx):
+        ctx.usage("m-1", 10, 5, declared="local")
+        if (inputs or {}).get("fail"):
+            raise ServiceError("bad answer", "invalid_output")
+        ctx.usage("m-1", 3, 2, cache_read_tokens=7)
+        return {}
+
+    async with client(sync.app) as c:
+        body = (await c.post("/invoke", json={"inputs": {}})).json()
+        assert [(u["input_tokens"], u["output_tokens"], u["cache_read_tokens"]) for u in body["usage"]] == \
+            [(10, 5, 0), (3, 2, 7)]
+        assert body["usage"][0]["declared"] == "local"
+        r = await c.post("/invoke", json={"inputs": {"fail": True}})
+        assert r.status_code == 400 and r.json()["usage"][0]["input_tokens"] == 10  # spent before failing
+
+    job = Service(name="u-job", version="1.0.0", mode="async")
+
+    @job.handler
+    def run_job(inputs, config, ctx):  # a thread handler
+        for _ in range(3):
+            ctx.usage("m-2", 100, 10)
+        return {}
+
+    async with client(job.app) as c:
+        job_id = (await c.post("/invoke", json={"inputs": {}})).json()["job_id"]
+        events = parse_sse((await c.get(f"/jobs/{job_id}/stream")).text)
+        assert [e["data"]["usage"]["input_tokens"] for e in events if e["event"] == "usage"] == [100, 100, 100]
+        assert len(events[-1]["data"]["usage"]) == 3  # the result lists every call
+        assert len((await c.get(f"/jobs/{job_id}")).json()["usage"]) == 3

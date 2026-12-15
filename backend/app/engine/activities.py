@@ -20,6 +20,8 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from .. import db, events, invocation, model_registry, templates
+from .. import usage as usage_mod
+from ..models import AIModel
 from ..adapters import AdapterError
 from ..contract import node_output_schema, validate_instance
 from ..models import Instance, NodeCache, NodeRun, Run, RunStatus, Schedule, Service
@@ -124,6 +126,7 @@ async def run_finished(run_id: str, result: dict, params: dict, output_exprs: di
             if state in ("skipped", "cancelled", "failed"):
                 nr.status = state
                 nr.finished_at = nr.finished_at or now()
+        run.usage = usage_mod.summarize(e for nr in rows for e in (nr.usage or []))
         await events.notify(s, run_id)
         await s.commit()
     events.publish(run_id)
@@ -243,6 +246,37 @@ class _Progress:
         self.log_count = 0  # lines ever logged: live views use it to send only the new ones
         self.dirty = False
         self.last = 0.0
+        # Model calls: those of earlier jobs (earlier attempts) and those of the job followed now.
+        self.usage_prev: list[dict] = []
+        self.usage_cur: list[dict] = []
+        self.usage_job_key: str | None = None
+        self.usage_dirty = False
+        self._prices: dict[str, dict | None] | None = None
+
+    def usage_job(self, key: str) -> None:
+        """Count the model calls of this job (a job followed again after a retry is counted once)."""
+        self.usage_prev = [e for e in self.usage_prev + self.usage_cur if e.get("job") != key]
+        self.usage_cur, self.usage_job_key = [], key
+
+    def usage_add(self, raw: Any) -> None:
+        """One more call (a `usage` stream event)."""
+        new = [{**e, "job": self.usage_job_key} for e in usage_mod.normalize(raw)]
+        if new:
+            self.usage_cur += new
+            self.usage_dirty = True
+
+    def usage_total(self, raw: Any) -> None:
+        """All of the job's calls so far (a job status, a result, a sync answer)."""
+        if raw is None:
+            return
+        self.usage_cur = [{**e, "job": self.usage_job_key} for e in usage_mod.normalize(raw)]
+        self.usage_dirty = True
+
+    async def _priced_usage(self) -> list[dict]:
+        if self._prices is None:
+            async with db.SessionLocal() as s:
+                self._prices = {m.name: m.prices for m in (await s.execute(select(AIModel))).scalars()}
+        return usage_mod.price(self.usage_prev + self.usage_cur, self._prices)
 
     def event(self, kind: str, data: dict) -> None:
         if kind == "progress":
@@ -255,18 +289,24 @@ class _Progress:
         self.dirty = True
 
     async def flush(self, force: bool = False) -> None:
-        if self.dirty and (force or time.monotonic() - self.last >= FLUSH_EVERY_S):
-            self.dirty, self.last = False, time.monotonic()
-            await _set_node(self.run_id, self.node_id, self.item, progress=self.progress, message=self.message, logs=self.logs,
-                            log_count=self.log_count)
+        if (self.dirty or self.usage_dirty) and (force or time.monotonic() - self.last >= FLUSH_EVERY_S):
+            values: dict[str, Any] = {}
+            if self.dirty:
+                values |= {"progress": self.progress, "message": self.message, "logs": self.logs, "log_count": self.log_count}
+            if self.usage_dirty:
+                values["usage"] = await self._priced_usage() or None
+            self.dirty = self.usage_dirty = False
+            self.last = time.monotonic()
+            await _set_node(self.run_id, self.node_id, self.item, **values)
 
     async def resume(self, attempt: int) -> None:
         """A retry keeps the earlier attempts' log lines, then marks where this one starts."""
         async with db.SessionLocal() as s:
-            row = (await s.execute(select(NodeRun.logs, NodeRun.log_count, NodeRun.error).where(
+            row = (await s.execute(select(NodeRun.logs, NodeRun.log_count, NodeRun.error, NodeRun.usage).where(
                 *_row(self.run_id, self.node_id, self.item)))).one_or_none()
         if row:
             self.logs, self.log_count = list(row.logs or []), row.log_count or len(row.logs or [])
+            self.usage_prev = list(row.usage or [])
             why = (row.error or {}).get("message")
         else:
             why = None
@@ -341,23 +381,30 @@ async def _follow(adapter, mode: str, job_id: str, progress: _Progress, emitter:
             elif ev.event in ("progress", "log"):
                 progress.event(ev.event, ev.data)
                 await progress.flush()
+            elif ev.event == "usage":
+                progress.usage_add((ev.data or {}).get("usage"))
+                await progress.flush()
             elif ev.event == "result":
+                progress.usage_total(ev.data.get("usage"))
                 final = {"status": "succeeded", "outputs": ev.data.get("outputs") or {}}
             elif ev.event == "error":
+                progress.usage_total(ev.data.get("usage"))
                 final = {"status": "failed", "error": ev.data.get("error") or {}}
             elif ev.event == "cancelled":
                 final = {"status": "cancelled"}
         if final is None:  # stream closed early: ask for the status
             st = await adapter.get_job(job_id)
+            progress.usage_total(st.usage)
             final = {"status": st.status, "outputs": st.outputs, "error": st.error}
         if emitter is not None:
             await emitter.flush()
     else:
         while True:
             st = await adapter.get_job(job_id)
+            progress.usage_total(st.usage)
             if st.progress is not None or st.message:
                 progress.event("progress", {"progress": st.progress, "message": st.message})
-                await progress.flush()
+            await progress.flush()
             if st.status in ("succeeded", "failed", "cancelled"):
                 final = {"status": st.status, "outputs": st.outputs, "error": st.error}
                 break
@@ -467,15 +514,19 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
         if job_id:
             hb_details["job_id"] = job_id
             activity.logger.info("resuming job %s of node %s", job_id, node_id)
+            progress.usage_job(job_id)
             outputs = await _follow(adapter, manifest.get("mode", "sync"), job_id, progress, emitter)
         else:
+            progress.usage_job(f"call-{info.attempt}")
             res = await adapter.invoke(call_inputs, config, call_ctx)
             if res.job_id:
                 hb_details["job_id"] = res.job_id
                 activity.heartbeat(res.job_id)
                 await _set_node(run_id, node_id, key, job_id=res.job_id)
+                progress.usage_job(res.job_id)
                 outputs = await _follow(adapter, manifest.get("mode", "sync"), res.job_id, progress, emitter)
             else:
+                progress.usage_total(res.usage)
                 outputs = res.outputs or {}
 
         outputs = invocation.strip_urls(outputs)
@@ -497,6 +548,7 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
         await asyncio.shield(_set_node(run_id, node_id, key, status="cancelled", finished_at=now()))
         raise
     except AdapterError as e:
+        progress.usage_total(e.usage)
         err = progress.redact.error(_fail(e.message, e.code, e.retryable, e.to_dict()))
         await _record_failure(run_id, node_id, err, info.attempt, max_attempts, progress)
         raise err from None

@@ -17,7 +17,8 @@ from ..db import get_db
 from ..deps import current_user, require
 from ..engine.client import EngineUnavailable, get_client, temporal_id
 from ..models import TERMINAL_RUN, Instance, NodeRun, Role, Run, RunStatus, User, WorkflowVersion
-from ..schemas import NodeRunOut, RunCreate, RunOut, RunSummary
+from .. import usage as usage_mod
+from ..schemas import NodeRunOut, RunCreate, RunOut, RunSummary, UsageOut
 from ..workflow import Graph
 from .workflows import get_workflow, service_infos
 
@@ -28,7 +29,7 @@ def summary(r: Run) -> dict:
     return dict(id=r.id, workflow_id=r.workflow_id, workflow_name=r.workflow.name, workflow_title=r.workflow.title,
                 version=r.version, instance_id=r.instance_id, instance_name=r.instance.name if r.instance else None,
                 schedule_id=r.schedule_id,
-                trigger=r.trigger or "manual",
+                trigger=r.trigger or "manual", usage=r.usage,
                 status=r.status, created_by_email=r.created_by.email if r.created_by else None,
                 created_at=r.created_at, started_at=r.started_at, finished_at=r.finished_at)
 
@@ -40,12 +41,18 @@ async def run_out(db: AsyncSession, r: Run) -> RunOut:
     rows = (await db.execute(select(NodeRun).where(NodeRun.run_id == r.id)
                              .order_by(NodeRun.node_id, NodeRun.item))).scalars().all()
     nodes: list[NodeRunOut] = []
+    entries: dict[str, list] = {}  # node -> its model calls, loop items included
     for row in rows:
         out = NodeRunOut.model_validate(row)
+        entries.setdefault(row.node_id, []).extend(row.usage or [])
         if row.item < 0:
             nodes.append(out)
         elif nodes and nodes[-1].node_id == row.node_id:
             nodes[-1].items.append(out)
+    for n in nodes:
+        if n.items:
+            total = usage_mod.summarize(entries.get(n.node_id) or [])
+            n.usage = UsageOut.model_validate(total) if total else None
     for n in nodes:  # a loop's progress: the share of its items that are done
         if n.items and n.status == "running":
             done = sum(i.status in ("succeeded", "failed", "skipped", "cancelled") for i in n.items)
@@ -56,7 +63,9 @@ async def run_out(db: AsyncSession, r: Run) -> RunOut:
     if r.instance:
         node_ids = {n["id"] for n in graph.get("nodes", [])}
         secrets = {n: sorted(f) for n, f in (r.instance.secrets_enc or {}).items() if n in node_ids and f}
-    return RunOut(**summary(r), params=r.params, config=r.config or {}, secrets=secrets,
+    base = summary(r)
+    base["usage"] = usage_mod.summarize(e for es in entries.values() for e in es)  # live, not only once finished
+    return RunOut(**base, params=r.params, config=r.config or {}, secrets=secrets,
                   outputs=r.outputs, error=r.error, graph=Graph.model_validate(graph),
                   nodes=nodes)
 

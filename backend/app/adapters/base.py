@@ -10,9 +10,11 @@ from pydantic import BaseModel
 
 
 class AdapterError(Exception):
-    def __init__(self, message: str, code: str = "adapter_error", retryable: bool = False, status: int | None = None):
+    def __init__(self, message: str, code: str = "adapter_error", retryable: bool = False, status: int | None = None,
+                 usage: list | None = None):
         super().__init__(message)
         self.message, self.code, self.retryable, self.status = message, code, retryable, status
+        self.usage = usage  # model calls made before the failure, if the service said
 
     def to_dict(self) -> dict:
         return {"code": self.code, "message": self.message, "retryable": self.retryable}
@@ -24,6 +26,7 @@ class InvokeResult:
     outputs: dict | None = None
     job_id: str | None = None
     error: dict | None = None
+    usage: list | None = None  # model calls (see app.usage)
 
 
 @dataclass
@@ -34,6 +37,7 @@ class JobState:
     message: str | None = None
     outputs: dict | None = None
     error: dict | None = None
+    usage: list | None = None  # all the job's model calls so far
 
 
 @dataclass

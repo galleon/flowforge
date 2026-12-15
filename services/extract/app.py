@@ -166,14 +166,15 @@ async def to_markdown(inputs: Inputs, config: Config, ctx: Context) -> tuple[str
     return md, name
 
 
-async def chat(m: dict, messages: list[dict], schema: dict, config: Config) -> tuple[str, str, str, Usage]:
-    """One constrained chat completion (streamed, OpenAI-compatible): text, model, finish reason, usage."""
+async def chat(m: dict, messages: list[dict], schema: dict, config: Config) -> tuple[str, str, str, Usage, int]:
+    """One constrained chat completion (streamed, OpenAI-compatible): text, model, finish reason, usage
+    (prompt tokens include the cached ones) and cached prompt tokens."""
     body = {"model": m["model"], "messages": messages, "max_tokens": config.max_tokens, "temperature": 0,
             "stream": True, "stream_options": {"include_usage": True},
             "response_format": {"type": "json_schema", "json_schema": {"name": "extraction", "schema": schema,
                                                                        "strict": True}}}
     headers = {"Authorization": f"Bearer {m['api_key']}"} if m.get("api_key") else {}
-    text, model, finish, usage = [], m["model"], "", Usage()
+    text, model, finish, usage, cached = [], m["model"], "", Usage(), 0
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(config.timeout_s, connect=10), transport=MODEL_TRANSPORT) as c:
             async with c.stream("POST", f"{m['base_url'].rstrip('/')}/chat/completions", headers=headers,
@@ -197,9 +198,10 @@ async def chat(m: dict, messages: list[dict], schema: dict, config: Config) -> t
                     if u := chunk.get("usage"):
                         usage = Usage(input_tokens=u.get("prompt_tokens") or 0,
                                       output_tokens=u.get("completion_tokens") or 0)
+                        cached = min(usage.input_tokens, (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
     except httpx.HTTPError as e:
         raise ServiceError(f"cannot reach {m['name']} at {m['base_url']}: {e}", "unreachable", retryable=True) from e
-    return "".join(text), model, finish, usage
+    return "".join(text), model, finish, usage, cached
 
 
 @svc.handler
@@ -221,7 +223,8 @@ async def run(inputs: Inputs, config: Config, ctx: Context) -> Outputs:
     problem = ""
     for attempt in range(1, config.retries + 2):
         ctx.progress(0.4 + 0.5 * (attempt - 1) / (config.retries + 1), f"reading with {m['name']} (attempt {attempt})")
-        text, model, finish, usage = await chat(m, messages, wire, config)
+        text, model, finish, usage, cached = await chat(m, messages, wire, config)
+        ctx.usage(model, usage.input_tokens - cached, usage.output_tokens, cache_read_tokens=cached, declared=m["name"])
         total = Usage(input_tokens=total.input_tokens + usage.input_tokens,
                       output_tokens=total.output_tokens + usage.output_tokens)
         if finish == "length":

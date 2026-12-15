@@ -156,6 +156,32 @@ export interface Version extends VersionSummary {
 export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 export type NodeStatus = "pending" | "running" | "retrying" | "succeeded" | "failed" | "skipped" | "cancelled";
 
+/** Tokens and cost of model calls (a node or a run). */
+export interface UsageTotals {
+  calls: number;
+  /** Uncached input tokens. */
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  /** USD, of the priced calls. */
+  cost_usd: number;
+  /** Some calls have no known price: the cost is a lower bound. */
+  unpriced: boolean;
+}
+
+export interface Usage extends UsageTotals {
+  by_model: (UsageTotals & { model: string })[];
+}
+
+/** USD per million tokens. */
+export interface ModelPrices {
+  input: number | null;
+  output: number | null;
+  cache_read: number | null;
+  cache_write: number | null;
+}
+
 export interface RunSummary {
   id: string;
   workflow_id: string;
@@ -166,6 +192,8 @@ export interface RunSummary {
   instance_name: string | null;
   schedule_id: string | null;
   trigger?: "manual" | "schedule" | "webhook";
+  /** Model calls of the run: tokens and cost. */
+  usage?: Usage | null;
   status: RunStatus;
   created_by_email: string | null;
   created_at: string;
@@ -186,6 +214,7 @@ export interface AIModel {
   dims: number | null;
   query_prefix: string;
   document_prefix: string;
+  prices: ModelPrices | null;
   last_health: string | null;
   last_error: string | null;
   last_checked_at: string | null;
@@ -211,6 +240,8 @@ export interface NodeRun {
   log_count: number;
   /** Outputs reused from the cache: the service was not called. */
   cached?: boolean;
+  /** Model calls of this node, all attempts (a loop: all items). */
+  usage?: Usage | null;
   started_at: string | null;
   finished_at: string | null;
 }

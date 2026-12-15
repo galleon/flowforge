@@ -41,7 +41,12 @@ export function Models() {
               {data.map((m) => (
                 <tr key={m.id}>
                   <td><strong>{m.name}</strong>{m.description && <div className="muted small-text">{m.description}</div>}</td>
-                  <td>{m.kind}{m.dims ? <span className="muted small-text"> · {m.dims} dims</span> : null}</td>
+                  <td>
+                    {m.kind}{m.dims ? <span className="muted small-text"> · {m.dims} dims</span> : null}
+                    <div className="muted small-text" title="USD per million tokens: input / output">
+                      {m.prices ? `$${m.prices.input ?? 0} / $${m.prices.output ?? 0} per MTok` : "not priced"}
+                    </div>
+                  </td>
                   <td><code className="small-text">{m.model}</code><div className="muted small-text">{m.protocol === "voyage" ? "Voyage AI" : m.base_url}{m.has_api_key ? " · key set" : ""}</div></td>
                   <td>
                     <span className="row small-text" title={m.last_error ?? ""}><HealthDot health={m.last_health} /> {m.last_health ?? "not checked"} · {timeAgo(m.last_checked_at)}</span>
@@ -81,6 +86,9 @@ interface Form {
   description: string; api_key: string; query_prefix: string; document_prefix: string;
 }
 
+const PRICE_FIELDS = [["input", "Input"], ["output", "Output"], ["cache_read", "Cache read"], ["cache_write", "Cache write"]] as const;
+type PriceForm = Record<(typeof PRICE_FIELDS)[number][0], string>;
+
 function ModelDialog({ model, onClose, onDone }: { model: AIModel | null; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [form, setForm] = useState<Form>({
@@ -88,12 +96,23 @@ function ModelDialog({ model, onClose, onDone }: { model: AIModel | null; onClos
     model: model?.model ?? "", description: model?.description ?? "", api_key: "", query_prefix: model?.query_prefix ?? "",
     document_prefix: model?.document_prefix ?? "",
   });
+  const [prices, setPrices] = useState<PriceForm>(() => {
+    const p = model?.prices;
+    const v = (x: number | null | undefined) => (x == null ? "" : String(x));
+    return { input: v(p?.input), output: v(p?.output), cache_read: v(p?.cache_read), cache_write: v(p?.cache_write) };
+  });
   const [clearKey, setClearKey] = useState(false);
   const [error, setError] = useState<unknown>();
   const set = (k: keyof Form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
   const submit = async () => {
     setError(undefined);
-    const body = { ...form, api_key: clearKey ? "" : form.api_key || null };
+    const num = (s: string) => (s.trim() === "" ? null : Number(s));
+    const p = Object.fromEntries(PRICE_FIELDS.map(([k]) => [k, num(prices[k])]));
+    if (Object.values(p).some((x) => x !== null && (Number.isNaN(x) || x < 0))) {
+      setError(new Error("Prices are positive numbers (USD per million tokens)"));
+      return;
+    }
+    const body = { ...form, api_key: clearKey ? "" : form.api_key || null, prices: p };
     try {
       const saved = model ? await api.put<AIModel>(`/models/${model.id}`, body) : await api.post<AIModel>("/models", body);
       toast(saved.last_health === "ok" ? `${saved.name} is up` : `${saved.name} saved, but it is down: ${saved.last_error}`,
@@ -137,6 +156,19 @@ function ModelDialog({ model, onClose, onDone }: { model: AIModel | null; onClos
           <label className="field"><span className="field-label">Document prefix</span><input className="code-input" value={form.document_prefix} onChange={set("document_prefix")} /></label>
         </div>
       )}
+      <fieldset className="field prices">
+        <span className="field-label">Prices, USD per million tokens</span>
+        <div className="price-grid">
+          {PRICE_FIELDS.filter(([k]) => form.kind === "chat" || k === "input").map(([k, label]) => (
+            <label key={k} className="field">
+              <span className="small-text muted">{label}</span>
+              <input type="number" min={0} step="any" inputMode="decimal" value={prices[k]} placeholder={k.startsWith("cache") ? "as input" : "—"}
+                onChange={(e) => setPrices({ ...prices, [k]: e.target.value })} />
+            </label>
+          ))}
+        </div>
+        <span className="field-help">To show the cost of runs. Leave empty for a model you run yourself: its tokens are still counted.</span>
+      </fieldset>
       <label className="field"><span className="field-label">Description</span><input value={form.description} onChange={set("description")} /></label>
       <ErrorText error={error} />
     </Dialog>

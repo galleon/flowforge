@@ -192,6 +192,7 @@ Compose they both read `.env`.
 | `FLOWFORGE_TEMPORAL_NAMESPACE` | `default` | Temporal namespace. |
 | `FLOWFORGE_TEMPORAL_TASK_QUEUE` | `flowforge` | Temporal task queue shared by `api` and `worker`. Give each Flowforge installation its own queue if several use one Temporal cluster. |
 | `FLOWFORGE_MODEL_CHECK_INTERVAL_S` | `60` | How often the API checks the declared models, in seconds. |
+| `FLOWFORGE_MODEL_PRICES` | none | Prices of models that are not declared, or that differ from the built-in Claude list prices, as JSON: `{"<model id>": {"input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75}}`, USD per million tokens (see 6.4). Read by the worker. |
 | `FLOWFORGE_CLI_PASSWORD` | none | Password for the `python -m app.cli` commands, so they don't prompt for it (see 5.4). Pass it to one command only; don't keep it in `.env`. |
 
 ### 4.2 Docker Compose variables
@@ -365,6 +366,25 @@ Inference, Ollama, or a hosted API. Declare it with its base URL as the services
 model id it lists under `/models`, and a key if it needs one. Voyage AI is supported for
 embeddings (protocol *Voyage AI*, key required). Keys are stored encrypted and only handed to
 the service calls that use the model.
+
+### 6.4 Token usage and cost
+
+The services that call models (`llm`, `extract`, `rag-ingest`, `rag-search`) report each call's
+tokens. The run page shows them per node and per run, with the cost; so do the run lists and the
+API (`usage` on runs and nodes). Every attempt counts, failed ones too.
+
+Costs are worked out by the worker when it records a call, with the prices of the day:
+
+1. **Declared models**: set *Prices, USD per million tokens* on the Models page (input, output,
+   and for chat models cache read and write; an empty cache price is charged as input). Leave
+   them empty for a model you run yourself: its tokens are counted, the cost stays *unpriced*.
+2. **`FLOWFORGE_MODEL_PRICES`** (4.1), by model id, for models used without being declared.
+3. **Claude** models called directly by the `llm` service: the Anthropic API list prices built
+   into the worker (`backend/app/usage.py`, dated). Discounts, batch or regional pricing are not
+   applied: override with `FLOWFORGE_MODEL_PRICES` if your rates differ.
+
+A total shown with a `+` includes unpriced calls: it is a lower bound. Changing a price applies to
+the calls recorded afterwards; earlier runs keep their cost.
 
 ## 7. Production checklist
 

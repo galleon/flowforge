@@ -29,11 +29,13 @@ class NativeAdapter(Adapter):
 
     @staticmethod
     def _error(resp: httpx.Response) -> AdapterError:
+        usage = None
         try:
             body = resp.json()
             err = body.get("error") or body.get("detail") or {}
             if isinstance(err, str):
                 err = {"message": err}
+            usage = body.get("usage") if isinstance(body, dict) else None
         except ValueError:
             err = {"message": resp.text[:500]}
         return AdapterError(
@@ -41,6 +43,7 @@ class NativeAdapter(Adapter):
             code=err.get("code") or f"http_{resp.status_code}",
             retryable=err.get("retryable", resp.status_code >= 500 or resp.status_code == 429),
             status=resp.status_code,
+            usage=usage,
         )
 
     async def _request(self, method: str, path: str, **kw) -> httpx.Response:
@@ -70,15 +73,15 @@ class NativeAdapter(Adapter):
         body = resp.json()
         if resp.status_code == 202 or body.get("job_id"):
             return InvokeResult(status="queued", job_id=body["job_id"])
-        return InvokeResult(status="succeeded", outputs=body.get("outputs") or {})
+        return InvokeResult(status="succeeded", outputs=body.get("outputs") or {}, usage=body.get("usage"))
 
     async def get_job(self, job_id: str) -> JobState:
         b = (await self._request("GET", f"/jobs/{job_id}")).json()
-        return JobState(**{k: b.get(k) for k in ("job_id", "status", "progress", "message", "outputs", "error")})
+        return JobState(**{k: b.get(k) for k in ("job_id", "status", "progress", "message", "outputs", "error", "usage")})
 
     async def cancel(self, job_id: str) -> JobState:
         b = (await self._request("POST", f"/jobs/{job_id}/cancel")).json()
-        return JobState(**{k: b.get(k) for k in ("job_id", "status", "progress", "message", "outputs", "error")})
+        return JobState(**{k: b.get(k) for k in ("job_id", "status", "progress", "message", "outputs", "error", "usage")})
 
     async def stream(self, job_id: str, last_event_id: int | None = None) -> AsyncIterator[StreamEvent]:
         headers = {"Last-Event-ID": str(last_event_id)} if last_event_id else {}
