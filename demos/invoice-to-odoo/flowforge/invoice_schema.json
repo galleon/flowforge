@@ -1,0 +1,47 @@
+{
+  "type": "object",
+  "description": "A supplier invoice received by the company (we are the customer).",
+  "properties": {
+    "vendor": {
+      "type": "object",
+      "description": "The seller: the company that issued the invoice and must be paid (never the 'Bill to' customer).",
+      "properties": {
+        "name": {"type": "string", "description": "Seller's legal name, as printed in the letterhead"},
+        "vat": {"type": ["string", "null"], "description": "Seller's VAT number without spaces, e.g. FR12345678901"},
+        "email": {"type": ["string", "null"], "description": "Seller's email address"},
+        "iban": {"type": ["string", "null"], "description": "IBAN the seller asks to be paid on, without spaces"}
+      },
+      "required": ["name", "vat", "email", "iban"],
+      "additionalProperties": false
+    },
+    "customer_name": {"type": "string", "description": "Who the invoice is addressed to ('Bill to')"},
+    "invoice_number": {"type": "string", "description": "The seller's invoice number"},
+    "invoice_date": {"type": "string", "format": "date", "description": "Invoice date, YYYY-MM-DD"},
+    "due_date": {"type": ["string", "null"], "format": "date", "description": "Payment due date, YYYY-MM-DD"},
+    "purchase_order": {"type": ["string", "null"], "description": "Our purchase order reference, if printed ('Your order')"},
+    "currency": {"type": "string", "description": "ISO 4217 code, e.g. EUR"},
+    "lines": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Every invoiced line, in order (not the subtotal, VAT or total rows)",
+      "items": {
+        "type": "object",
+        "properties": {
+          "description": {"type": "string"},
+          "product_code": {"type": ["string", "null"], "description": "The seller's reference for the item"},
+          "quantity": {"type": "number"},
+          "unit_price": {"type": "number", "description": "Price per unit, excluding VAT"}
+        },
+        "required": ["description", "product_code", "quantity", "unit_price"],
+        "additionalProperties": false
+      }
+    },
+    "subtotal": {"type": "number", "description": "Total excluding VAT"},
+    "tax_amount": {"type": "number", "description": "VAT amount"},
+    "total": {"type": "number", "description": "Total including VAT"},
+    "notes": {"type": ["string", "null"], "description": "Any payment instruction or warning printed on the invoice (e.g. changed bank details), verbatim"}
+  },
+  "required": ["vendor", "customer_name", "invoice_number", "invoice_date", "due_date", "purchase_order", "currency",
+               "lines", "subtotal", "tax_amount", "total", "notes"],
+  "additionalProperties": false
+}

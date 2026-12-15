@@ -1,0 +1,85 @@
+# Odoo 19 + the Odoo MCP server, for the invoice demo (runs on the Linux laptop, x86-64 or ARM64).
+#
+#   cp .env.example .env      # set the passwords and MCP_TOKEN
+#   docker compose up -d
+#   python3 ../seed/seed_odoo.py          # creates the database and the demo data
+#
+# Odoo:        http://<laptop>:8069   (log in with ODOO_ADMIN_LOGIN / ODOO_ADMIN_PASSWORD)
+# MCP server:  http://<laptop>:8070/mcp   (Bearer MCP_TOKEN): what Flowforge imports
+name: odoo-demo
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: odoo
+      POSTGRES_PASSWORD: ${ODOO_DB_PASSWORD:?set ODOO_DB_PASSWORD in .env}
+      POSTGRES_DB: postgres
+    volumes:
+      - odoo-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U odoo"]
+      interval: 5s
+      retries: 20
+
+  odoo:
+    image: odoo:${ODOO_TAG:-19.0}
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      HOST: db
+      USER: odoo
+      PASSWORD: ${ODOO_DB_PASSWORD}
+      MASTER_PASSWORD: ${ODOO_MASTER_PASSWORD:?set ODOO_MASTER_PASSWORD in .env}
+    # The master password (database manager) comes from .env, not from a committed odoo.conf.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printf '[options]\naddons_path = /mnt/extra-addons\ndata_dir = /var/lib/odoo\nadmin_passwd = %s\nlist_db = True\nproxy_mode = False\n' "$$MASTER_PASSWORD" > /tmp/odoo.conf
+        exec /entrypoint.sh odoo -c /tmp/odoo.conf
+    ports:
+      - "${ODOO_PORT:-8069}:8069"
+    volumes:
+      - odoo-data:/var/lib/odoo
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8069/web/health')\""]
+      interval: 10s
+      retries: 30
+      start_period: 30s
+
+  # Odoo MCP server (github.com/ivnvxd/mcp-server-odoo), streamable HTTP. YOLO mode: it talks to
+  # Odoo's standard XML-RPC API, no Odoo module to install, full read/write as ODOO_MCP_USER.
+  # Not published: only the gateway below reaches it.
+  odoo-mcp:
+    image: ghcr.io/ivnvxd/mcp-server-odoo:${MCP_SERVER_TAG:-0.9.0}
+    restart: unless-stopped
+    depends_on:
+      odoo: { condition: service_healthy }
+    command: ["--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      # Also the base of the record links it returns (e.g. the draft bill's URL in the run outputs):
+      # set ODOO_PUBLIC_URL to the address people open Odoo at, so those links work in a browser.
+      ODOO_URL: ${ODOO_PUBLIC_URL:-http://odoo:8069}
+      ODOO_DB: ${ODOO_DB:-northwind}
+      ODOO_USER: ${ODOO_ADMIN_LOGIN:-admin}
+      ODOO_PASSWORD: ${ODOO_ADMIN_PASSWORD:?set ODOO_ADMIN_PASSWORD in .env}
+      ODOO_YOLO: "true"
+      ODOO_MCP_LOG_LEVEL: INFO
+
+  # Bearer-token gate in front of the MCP server (which has no authentication of its own).
+  mcp-gateway:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on: [odoo-mcp]
+    environment:
+      MCP_TOKEN: ${MCP_TOKEN:?set MCP_TOKEN in .env}
+    ports:
+      - "${MCP_PORT:-8070}:8070"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+
+volumes:
+  odoo-db:
+  odoo-data:

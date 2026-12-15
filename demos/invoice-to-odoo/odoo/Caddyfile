@@ -1,0 +1,18 @@
+# Lets through only requests carrying "Authorization: Bearer <MCP_TOKEN>" (Flowforge sends it:
+# give the token when importing the MCP server). Everything else gets 401.
+{
+	admin off
+	auto_https off
+}
+
+:8070 {
+	@authorized header Authorization "Bearer {$MCP_TOKEN}"
+	handle @authorized {
+		reverse_proxy odoo-mcp:8000 {
+			flush_interval -1
+		}
+	}
+	handle {
+		respond "unauthorized" 401
+	}
+}

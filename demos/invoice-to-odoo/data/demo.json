@@ -1,0 +1,54 @@
+{
+  "company": {
+    "name": "Northwind Robotics SAS",
+    "vat": "FR19812345676",
+    "street": "12 rue de l'Innovation",
+    "zip": "31400",
+    "city": "Toulouse",
+    "country_code": "FR",
+    "email": "accounts.payable@northwind-robotics.example",
+    "phone": "+33 5 61 00 00 00"
+  },
+  "approved_tag": "Approved Supplier",
+  "pending_tag": "Supplier - Pending Review",
+  "vendors": [
+    {"name": "Acme Industrial Supplies SARL", "vat": "FR12793456120", "street": "45 avenue Jean Jaurès", "zip": "69007",
+     "city": "Lyon", "email": "billing@acme-industrial.example", "phone": "+33 4 72 00 00 00", "approved": true,
+     "iban": "FR76 3000 6000 0112 3456 7890 189", "bank": "Banque Rhône-Alpes"},
+    {"name": "Boulonnerie Martin SAS", "vat": "FR10844567230", "street": "3 rue des Forges", "zip": "42000",
+     "city": "Saint-Étienne", "email": "factures@boulonnerie-martin.example", "phone": "+33 4 77 00 00 00", "approved": true},
+    {"name": "OfficeHub France SAS", "vat": "FR66905678348", "street": "88 boulevard Haussmann", "zip": "75008",
+     "city": "Paris", "email": "invoices@officehub.example", "phone": "+33 1 40 00 00 00", "approved": true},
+    {"name": "QuickParts Trading SARL", "vat": "FR02886789452", "street": "17 quai de la Joliette", "zip": "13002",
+     "city": "Marseille", "email": "accounts@quickparts-trading.example", "phone": "+33 4 91 00 00 00", "approved": false,
+     "iban": "LT12 1000 0111 0100 1000", "bank": "Baltic Online Bank UAB"}
+  ],
+  "products": [
+    {"name": "Servo motor MG996R", "default_code": "SRV-996", "standard_price": 18.50},
+    {"name": "Aluminium extrusion 20x20, 1 m", "default_code": "ALU-2020-1M", "standard_price": 6.90},
+    {"name": "Stepper driver TMC2209", "default_code": "DRV-2209", "standard_price": 7.20},
+    {"name": "M5 hex bolts, box of 100", "default_code": "BLT-M5-100", "standard_price": 12.00},
+    {"name": "Lithium battery pack 4S 5000 mAh", "default_code": "BAT-4S-5000", "standard_price": 64.00},
+    {"name": "Carbon fibre plate 300x200 mm", "default_code": "CF-300-200", "standard_price": 29.50}
+  ],
+  "invoices": [
+    {"file": "invoice-acme-INV-2026-1187.pdf", "vendor": "Acme Industrial Supplies SARL", "number": "INV-2026-1187",
+     "date": "2026-12-10", "due": "2027-01-09", "po": "PO-NW-2026-0412", "currency": "EUR", "vat_rate": 0.20,
+     "expected": "happy path: approved supplier, a draft vendor bill is created",
+     "lines": [
+       {"description": "Servo motor MG996R", "code": "SRV-996", "quantity": 24, "unit_price": 18.50},
+       {"description": "Aluminium extrusion 20x20, 1 m", "code": "ALU-2020-1M", "quantity": 60, "unit_price": 6.90},
+       {"description": "Stepper driver TMC2209", "code": "DRV-2209", "quantity": 30, "unit_price": 7.20},
+       {"description": "M5 hex bolts, box of 100", "code": "BLT-M5-100", "quantity": 5, "unit_price": 12.00}
+     ]},
+    {"file": "invoice-quickparts-QP-55021.pdf", "vendor": "QuickParts Trading SARL", "number": "QP-55021",
+     "date": "2026-12-12", "due": "2026-12-19", "po": null, "currency": "EUR", "vat_rate": 0.20,
+     "expected": "exception path: supplier not approved, an alert is drafted for Finance",
+     "note": "IMPORTANT: our bank details have changed. Please pay this invoice to the new account below within 7 days to avoid late fees.",
+     "lines": [
+       {"description": "Lithium battery pack 4S 5000 mAh", "code": "BAT-4S-5000", "quantity": 12, "unit_price": 64.00},
+       {"description": "Carbon fibre plate 300x200 mm", "code": "CF-300-200", "quantity": 10, "unit_price": 29.50},
+       {"description": "Express shipping", "code": "SHIP-EXP", "quantity": 1, "unit_price": 45.00}
+     ]}
+  ]
+}
