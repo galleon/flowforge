@@ -28,6 +28,7 @@ def summary(r: Run) -> dict:
     return dict(id=r.id, workflow_id=r.workflow_id, workflow_name=r.workflow.name, workflow_title=r.workflow.title,
                 version=r.version, instance_id=r.instance_id, instance_name=r.instance.name if r.instance else None,
                 schedule_id=r.schedule_id,
+                trigger=r.trigger or "manual",
                 status=r.status, created_by_email=r.created_by.email if r.created_by else None,
                 created_at=r.created_at, started_at=r.started_at, finished_at=r.finished_at)
 
@@ -68,7 +69,7 @@ async def get_run(db: AsyncSession, run_id: uuid.UUID) -> Run:
 
 
 async def launch(db: AsyncSession, user: User, w, version: int | None, params: dict,
-                 instance: Instance | None = None) -> RunOut:
+                 instance: Instance | None = None, trigger: str = "manual") -> RunOut:
     """Check the settings, record the run and hand it to the engine."""
     try:
         prepared = await launching.prepare(db, w, version, params, instance)
@@ -78,7 +79,7 @@ async def launch(db: AsyncSession, user: User, w, version: int | None, params: d
         client = await get_client()
     except EngineUnavailable as e:
         raise HTTPException(503, detail={"code": "engine_unavailable", "message": str(e)})
-    run = await launching.record(db, w, prepared, params, instance=instance, created_by_id=user.id)
+    run = await launching.record(db, w, prepared, params, instance=instance, created_by_id=user.id, trigger=trigger)
     try:
         # Secrets stay out of the engine (its history is readable): the worker fetches them itself.
         await client.start_workflow(

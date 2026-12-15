@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import httpx
 
 from .. import invocation, model_registry, openapi
+from ..adapters import mcp as mcp_adapter
 from ..adapters.http import make_client
 from ..adapters import AdapterError, ServiceTarget, adapter_config_schema, adapter_kinds, build_adapter
 from ..contract import Manifest, node_output_schema, validate_instance
@@ -19,6 +20,8 @@ from ..db import get_db
 from ..deps import can_edit, current_user, require
 from ..models import NodeCache, Role, Service, User, Workflow, WorkflowVersion
 from ..schemas import (
+    McpImport,
+    McpSource,
     OpenAPIImport,
     OpenAPISource,
     ServiceCreate,
@@ -234,6 +237,54 @@ async def openapi_import(body: OpenAPIImport, db: AsyncSession = Depends(get_db)
             created.append(await _register(db, user, "rest", adapter, Manifest.model_validate(o.manifest), body.auth_token))
         except HTTPException as e:
             skipped.append({"key": key, "reason": e.detail if isinstance(e.detail, str) else str(e.detail)})
+    return {"created": created, "skipped": skipped}
+
+
+# ------------------------------------------------------------------------------ MCP
+async def _mcp_tools(body: McpSource) -> tuple[dict, list[dict], str]:
+    try:
+        info, tools = await mcp_adapter.server_tools(body.url, body.auth_token, body.headers)
+    except mcp_adapter.McpError as e:
+        raise HTTPException(422, detail={"code": "mcp_unreachable", "message": e.message})
+    prefix = mcp_adapter.slug(info.get("name") or "mcp") if body.prefix is None else body.prefix.strip()
+    return info, tools, prefix
+
+
+@router.post("/mcp/preview")
+async def mcp_preview(body: McpSource, db: AsyncSession = Depends(get_db), _: User = Depends(require(Role.editor))):
+    """What importing this MCP server would register: one service per tool."""
+    info, tools, prefix = await _mcp_tools(body)
+    have = {(n, v): i for i, n, v in (await db.execute(select(Service.id, Service.name, Service.version))).all()}
+    out = []
+    for t in tools:
+        m = mcp_adapter.tool_manifest(t, info, prefix)
+        out.append({"tool": t["name"], "name": m["name"], "version": m["version"], "title": m["title"],
+                    "description": m["description"], "structured": bool(t.get("outputSchema")),
+                    "read_only": bool((t.get("annotations") or {}).get("readOnlyHint")),
+                    "registered": have.get((m["name"], m["version"]))})
+    return {"name": info.get("name"), "version": info.get("version"), "instructions": info.get("instructions"),
+            "prefix": prefix, "tools": out}
+
+
+@router.post("/mcp/import")
+async def mcp_import(body: McpImport, db: AsyncSession = Depends(get_db), user: User = Depends(require(Role.editor))):
+    """Register the chosen tools of an MCP server as `mcp` services."""
+    info, tools, prefix = await _mcp_tools(body)
+    by_name = {t["name"]: t for t in tools}
+    created, skipped = [], []
+    for name in dict.fromkeys(body.tools):
+        t = by_name.get(name)
+        if t is None:
+            skipped.append({"tool": name, "reason": "no such tool"})
+            continue
+        manifest = mcp_adapter.tool_manifest(t, info, prefix)
+        cfg = {"url": body.url, "tool": name, "prefix": prefix, "headers": body.headers,
+               "structured": bool(t.get("outputSchema"))}
+        adapter = make_adapter("mcp", cfg, manifest, body.auth_token)
+        try:
+            created.append(await _register(db, user, "mcp", adapter, Manifest.model_validate(manifest), body.auth_token))
+        except HTTPException as e:
+            skipped.append({"tool": name, "reason": e.detail if isinstance(e.detail, str) else str(e.detail)})
     return {"created": created, "skipped": skipped}
 
 

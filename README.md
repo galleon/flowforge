@@ -11,8 +11,10 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 > running published workflows on Temporal (step 3a), and instances that keep a workflow's run
 > settings and encrypted secrets (step 3b), live run views (step 3c), and conditions and loops
 > (step 3d), cron schedules and streaming between nodes (step 4), and the `rest` adapter with
-> OpenAPI import (step 5a), and text templates and an LLM node (Claude) with typed structured
-> answers (step 6a, from issue #8). Other adapters come next (see Roadmap).
+> OpenAPI import (step 5a), the `mcp` adapter with MCP server import (step 5b), text templates and
+> an LLM node (Claude) with typed structured answers (step 6a, from issue #8), and the `extract`
+> service and webhook triggers. Other adapters come next (see Roadmap). Demos live in
+> [`demos/`](demos/): [supplier invoice to Odoo](demos/invoice-to-odoo/README.md).
 
 ## Documentation
 
@@ -30,7 +32,7 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 ┌───────────────────────────────────▼───────────────────────────────────┐
 │ Flowforge API (FastAPI)                                               │
 │  auth (JWT, roles) · service registry · workflows · instances · runs  │
-│  adapters: native ✅ · rest ✅ · docker · mcp · grpc · python (sandbox)│
+│  adapters: native ✅ · rest ✅ · mcp ✅ · docker · grpc · python (sandbox)│
 └──────┬───────────────────────────────┬────────────────────────────────┘
        │ SQLAlchemy                     │ Temporal
    PostgreSQL                     workers ─ call services via adapters ─▶ remote services
@@ -195,6 +197,13 @@ app = svc.app        # uvicorn mymodule:app
    runs use the instance's settings as they are when they fire, and are marked with a clock in
    **Runs**. Deleting an instance or a workflow deletes its schedules.
 
+8. **Webhook** (on the instance page): a secret URL (`/api/hooks/ffwh_…`, shown once, stored
+   hashed) that starts a run of the instance when something POSTs to it: a script, a mail or scanner
+   gateway, another system. A multipart body's files become the file parameters (uploaded as
+   artifacts) and its other fields parameters; a JSON body is an object of parameters; both are
+   merged over the instance's. `?wait=<s>` (≤ 600) answers with the run's outputs once it ends.
+   **New URL** replaces it, **Turn off** removes it. The run is started as the instance owner.
+
 **Models.** Models run apart from the services that use them, and an admin declares them on the
 **Models** page: a name (`gemma4`), a kind (chat or embedding), the protocol (any
 OpenAI-compatible server: vLLM, NIM, TEI, Ollama…; or Voyage AI), the base URL as the services
@@ -329,7 +338,8 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
    - 5a ✅ `rest`: import an OpenAPI 3 document (JSON or YAML), one service per operation:
      parameters and body become inputs, the response the outputs (JSON, text, or a file stored
      as an artifact); multipart uploads take files; API keys per service or per instance
-   - 5b `mcp`: one service per tool of an MCP server
+   - 5b ✅ `mcp`: import an MCP server (streamable HTTP), one service per tool; typed outputs
+     from the tools' `outputSchema` (`structuredContent`), text and parsed JSON otherwise; bearer token
    - 5c `docker` and `python` (sandboxed container, no network by default)
    - 5d `grpc` (server reflection)
 6. GenAI workflows (issue #8):
@@ -338,4 +348,7 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
    - 6b ✅ caching per node, model registry (declared, health-checked models; `gemma4` and
      `embedgemma2` profiles on NVIDIA vLLM), Docling conversion, pgvector, `rag-ingest` and
      `rag-search`, LLM node on declared chat models
+   - ✅ `extract`: a document's fields as JSON matching a schema set on the node (Docling, then a
+     declared chat model with constrained decoding, validated, retried with the errors); webhook
+     triggers on instances
    - 6c MCP in both directions, then an agent node; token and cost tracking; human approval

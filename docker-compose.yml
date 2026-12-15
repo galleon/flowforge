@@ -138,6 +138,18 @@ services:
     ports:
       - "8106:8000"
 
+  # Fields from documents as JSON matching a schema set on the node: Docling (profile `docling`)
+  # converts the file, a declared chat model (e.g. gemma4) fills the schema. Text needs no Docling.
+  extract:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args: { SERVICE: extract }
+    environment:
+      DOCLING_URL: http://docling:5001
+    ports:
+      - "8110:8000"
+
   # Vector store for the RAG services (pgvector), apart from Flowforge's own database.
   vectordb:
     image: pgvector/pgvector:pg16

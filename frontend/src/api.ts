@@ -165,6 +165,7 @@ export interface RunSummary {
   instance_id: string | null;
   instance_name: string | null;
   schedule_id: string | null;
+  trigger?: "manual" | "schedule" | "webhook";
   status: RunStatus;
   created_by_email: string | null;
   created_at: string;
@@ -241,6 +242,9 @@ export interface Instance {
   owner_email: string | null;
   can_edit: boolean;
   issues: Issue[];
+  /** A webhook URL starts runs of this instance (the URL itself is shown only when made). */
+  webhook: boolean;
+  webhook_created_at: string | null;
   created_at: string;
   updated_at: string;
 }

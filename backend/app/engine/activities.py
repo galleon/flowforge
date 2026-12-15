@@ -75,7 +75,7 @@ async def prepare_scheduled_run(schedule_id: str, engine_id: str) -> dict:
             if existing is None:
                 s.add(Run(workflow_id=w.id, version=inst.version or w.latest_version or 0, params=params, config={},
                           instance_id=inst.id, schedule_id=sched.id, engine_id=engine_id, created_by_id=sched.owner_id,
-                          status=RunStatus.failed.value, finished_at=now(),
+                          trigger="schedule", status=RunStatus.failed.value, finished_at=now(),
                           error={"message": f"scheduled run refused: {e}", "detail": e.detail}))
                 await s.commit()
             return {"error": str(e)}

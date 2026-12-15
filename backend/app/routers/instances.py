@@ -1,5 +1,6 @@
 """Workflow instances: saved run settings (version, parameters, config overrides, secrets)."""
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -9,11 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db import get_db
 from ..deps import can_edit, current_user, require
 from ..models import Instance, Role, Run, Schedule, User, WorkflowVersion
-from ..schemas import InstanceCreate, InstanceOut, InstanceRunIn, InstanceUpdate, RunOut
+from ..schemas import InstanceCreate, InstanceOut, InstanceRunIn, InstanceUpdate, RunOut, WebhookOut
 from ..security import encrypt_secret
 from ..settings_check import check_settings
 from ..workflow import Graph
-from . import schedules
+from . import hooks, schedules
 from .runs import launch
 from .workflows import get_workflow, service_infos
 
@@ -45,7 +46,8 @@ async def _out(db: AsyncSession, inst: Instance, user: User) -> InstanceOut:
         secrets={n: sorted(f) for n, f in (inst.secrets_enc or {}).items() if f},
         owner_email=inst.owner.email if inst.owner else None,
         can_edit=user.role != Role.viewer and can_edit(user, inst.owner_id),
-        issues=[i.to_dict() for i in issues], created_at=inst.created_at, updated_at=inst.updated_at)
+        issues=[i.to_dict() for i in issues], webhook=inst.webhook_hash is not None,
+        webhook_created_at=inst.webhook_created_at, created_at=inst.created_at, updated_at=inst.updated_at)
 
 
 async def _get(db: AsyncSession, instance_id: uuid.UUID) -> Instance:
@@ -164,6 +166,27 @@ async def delete_instance(instance_id: uuid.UUID, db: AsyncSession = Depends(get
     for sc in scheds:
         await db.delete(sc)
     await db.delete(inst)
+    await db.commit()
+
+
+@router.post("/instances/{instance_id}/webhook", response_model=WebhookOut, status_code=201)
+async def create_webhook(instance_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(require(Role.editor))):
+    """Turn on the webhook (or replace its URL: the old one stops working). The URL is shown only now."""
+    inst = await _get(db, instance_id)
+    _check_edit(user, inst)
+    token, digest = hooks.new_token()
+    inst.webhook_hash, inst.webhook_created_at = digest, datetime.now(timezone.utc)
+    await db.commit()
+    return WebhookOut(path=f"/api/hooks/{token}", token=token, created_at=inst.webhook_created_at)
+
+
+@router.delete("/instances/{instance_id}/webhook", status_code=204)
+async def delete_webhook(instance_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(require(Role.editor))):
+    inst = await _get(db, instance_id)
+    _check_edit(user, inst)
+    inst.webhook_hash = inst.webhook_created_at = None
     await db.commit()
 
 

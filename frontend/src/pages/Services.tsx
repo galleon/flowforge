@@ -70,7 +70,7 @@ export function Services() {
 function RegisterDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const navigate = useNavigate();
   const toast = useToast();
-  const [tab, setTab] = useState<"url" | "openapi" | "adapter">("url");
+  const [tab, setTab] = useState<RegisterTab>("url");
   const [baseUrl, setBaseUrl] = useState("http://");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
@@ -86,6 +86,9 @@ function RegisterDialog({ onClose, onDone }: { onClose: () => void; onDone: () =
       <OpenAPIImport onClose={onClose} onDone={onDone}
         tabs={<Tabs tab={tab} setTab={setTab} />} />
     );
+  }
+  if (tab === "mcp") {
+    return <McpImport onClose={onClose} onDone={onDone} tabs={<Tabs tab={tab} setTab={setTab} />} />;
   }
 
   const submit = async () => {
@@ -148,10 +151,10 @@ function RegisterDialog({ onClose, onDone }: { onClose: () => void; onDone: () =
   );
 }
 
-type RegisterTab = "url" | "openapi" | "adapter";
+type RegisterTab = "url" | "openapi" | "mcp" | "adapter";
 
 function Tabs({ tab, setTab }: { tab: RegisterTab; setTab: (t: RegisterTab) => void }) {
-  const tabs: [RegisterTab, string][] = [["url", "From URL"], ["openapi", "From OpenAPI"], ["adapter", "With an adapter"]];
+  const tabs: [RegisterTab, string][] = [["url", "From URL"], ["openapi", "From OpenAPI"], ["mcp", "From MCP server"], ["adapter", "With an adapter"]];
   return (
     <div className="tabs">
       {tabs.map(([t, label]) => (
@@ -297,6 +300,134 @@ function OpenAPIImport({ onClose, onDone, tabs }: { onClose: () => void; onDone:
               Stored encrypted, never shown again.
             </span>
           </label>
+        </>
+      )}
+      <ErrorText error={error} />
+    </Dialog>
+  );
+}
+
+interface McpTool {
+  tool: string;
+  name: string;
+  version: string;
+  title: string;
+  description: string;
+  structured: boolean;
+  read_only: boolean;
+  registered: string | null;
+}
+interface McpPreview {
+  name: string | null;
+  version: string | null;
+  instructions: string | null;
+  prefix: string;
+  tools: McpTool[];
+}
+
+/** Import an MCP server (streamable HTTP): one `mcp` service per chosen tool. */
+function McpImport({ onClose, onDone, tabs }: { onClose: () => void; onDone: () => void; tabs: ReactNode }) {
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [url, setUrl] = useState("http://");
+  const [prefix, setPrefix] = useState<string | null>(null);
+  const [token, setToken] = useState("");
+  const [preview, setPreview] = useState<McpPreview | null>(null);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const source = () => ({ url: url.trim(), prefix, auth_token: token || null });
+
+  const load = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const p = await api.post<McpPreview>("/services/mcp/preview", source());
+      setPreview(p);
+      setPrefix(p.prefix);
+      setChosen(new Set(p.tools.filter((t) => !t.registered).map((t) => t.tool)));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const submit = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api.post<{ created: Service[]; skipped: { tool: string; reason: string }[] }>("/services/mcp/import", {
+        ...source(), tools: [...chosen],
+      });
+      toast(`Registered ${r.created.length} service${r.created.length === 1 ? "" : "s"}` +
+        (r.skipped.length ? `, skipped ${r.skipped.length}: ${r.skipped.map((x) => `${x.tool} (${x.reason})`).join("; ")}` : ""),
+        r.skipped.length ? "error" : undefined);
+      onDone();
+      if (r.created.length === 1) navigate(`/services/${r.created[0].id}`);
+      else onClose();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const toggle = (tool: string) => setChosen((c) => {
+    const n = new Set(c);
+    if (n.has(tool)) n.delete(tool); else n.add(tool);
+    return n;
+  });
+
+  return (
+    <Dialog title="Register a service" onClose={onClose} wide
+      footer={<>
+        <button onClick={onClose}>Cancel</button>
+        {preview
+          ? <button className="primary" onClick={submit} disabled={busy || chosen.size === 0}>
+              {busy ? "Registering…" : `Register ${chosen.size} tool${chosen.size === 1 ? "" : "s"}`}</button>
+          : <button className="primary" onClick={load} disabled={busy || !url.trim()}>{busy ? "Connecting…" : "List tools"}</button>}
+      </>}>
+      {tabs}
+      <p className="muted small-text">An MCP server over streamable HTTP: each tool becomes a service, its input schema the inputs. Tools that declare an output schema give typed outputs; the others give their text (and its JSON, when it is JSON).</p>
+      <label className="field">
+        <span className="field-label">MCP endpoint URL</span>
+        <input value={url} autoFocus placeholder="http://odoo-mcp:8000/mcp"
+          onChange={(e) => { setUrl(e.target.value); setPreview(null); }}
+          onKeyDown={(e) => e.key === "Enter" && !preview && load()} />
+        <span className="field-help">As reachable from the API server and the workers.</span>
+      </label>
+      <label className="field">
+        <span className="field-label">Bearer token (optional)</span>
+        <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
+        <span className="field-help">Sent to the server on every call. Stored encrypted, never shown again.</span>
+      </label>
+      {preview && (
+        <>
+          <label className="field">
+            <span className="field-label">Name prefix</span>
+            <input value={prefix ?? ""} onChange={(e) => setPrefix(e.target.value)} onBlur={load} />
+            <span className="field-help">Service names are prefix.tool, e.g. {preview.tools[0]?.name ?? "server.tool"}.</span>
+          </label>
+          <div className="row small-text">
+            <strong>{preview.name}</strong>{preview.version && <span className="badge">v{preview.version}</span>}
+            <span className="muted">{preview.tools.length} tools</span>
+            <span className="spacer" />
+            <button className="ghost small" onClick={() => setChosen(new Set(preview.tools.filter((t) => !t.registered).map((t) => t.tool)))}>All</button>
+            <button className="ghost small" onClick={() => setChosen(new Set())}>None</button>
+          </div>
+          <div className="op-list">
+            {preview.tools.map((t) => (
+              <label key={t.tool} className="op" title={t.description}>
+                <input type="checkbox" checked={chosen.has(t.tool)} disabled={!!t.registered} onChange={() => toggle(t.tool)} />
+                <code className="op-path">{t.tool}</code>
+                <span className="op-title">{t.title !== t.tool ? t.title : t.description.split("\n")[0].slice(0, 80)}</span>
+                <span className="spacer" />
+                {t.read_only && <span className="badge">read-only</span>}
+                {t.structured && <span className="badge" title="Declares an output schema: typed outputs">typed</span>}
+                {t.registered ? <Link className="small-text" to={`/services/${t.registered}`} onClick={onClose}>registered</Link>
+                  : <code className="small-text muted">{t.name}</code>}
+              </label>
+            ))}
+          </div>
         </>
       )}
       <ErrorText error={error} />

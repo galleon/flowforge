@@ -41,6 +41,7 @@ Flowforge runs as a set of containers described in `docker-compose.yml`.
 | Container | Role | Published port | Persistent data |
 |---|---|---|---|
 | `llm` | LLM node: Claude, or a declared chat model | 8106 | none |
+| `extract` | Fields from a document as JSON matching a schema set on the node (Docling, then a declared chat model) | 8110 | none |
 | `rag-ingest`, `rag-search` | Add documents to, and search, vector collections | 8107, 8108 | none |
 | `vectordb` | Vector store for the RAG services (PostgreSQL + pgvector) | none | `vectordata` |
 | `text-stats`, `slow-counter`, `gzip-file`, `keyed-greeter`, `bookshelf` | Demo services | 8101 to 8105 | none |
@@ -146,9 +147,10 @@ password and create the other users.
 
 On the **Services** page, **Register service** by its URL as the platform reaches it, which
 inside the compose network is the container name and port 8000: `http://llm:8000`,
-`http://rag-ingest:8000`, `http://rag-search:8000`, `http://docling-convert:8000`. Flowforge reads
-the service's description and checks that it answers. REST APIs are imported from their OpenAPI
-document instead (see the README).
+`http://extract:8000`, `http://rag-ingest:8000`, `http://rag-search:8000`,
+`http://docling-convert:8000`. Flowforge reads the service's description and checks that it
+answers. REST APIs are imported from their OpenAPI document, and MCP servers from their URL, instead
+(see [the service contract](service-contract.md), section 4).
 
 ## 4. Configuration reference
 
@@ -247,7 +249,7 @@ Set in `docker-compose.yml`; listed here for when you run services elsewhere.
 |---|---|---|
 | `SERVICE_TOKEN` | services built with the Flowforge SDK | When set, the service requires `Authorization: Bearer <token>`. Give the same token when registering the service in Flowforge. |
 | `RAG_DATABASE_URL` | `rag-ingest`, `rag-search` | Vector store (`postgresql://user:password@host:5432/db`, pgvector installed or installable). Empty: an in-memory store, lost on restart (tests only). |
-| `DOCLING_URL` | `docling-convert` | Address of docling-serve (default `http://docling:5001`). |
+| `DOCLING_URL` | `docling-convert`, `extract` | Address of docling-serve (default `http://docling:5001`). |
 | `ANTHROPIC_API_KEY` | `llm` | See 4.2. |
 
 The web app (`ui`) has no variables: it calls the API on its own origin, under `/api/`.
@@ -384,7 +386,7 @@ entry point, behind HTTPS:
 | 3000 | `ui`: web app and `/api/` | Keep, behind a TLS reverse proxy |
 | 8000 | `api` directly | Close (the `ui` container already forwards `/api/`) |
 | 8233 | Temporal web UI: **no authentication**, shows workflow data | Close, or restrict to administrators |
-| 8101 to 8109 | Services, directly | Close: the worker reaches them on the compose network |
+| 8101 to 8110 | Services, directly | Close: the worker reaches them on the compose network |
 
 To close a port, delete its `ports:` lines in `docker-compose.yml`, or bind it to the loopback
 interface (`"127.0.0.1:8233:8233"`) and reach it through an SSH tunnel.

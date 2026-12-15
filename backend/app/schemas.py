@@ -90,6 +90,17 @@ class OpenAPIImport(OpenAPISource):
     auth_token: str | None = Field(None, description="API key or token used when an instance sets none (stored encrypted)")
 
 
+class McpSource(BaseModel):
+    url: str = Field(description="MCP server endpoint (streamable HTTP), e.g. http://odoo-mcp:8000/mcp")
+    prefix: str | None = Field(None, description="Prefix of the service names (default: the server's name)")
+    headers: dict[str, str] = Field(default_factory=dict, description="Fixed headers sent to the server")
+    auth_token: str | None = Field(None, description="Bearer token for the server (stored encrypted)")
+
+
+class McpImport(McpSource):
+    tools: list[str] = Field(min_length=1, description="Names of the tools to register")
+
+
 class ServiceUpdate(BaseModel):
     adapter_config: dict[str, Any] | None = None
     auth_token: str | None = Field(None, description="Empty string removes the token")
@@ -268,6 +279,7 @@ class RunSummary(BaseModel):
     instance_id: uuid.UUID | None = None
     instance_name: str | None = None
     schedule_id: uuid.UUID | None = None
+    trigger: str = Field("manual", description="What started the run: manual, schedule or webhook")
     status: str
     created_by_email: str | None
     created_at: datetime
@@ -324,8 +336,16 @@ class InstanceOut(BaseModel):
     owner_email: str | None
     can_edit: bool
     issues: list[IssueOut]
+    webhook: bool = Field(False, description="A webhook URL starts runs of this instance")
+    webhook_created_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class WebhookOut(BaseModel):
+    path: str = Field(description="POST here to start a run (relative to the API root); shown only once")
+    token: str = Field(description="The secret in the path: whoever has it can start runs")
+    created_at: datetime
 
 
 class InstanceRunIn(BaseModel):

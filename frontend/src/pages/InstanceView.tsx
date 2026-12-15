@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useBlocker, useNavigate, useParams } from "react-router";
 import { api, type Graph, type Instance, type JSONSchema, type RunSummary, type Service, type Version, type VersionSummary, type Workflow } from "../api";
+import type { ReactNode } from "react";
 import { atLeast, useAuth } from "../auth";
 import { RunDialog } from "../components/RunDialog";
 import { Schedules } from "../components/Schedules";
+import { Webhook } from "../components/Webhook";
 import { JsonInput, SchemaForm } from "../components/SchemaForm";
 import { Dialog, duration, Empty, ErrorText, Icon, StatusBadge, timeAgo, useLoad, useToast } from "../components/ui";
 import { properties, secretFields } from "../lib/schema";
@@ -183,37 +185,52 @@ export function InstanceView() {
         {hasParams && <p className="field-help">Saved values; they can still be changed when starting a run.</p>}
       </section>
 
+      <Schedules instanceId={inst.id} canAdd={atLeast(user, "editor")}
+        blocked={errors.length ? errors.map((i) => i.message).join("; ") : null} />
+
+      <Webhook inst={inst} editable={editable} params={graph?.params_schema}
+        onChange={(i) => { setInst(i); }} />
+
       <section className="panel pad stack">
-        <h2>Node settings</h2>
+        <div className="stack tight">
+          <h2>Node settings</h2>
+          <p className="field-help">This instance runs every node with the workflow's settings. Open a node to change some
+            of them for this instance only: empty fields keep the workflow's value, shown in grey.</p>
+        </div>
         {graph && nodesWithSettings.length === 0 && <span className="muted small-text">No node of this version has config or secrets.</span>}
-        {nodesWithSettings.map(({ node, svc, form, secrets, required }) => {
-          const overrides = draft.config[node.id] ?? {};
-          return (
-            <div key={node.id} className="node-settings stack tight">
-              <div className="row"><code>{node.id}</code><span className="faint small-text">{svc ? `${svc.name}@${svc.version}` : ""}</span></div>
-              {form && (
-                <>
+        <div className="node-cards">
+          {nodesWithSettings.map(({ node, svc, form, secrets, required }) => {
+            const overrides = draft.config[node.id] ?? {};
+            const count = Object.keys(overrides).length;
+            const stored = inst.secrets[node.id] ?? [];
+            const missing = secrets.filter((f) => required.has(f) && !stored.includes(f) && !secretEdits[node.id]?.[f]);
+            return (
+              <NodeCard key={node.id} id={node.id} service={svc ? `${svc.name}@${svc.version}` : ""}
+                initiallyOpen={count > 0 || missing.length > 0}
+                status={<>
+                  {count > 0 ? <span className="badge accent">{count} override{count === 1 ? "" : "s"}</span>
+                    : <span className="small-text faint">workflow settings</span>}
+                  {missing.length > 0 && <span className="badge err">secret needed</span>}
+                  {stored.length > 0 && <span className="badge ok"><Icon name="key" size={11} /> {stored.length}</span>}
+                </>}>
+                {form && (
                   <SchemaForm schema={form} value={overrides} disabled={!editable}
                     onChange={(v) => {
                       const config = { ...draft.config };
                       if (v && Object.keys(v).length) config[node.id] = v; else delete config[node.id];
                       set({ config });
                     }} />
-                  <p className="field-help">Empty fields use the workflow's value{Object.keys(node.config).length ? ` (${Object.entries(node.config).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ")})` : ""}.</p>
-                </>
-              )}
-              {secrets.map((field) => (
-                <SecretField key={`${field}@${inst.updated_at}`} field={field} required={required.has(field)} disabled={!editable}
-                  isSet={(inst.secrets[node.id] ?? []).includes(field)} edit={secretEdits[node.id]?.[field]}
-                  onChange={(v) => setSecret(node.id, field, v)} />
-              ))}
-            </div>
-          );
-        })}
+                )}
+                {secrets.map((field) => (
+                  <SecretField key={`${field}@${inst.updated_at}`} field={field} required={required.has(field)} disabled={!editable}
+                    isSet={stored.includes(field)} edit={secretEdits[node.id]?.[field]}
+                    onChange={(v) => setSecret(node.id, field, v)} />
+                ))}
+              </NodeCard>
+            );
+          })}
+        </div>
       </section>
-
-      <Schedules instanceId={inst.id} canAdd={atLeast(user, "editor")}
-        blocked={errors.length ? errors.map((i) => i.message).join("; ") : null} />
 
       <section className="stack tight">
         <div className="row">
@@ -224,11 +241,12 @@ export function InstanceView() {
         {runs.data?.length === 0 ? <Empty title="Not run yet" /> : (
           <div className="panel" style={{ overflowX: "auto" }}>
             <table>
-              <thead><tr><th>Status</th><th>Version</th><th>Started</th><th>Duration</th><th>By</th></tr></thead>
+              <thead><tr><th>Status</th><th>Trigger</th><th>Version</th><th>Started</th><th>Duration</th><th>By</th></tr></thead>
               <tbody>
                 {runs.data?.map((r) => (
                   <tr key={r.id} className="clickable" onClick={() => navigate(`/runs/${r.id}`)}>
-                    <td><StatusBadge status={r.status} />{r.schedule_id && <span className="faint" title="Started by a schedule"> <Icon name="clock" size={12} /></span>}</td>
+                    <td><StatusBadge status={r.status} /></td>
+                    <td><Trigger run={r} /></td>
                     <td><span className="badge">v{r.version}</span></td>
                     <td className="muted">{timeAgo(r.created_at)}</td>
                     <td className="muted">{duration(r.started_at, r.finished_at)}</td>
@@ -260,6 +278,32 @@ export function InstanceView() {
   );
 }
 
+/** What started a run. */
+function Trigger({ run }: { run: RunSummary }) {
+  const t = run.trigger ?? (run.schedule_id ? "schedule" : "manual");
+  const icon = t === "schedule" ? "clock" : t === "webhook" ? "link" : "play";
+  return <span className="trigger"><Icon name={icon} size={12} /> {t}</span>;
+}
+
+/** One node's settings, folded to a one-line summary until opened. */
+function NodeCard({ id, service, status, initiallyOpen, children }: {
+  id: string; service: string; status: ReactNode; initiallyOpen: boolean; children: ReactNode;
+}) {
+  const [open, setOpen] = useState(initiallyOpen);
+  return (
+    <div className={`node-card${open ? " open" : ""}`}>
+      <button type="button" className="node-card-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="chev"><Icon name="chevron" size={14} /></span>
+        <code>{id}</code>
+        <span className="faint small-text">{service}</span>
+        <span className="spacer" />
+        {status}
+      </button>
+      {open && <div className="node-card-body">{children}</div>}
+    </div>
+  );
+}
+
 /** A write-only field: shows whether a value is stored, lets you replace or remove it. */
 function SecretField({ field, required, isSet, edit, disabled, onChange }: {
   field: string; required: boolean; isSet: boolean; edit: string | null | undefined; disabled: boolean;
@@ -269,7 +313,7 @@ function SecretField({ field, required, isSet, edit, disabled, onChange }: {
   const status = edit === null ? <span className="badge warn">will be removed</span>
     : edit !== undefined ? <span className="badge accent">new value, not saved</span>
     : isSet ? <span className="badge ok">set</span>
-    : <span className={`badge ${required ? "err" : ""}`}>not set{required ? " · required" : ""}</span>;
+    : <span className={`badge ${required ? "err" : ""}`}>not set{required ? " · required" : " · optional"}</span>;
   return (
     <div className="secret-field">
       <span className="row"><Icon name="key" size={14} /><span className="field-label">{field}</span>{status}</span>

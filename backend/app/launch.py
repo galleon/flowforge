@@ -53,10 +53,11 @@ async def prepare(db: AsyncSession, w: Workflow, version: int | None, params: di
 
 
 async def record(db: AsyncSession, w: Workflow, p: Prepared, params: dict, *, instance: Instance | None = None,
-                 created_by_id=None, schedule_id=None, engine_id: str | None = None) -> Run:
+                 created_by_id=None, schedule_id=None, engine_id: str | None = None, trigger: str | None = None) -> Run:
     """Store a queued run and its pending nodes (committed)."""
     run = Run(workflow_id=w.id, version=p.version, params=params, config=p.config,
               instance_id=instance.id if instance else None, schedule_id=schedule_id, engine_id=engine_id,
+              trigger=trigger or ("schedule" if schedule_id else "manual"),
               status=RunStatus.queued.value, created_by_id=created_by_id)
     db.add(run)
     await db.flush()

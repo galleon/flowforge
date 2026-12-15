@@ -126,4 +126,7 @@ async def test_ownership(api):
 async def test_adapters_catalogue(api):
     h = await login(api)
     kinds = (await api.get("/api/services/adapters", headers=h)).json()
-    assert kinds[0]["kind"] == "native" and "base_url" in kinds[0]["config_schema"]["properties"]
+    by_kind = {k["kind"]: k for k in kinds}
+    assert [k["kind"] for k in kinds] == ["mcp", "native", "rest"]
+    assert "base_url" in by_kind["native"]["config_schema"]["properties"]
+    assert {"url", "tool"} <= set(by_kind["mcp"]["config_schema"]["required"])

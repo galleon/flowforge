@@ -184,7 +184,7 @@ platform side.
 | `native` | `base_url`, optional token | Direct pass-through. |
 | `rest` ✅ | `base_url`, `method`, `path`, `params` (path/query/header ← input), `body` (json, form, multipart; whole input or fields), `output` (json, text, file), `auth` | `invoke` → one HTTP call. Usually imported from an OpenAPI document (below). Always `sync`. |
 | `docker` | `image`, command, resources (CPU/GPU/memory), network on/off | `invoke` → container started with inputs on stdin / `/io/inputs.json`; outputs read from `/io/outputs.json`; stdout lines → `log` events. `async`. |
-| `mcp` | server URL / transport, tool name | `describe` built from the tool's `inputSchema`; `invoke` → `tools/call`. |
+| `mcp` ✅ | `url` (streamable HTTP), `tool`, `prefix`, `structured`, fixed `headers`, bearer token | `describe` built from the tool's `inputSchema` (and `outputSchema`); `invoke` → `tools/call`. Always `sync`. Usually imported from the server (below). |
 | `grpc` | target, proto / reflection, method | Unary → `sync`, server-streaming → `stream`. |
 | `python` | code written in the UI, requirements | Runs as a `docker` service in an ephemeral sandbox, **network disabled by default**. |
 
@@ -212,6 +212,26 @@ with `info.version`:
 
 Not supported yet: Swagger 2.0 (convert it first), cookie parameters, raw binary request bodies,
 OAuth flows (paste a token instead).
+
+### `mcp`: importing an MCP server's tools
+
+**Services → Register service → From MCP server** (or `POST /api/services/mcp/preview`, then
+`…/import` with the chosen tool names) connects to an MCP server over the **streamable HTTP**
+transport and registers one service per tool, named `<prefix>.<tool>` (the prefix defaults to the
+server's name) and versioned with the server's version (`1.0.0` when it is not semantic):
+
+- **Inputs**: the tool's `inputSchema`, as is (`$ref`s inlined).
+- **Outputs**: when the tool declares an `outputSchema`, the outputs are its `structuredContent`,
+  typed by that schema, so the editor maps fields such as `nodes.find.outputs.records[0].id`
+  (servers built with the official SDKs declare one for every typed tool). Otherwise the outputs
+  are `text` (the text blocks), `data` (that text parsed as JSON, or null) and `content` (the blocks).
+- **Errors**: a tool result with `isError` fails the node with the tool's message (not retried);
+  connection errors and 5xx are retried.
+- **Auth**: a bearer token given at import (stored encrypted) is sent on every call, plus any fixed
+  `headers`. Each call opens a short session (`initialize`, `tools/call`, close).
+
+Not supported yet: the stdio transport (run the server behind an HTTP bridge), server-initiated
+requests (sampling, elicitation), resources and prompts, files as tool arguments.
 
 ---
 

@@ -345,8 +345,21 @@ td select { width: auto; min-height: 28px; padding: 2px 6px; }
 .panel.pad { padding: 16px 18px; }
 .panel h2 { font-size: 15px; }
 .notice { background: var(--sunken); border-radius: 6px; padding: 8px 12px; font-size: 13px; color: var(--muted); margin-bottom: 12px; }
-.node-settings { padding: 12px 0; border-top: 1px solid var(--line); }
-.node-settings:first-of-type { border-top: 0; padding-top: 0; }
+/* Grid children shrink to the panel instead of growing with long unbreakable text. */
+.stack > *, .schema-form > *, .field { min-width: 0; }
+.field-help { overflow-wrap: anywhere; }
+.node-cards { display: grid; gap: 8px; }
+.node-card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.node-card.open { border-color: var(--line-strong); }
+button.node-card-head {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 0; height: auto; padding: 10px 12px;
+  background: none; border: 0; border-radius: 8px; box-shadow: none; text-align: left; font: inherit; color: inherit; cursor: pointer;
+}
+button.node-card-head:hover { background: var(--sunken); }
+.node-card-head .chev { color: var(--muted); transition: transform 0.12s; flex: none; }
+.node-card.open .node-card-head .chev { transform: rotate(90deg); }
+.node-card-body { display: grid; gap: 12px; padding: 12px 14px 16px; border-top: 1px solid var(--line); }
+.trigger { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12.5px; }
 .secret-field { display: grid; gap: 6px; padding: 8px 10px; border-radius: 6px; background: var(--sunken); }
 .secret-field input { flex: 1; min-width: 0; }
 @media (max-width: 700px) { .page.narrow .two-col { grid-template-columns: 1fr; } }

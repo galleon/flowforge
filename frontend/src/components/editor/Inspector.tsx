@@ -408,7 +408,10 @@ function IssuesSection({ issues, select }: { issues: Issue[]; select: (id: strin
 }
 
 // ------------------------------------------------------------------ params editor
-const PARAM_TYPES = ["string", "integer", "number", "boolean", "array", "object"];
+const PARAM_TYPES = ["string", "integer", "number", "boolean", "array", "object", "file"];
+
+/** The type picker's value for a parameter: "file" for artifacts, else its JSON type. */
+const paramType = (p: JSONSchema) => (p.format === "artifact" ? "file" : typeof p.type === "string" ? p.type : "");
 
 function ParamsEditor({ schema, onChange, readOnly }: { schema: JSONSchema; onChange: (s: JSONSchema) => void; readOnly: boolean }) {
   const [asJson, setAsJson] = useState(false);
@@ -420,7 +423,11 @@ function ParamsEditor({ schema, onChange, readOnly }: { schema: JSONSchema; onCh
     const next: Record<string, JSONSchema> = {};
     for (const [k, p] of props) {
       if (k !== name) next[k] = p;
-      else if (patch) next[rename ?? k] = { ...p, ...patch };
+      else if (patch) {
+        const merged: JSONSchema = { ...p, ...patch };
+        if (patch.format === undefined && "type" in patch && p.format === "artifact") delete merged.format;
+        next[rename ?? k] = merged;
+      }
     }
     let req = required.filter((r) => r !== name || (patch && !rename));
     if (rename && required.includes(name)) req = [...req, rename];
@@ -444,9 +451,9 @@ function ParamsEditor({ schema, onChange, readOnly }: { schema: JSONSchema; onCh
         <div key={name} className="stack tight" style={{ gap: 4 }}>
           <div className="param-row">
             <code title={p.description}>{name}</code>
-            <select value={typeof p.type === "string" ? p.type : ""} disabled={readOnly} aria-label={`Type of ${name}`}
-              onChange={(e) => setProp(name, { type: e.target.value })}>
-              {typeof p.type !== "string" && <option value="">{typeLabel(p)}</option>}
+            <select value={paramType(p)} disabled={readOnly} aria-label={`Type of ${name}`}
+              onChange={(e) => setProp(name, e.target.value === "file" ? { type: "object", format: "artifact" } : { type: e.target.value })}>
+              {!paramType(p) && <option value="">{typeLabel(p)}</option>}
               {PARAM_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
             <label className="row small-text" title="required">

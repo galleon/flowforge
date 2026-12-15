@@ -112,6 +112,9 @@ class Instance(Base):
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     config: Mapped[dict] = mapped_column(JSON, default=dict)  # {node_id: {field: value}}
     secrets_enc: Mapped[dict] = mapped_column(JSON, default=dict)  # {node_id: {field: encrypted value}}
+    # Webhook trigger: SHA-256 of the secret token in its URL (the token itself is shown once).
+    webhook_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    webhook_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     owner: Mapped[User | None] = relationship(lazy="joined")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -200,6 +203,7 @@ class Run(Base):
     instance: Mapped[Instance | None] = relationship(lazy="joined")
     config: Mapped[dict] = mapped_column(JSON, default=dict)  # non-secret overrides used: {node_id: {field: value}}
     schedule_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schedules.id", ondelete="SET NULL"), index=True)
+    trigger: Mapped[str] = mapped_column(String(16), default="manual", server_default="manual")  # manual, schedule, webhook
     engine_id: Mapped[str | None] = mapped_column(String(200))  # Temporal workflow id, when not run-<id>
     status: Mapped[str] = mapped_column(String(20), default=RunStatus.queued.value, index=True)
     params: Mapped[dict] = mapped_column(JSON, default=dict)
