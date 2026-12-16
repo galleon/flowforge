@@ -186,3 +186,32 @@ async def test_agentic_rag_workflow(api, engine, claude, model_server):  # noqa:
     prompt = claude.requests[1]["body"]["messages"][0]["content"]
     prompt = prompt if isinstance(prompt, str) else prompt[0]["text"]
     assert "[tides.md] Tides are caused" in prompt and "[volcanoes.md]" in prompt
+
+
+async def test_browse_collections_and_documents(api, s3, engine, model_server):  # noqa: F811
+    h = await login(api)
+    await declare(api, h)
+    run_ = await run(api, h, await ingest_workflow(api, h), {"docs": DOCS})
+    assert run_["status"] == "succeeded", run_
+    cols = (await api.post("/api/services/import", headers=h, json={"base_url": "http://rag-browse/collections"})).json()
+    docs = (await api.post("/api/services/import", headers=h, json={"base_url": "http://rag-browse/documents"})).json()
+    assert (cols["name"], docs["name"]) == ("rag-collections", "rag-documents")
+
+    out = (await api.post(f"/api/services/{cols['id']}/test", headers=h, json={"inputs": {}})).json()["outputs"]
+    (c,) = out["collections"]
+    assert (c["name"], c["embedding_model"], c["documents"]) == ("science", "embedder", 3) and c["chunks"] >= 3
+    assert c["updated_at"]
+
+    listed = (await api.post(f"/api/services/{docs['id']}/test", headers=h, json={
+        "inputs": {"collection": "science", "limit": 2}})).json()["outputs"]
+    assert listed["total"] == 3 and [d["name"] for d in listed["documents"]] == ["bees.md", "tides.md"]
+    assert listed["documents"][0]["metadata"] == {"source": "test"} and listed["passages"] is None
+    named = (await api.post(f"/api/services/{docs['id']}/test", headers=h, json={
+        "inputs": {"collection": "science", "name": "VOLC"}})).json()["outputs"]
+    assert [d["name"] for d in named["documents"]] == ["volcanoes.md"]
+    one = (await api.post(f"/api/services/{docs['id']}/test", headers=h, json={
+        "inputs": {"collection": "science", "doc_id": named["documents"][0]["doc_id"]}})).json()["outputs"]
+    assert one["documents"][0]["name"] == "volcanoes.md" and "magma" in " ".join(one["passages"])
+    missing = (await api.post(f"/api/services/{docs['id']}/test", headers=h, json={
+        "inputs": {"collection": "nope"}})).json()
+    assert missing["detail"]["code"] == "no_collection"

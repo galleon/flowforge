@@ -22,6 +22,7 @@ import { ServiceDetail } from "./pages/ServiceDetail";
 import { Services } from "./pages/Services";
 import { Users } from "./pages/Users";
 import { WorkflowEditor } from "./pages/WorkflowEditor";
+import { Storage } from "./pages/Storage";
 import { Workflows } from "./pages/Workflows";
 
 function Shell() {
@@ -43,6 +44,7 @@ function Shell() {
         <NavLink to="/workflows" className="nav-link"><Icon name="workflows" /> Workflows</NavLink>
         <NavLink to="/instances" className="nav-link"><Icon name="instances" /> Instances</NavLink>
         <NavLink to="/runs" className="nav-link"><Icon name="runs" /> Runs</NavLink>
+        {atLeast(user, "editor") && <NavLink to="/storage" className="nav-link"><Icon name="database" /> Storage</NavLink>}
         <NavLink to="/models" className="nav-link"><Icon name="sliders" /> Models</NavLink>
         {atLeast(user, "admin") && <NavLink to="/users" className="nav-link"><Icon name="users" /> Users</NavLink>}
         <div className="sidebar-foot">
@@ -86,6 +88,7 @@ const router = createBrowserRouter([
       { path: "/runs/:id", element: <RunView /> },
       { path: "/users", element: <Users /> },
       { path: "/models", element: <Models /> },
+      { path: "/storage", element: <Storage /> },
       { path: "/account", element: <Account /> },
       { path: "*", element: <Navigate to="/overview" replace /> },
     ],

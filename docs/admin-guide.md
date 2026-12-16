@@ -44,6 +44,7 @@ Flowforge runs as a set of containers described in `docker-compose.yml`.
 | `extract` | Fields from a document as JSON matching a schema set on the node (Docling, then a declared chat model) | 8110 | none |
 | `agent` | Agent node: Claude or a declared chat model calling registered services as tools | 8111 | none |
 | `rag-ingest`, `rag-search` | Add documents to, and search, vector collections | 8107, 8108 | none |
+| `rag-browse` | Lists the collections and their documents (read-only): `rag-collections` and `rag-documents`, for the **Storage** page | 8112 | none |
 | `vectordb` | Vector store for the RAG services (PostgreSQL + pgvector) | none | `vectordata` |
 | `text-stats`, `slow-counter`, `gzip-file`, `keyed-greeter`, `bookshelf` | Demo services | 8101 to 8105 | none |
 
@@ -150,7 +151,8 @@ On the **Services** page, **Register service** by its URL as the platform reache
 inside the compose network is the container name and port 8000: `http://llm:8000`,
 `http://extract:8000`, `http://rag-ingest:8000`, `http://rag-search:8000`,
 `http://docling-convert:8000`. Flowforge reads the service's description and checks that it
-answers. REST APIs are imported from their OpenAPI document, and MCP servers from their URL, instead
+answers. To browse the vector collections on the **Storage** page, register
+`http://rag-browse:8000/collections` and `http://rag-browse:8000/documents`. REST APIs are imported from their OpenAPI document, and MCP servers from their URL, instead
 (see [the service contract](service-contract.md), section 4).
 
 ## 4. Configuration reference
@@ -213,7 +215,7 @@ inside the database first (see 10), then update `.env`.
 | Variable | Default | Used by | Description |
 |---|---|---|---|
 | `FLOWFORGE_DB_PASSWORD` | `flowforge` | `postgres`, `api`, `worker` | Password of Flowforge's database. |
-| `RAG_DB_PASSWORD` | `rag` | `vectordb`, `rag-ingest`, `rag-search` | Password of the vector store. |
+| `RAG_DB_PASSWORD` | `rag` | `vectordb`, `rag-ingest`, `rag-search`, `rag-browse` | Password of the vector store. |
 
 **Keys of the bundled services.**
 
@@ -255,7 +257,7 @@ Set in `docker-compose.yml`; listed here for when you run services elsewhere.
 | Variable | Container | Description |
 |---|---|---|
 | `SERVICE_TOKEN` | services built with the Flowforge SDK | When set, the service requires `Authorization: Bearer <token>`. Give the same token when registering the service in Flowforge. |
-| `RAG_DATABASE_URL` | `rag-ingest`, `rag-search` | Vector store (`postgresql://user:password@host:5432/db`, pgvector installed or installable). Empty: an in-memory store, lost on restart (tests only). |
+| `RAG_DATABASE_URL` | `rag-ingest`, `rag-search`, `rag-browse` | Vector store (`postgresql://user:password@host:5432/db`, pgvector installed or installable). Empty: an in-memory store, lost on restart (tests only). |
 | `DOCLING_URL` | `docling-convert`, `extract` | Address of docling-serve (default `http://docling:5001`). |
 | `ANTHROPIC_API_KEY` | `llm`, `agent` | See 4.2. |
 
