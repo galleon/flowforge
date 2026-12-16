@@ -1,0 +1,199 @@
+"""What Flowforge keeps: the files in the file store, and the vector collections (through the
+RAG browsing services, when registered). Read-only, for editors."""
+import mimetypes
+import uuid
+from collections import defaultdict
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import model_registry
+from ..adapters import AdapterError
+from ..db import get_db
+from ..deps import require
+from ..models import Role, Run, Service, User
+from ..storage import Storage, StorageError
+from .artifacts import storage
+from .services import adapter_error, adapter_for
+
+router = APIRouter(prefix="/storage", tags=["storage"])
+
+MAX_KEYS = 20_000  # a listing stops there (and says so)
+for _ext, _type in {".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    ".md": "text/markdown"}.items():
+    mimetypes.add_type(_type, _ext)  # not in every system's table (slim images)
+
+
+class Area(BaseModel):
+    files: int = 0
+    bytes: int = 0
+
+
+class FileOut(BaseModel):
+    key: str
+    ref: dict = Field(description="Artifact reference (or large value reference) to open it")
+    name: str
+    kind: str = Field(description="upload, output or value")
+    node: str | None = None
+    size: int
+    content_type: str | None = None
+    modified: datetime
+
+
+class RunFiles(BaseModel):
+    run_id: str
+    workflow_id: uuid.UUID | None = None
+    workflow_title: str | None = Field(None, description="None when the run was deleted (the files stay)")
+    version: int | None = None
+    status: str | None = None
+    created_at: datetime | None = None
+    files: int = 0
+    values: int = 0
+    bytes: int = 0
+    modified: datetime
+
+
+class FilesOut(BaseModel):
+    areas: dict[str, Area] = Field(description="uploads, outputs (files services made), values (large values)")
+    truncated: bool = Field(description="More than the listing limit: totals are partial")
+    uploads: list[FileOut]
+    runs: list[RunFiles]
+
+
+def _file(st: Storage, o: dict) -> FileOut:
+    parts = o["key"].split("/")
+    kind = "upload" if parts[0] == "uploads" else "value" if len(parts) > 2 and parts[2] == "values" else "output"
+    if kind == "value":
+        ref = {"$value": st.ref(o["key"])["$artifact"], "size": o["size"]}
+    else:
+        ref = st.ref(o["key"], filename=parts[-1], size=o["size"])
+    ctype = "application/json" if kind == "value" else mimetypes.guess_type(parts[-1])[0]
+    if ctype and kind != "value":
+        ref["content_type"] = ctype
+    node = "/".join(parts[2:-1]) or None if kind == "output" else None
+    return FileOut(key=o["key"], ref=ref, name=parts[-1], kind=kind, node=node, size=o["size"],
+                   content_type=ctype, modified=o["modified"])
+
+
+def _run_uuid(s: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(s)
+    except ValueError:
+        return None  # a service test ("test-…")
+
+
+@router.get("/files", response_model=FilesOut)
+async def list_files(st: Storage = Depends(storage), db: AsyncSession = Depends(get_db),
+                     _: User = Depends(require(Role.editor))):
+    """Totals, the uploads (newest first) and the runs that left files, with their workflow."""
+    try:
+        uploads, t1 = await st.list("uploads/", MAX_KEYS)
+        runs, t2 = await st.list("runs/", MAX_KEYS)
+    except StorageError as e:
+        raise HTTPException(502, detail={"code": "storage_error", "message": str(e)})
+    areas = {k: Area() for k in ("uploads", "outputs", "values")}
+    for o in uploads:
+        areas["uploads"].files += 1
+        areas["uploads"].bytes += o["size"]
+    by_run: dict[str, RunFiles] = {}
+    for o in runs:
+        parts = o["key"].split("/")
+        if len(parts) < 3:
+            continue
+        r = by_run.setdefault(parts[1], RunFiles(run_id=parts[1], modified=o["modified"]))
+        r.modified = max(r.modified, o["modified"])
+        r.bytes += o["size"]
+        if parts[2] == "values":
+            r.values += 1
+            areas["values"].files += 1
+            areas["values"].bytes += o["size"]
+        else:
+            r.files += 1
+            areas["outputs"].files += 1
+            areas["outputs"].bytes += o["size"]
+    ids = [u for k in by_run if (u := _run_uuid(k))]
+    for run in (await db.scalars(select(Run).where(Run.id.in_(ids)))).unique() if ids else []:
+        r = by_run[str(run.id)]
+        r.workflow_id, r.workflow_title, r.version = run.workflow_id, run.workflow.title, run.version
+        r.status, r.created_at = run.status, run.created_at
+    return FilesOut(areas=areas, truncated=t1 or t2,
+                    uploads=[_file(st, o) for o in sorted(uploads, key=lambda o: o["modified"], reverse=True)[:500]],
+                    runs=sorted(by_run.values(), key=lambda r: r.modified, reverse=True))
+
+
+@router.get("/files/runs/{run_id}", response_model=list[FileOut])
+async def run_files(run_id: str, st: Storage = Depends(storage), _: User = Depends(require(Role.editor))):
+    """The files of one run, by node."""
+    if "/" in run_id or ".." in run_id:
+        raise HTTPException(422, "not a run id")
+    try:
+        objs, _t = await st.list(f"runs/{run_id}/", MAX_KEYS)
+    except StorageError as e:
+        raise HTTPException(502, detail={"code": "storage_error", "message": str(e)})
+    return sorted((_file(st, o) for o in objs), key=lambda f: (f.kind == "value", f.node or "", f.name))
+
+
+# ----------------------------------------------------------------------------- collections
+BROWSE = {"collections": "rag-collections", "documents": "rag-documents", "search": "rag-search"}
+
+
+async def _service(db: AsyncSession, name: str) -> Service | None:
+    return await db.scalar(select(Service).where(Service.name == name).order_by(Service.created_at.desc()).limit(1))
+
+
+async def _call(db: AsyncSession, what: str, inputs: dict, config: dict | None = None) -> dict:
+    s = await _service(db, BROWSE[what])
+    if s is None:
+        raise HTTPException(404, detail={"code": "not_registered", "service": BROWSE[what],
+                                         "message": f"register the {BROWSE[what]} service to browse collections"})
+    context = {"run_id": f"storage-{uuid.uuid4().hex[:12]}", "node_id": what, "attempt": 1}
+    if models := await model_registry.resolve(s.manifest.get("config_schema"), config or {}):
+        context["models"] = models
+    try:
+        res = await adapter_for(s).invoke(inputs, config or {}, context)
+    except AdapterError as e:
+        raise adapter_error(e)
+    return res.outputs or {}
+
+
+class CollectionsOut(BaseModel):
+    collections: list[dict]
+    search: bool = Field(description="rag-search is registered: collections can be searched here")
+
+
+@router.get("/collections", response_model=CollectionsOut)
+async def list_collections(db: AsyncSession = Depends(get_db), _: User = Depends(require(Role.editor))):
+    out = await _call(db, "collections", {})
+    return CollectionsOut(collections=out.get("collections", []), search=await _service(db, BROWSE["search"]) is not None)
+
+
+@router.get("/collections/{name}")
+async def list_documents(name: str, doc_id: str | None = None, q: str | None = None,
+                         offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
+                         db: AsyncSession = Depends(get_db), _: User = Depends(require(Role.editor))):
+    """A collection's documents (by name), or one document with its passages."""
+    inputs = {"collection": name, "offset": offset, "limit": limit,
+              **({"doc_id": doc_id} if doc_id else {}), **({"name": q} if q else {})}
+    return await _call(db, "documents", inputs)
+
+
+class SearchIn(BaseModel):
+    query: str = Field(min_length=1)
+    top_k: int = Field(5, ge=1, le=50)
+
+
+@router.post("/collections/{name}/search")
+async def search(name: str, body: SearchIn, db: AsyncSession = Depends(get_db),
+                 _: User = Depends(require(Role.editor))):
+    """Try retrieval: the passages closest to a query, embedded with the collection's own model."""
+    cols = (await _call(db, "collections", {})).get("collections", [])
+    col = next((c for c in cols if c["name"] == name), None)
+    if col is None:
+        raise HTTPException(404, f"no collection {name!r}")
+    return await _call(db, "search", {"query": body.query, "top_k": body.top_k},
+                       {"collection": name, "embedding_model": col["embedding_model"]})

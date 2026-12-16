@@ -68,6 +68,11 @@ flowchart TB
   with `for_each: nodes.<id>.stream` starts as soon as `<id>` starts and runs one item per chunk
   as chunks arrive; it finishes when `<id>` has finished and every item is done. No extra
   broker: the history of the run holds the chunks (at most 1000 per run and consumer).
+- **Storage page** (`backend/app/routers/storage.py`, editors): what the file store holds, by
+  area (uploads, files runs made, large values) and by run, with **Open**; and the vector
+  collections, through the `rag-collections`, `rag-documents` and `rag-search` services when
+  they are registered (Flowforge never reads the vector store itself). Read-only: deleting files
+  and how long they are kept come later.
 - **UI** (`frontend/`): React, TypeScript, Vite and React Flow.
 
 ## Quick start (Docker Compose)
@@ -276,7 +281,9 @@ path, `Report > Costs`), embeds them with the declared embedding model chosen in
 document already in the collection (same content) is skipped, so indexing a folder on every run
 only embeds what is new. `rag-search` returns the passages closest in meaning to a query (`hits`:
 text, score, document, metadata). A collection keeps the model it was built with: searching or
-adding with another model is an error. A typical indexing workflow is
+adding with another model is an error. `rag-collections` and `rag-documents` (one container,
+`rag-browse`) list the collections and a collection's documents or one document's passages:
+the **Storage** page uses them, and agents can too. A typical indexing workflow is
 `convert (docling, for each params.files, cached) → add (rag-ingest, documents:
 nodes.convert.outputs[*].document)`. An agentic RAG workflow chains search with LLM nodes:
 

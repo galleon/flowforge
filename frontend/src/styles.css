@@ -622,3 +622,11 @@ html.embedded, html.embedded body { background: var(--bg); }
   .chat-side { border-right: 0; border-bottom: 1px solid var(--line); max-height: 32vh; padding: 12px; gap: 10px; }
   .chat-head { padding: 10px 16px; }
 }
+
+/* ------------------------------------------------------------------ storage */
+.storage-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; }
+.storage-stats .stat-value { font-size: 24px; }
+.chev { display: inline-flex; color: var(--muted); transition: transform 0.12s; vertical-align: -1px; }
+.chev[data-open="true"] { transform: rotate(90deg); }
+tr.sub-row > td { background: var(--sunken); padding: 10px 16px 12px 34px; }
+.passage { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
