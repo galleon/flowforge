@@ -206,3 +206,45 @@ async def test_approval_tools_need_a_call_id_and_run_once(api, engine):
     assert r.json()["error"]["code"] == "call_id_required"
     r = await api.post("/api/tools/call", json={"tool": "text-stats", "inputs": {"text": 3}, "call_id": "c0"}, headers=auth)
     assert r.json()["error"]["code"] == "invalid_inputs"  # not worth a person's time
+
+
+async def test_bound_tool_arguments(api, engine, agent, monkeypatch):
+    """An argument bound from the run is hidden from the model and set on every call, whatever it sends."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    fake = FakeClaude([
+        ([use(1, "text-stats", {"text": "the model tries its own text here"})], "tool_use"),
+        ([{"type": "text", "text": "Done."}], "end_turn"),
+    ])
+    agent.TRANSPORT = httpx2.MockTransport(fake.handler)
+    h = await login(api)
+    ag, _ = await services(api, h, "agent", "text-stats")
+    wid = await publish(api, h, {
+        "params_schema": {"type": "object", "properties": {"who": {"type": "string"}}},
+        "nodes": [{"id": "ask", "service_id": ag,
+                   "inputs": {"prompt": "'Count'", "tool_arguments": "{\"text-stats\": {text: params.who}}"},
+                   "config": {"tools": ["text-stats"], "max_turns": 3, "tool_config": {"text-stats": {"top_n": 1}}}}],
+        "edges": []})
+    run = await wait_run(api, h, (await api.post(f"/api/workflows/{wid}/runs", headers=h,
+                                                 json={"params": {"who": "one two"}})).json()["id"], timeout=60)
+    assert run["status"] == "succeeded", run
+    tool = next(t for t in fake.requests[0]["tools"] if t["name"] == "text-stats")
+    assert "text" not in tool["input_schema"]["properties"]  # the model does not see it
+    step = nodes_by_id(run)["ask"]["outputs"]["steps"][0]
+    assert step["ok"] and step["output"]["words"] == 2  # the bound value, not the model's
+    assert len(step["output"]["top_words"]) == 1  # the tool config
+
+    # Binding a tool the node does not have is a configuration error.
+    wid = await publish(api, h, {
+        "nodes": [{"id": "ask", "service_id": ag,
+                   "inputs": {"prompt": "'x'", "tool_arguments": "{\"gzip-file\": {name: 'a'}}"},
+                   "config": {"tools": ["text-stats"]}}], "edges": []}, name="bad")
+    run = await wait_run(api, h, (await api.post(f"/api/workflows/{wid}/runs", headers=h, json={"params": {}})).json()["id"],
+                         timeout=60)
+    assert run["status"] == "failed" and "gzip-file" in json.dumps(nodes_by_id(run)["ask"]["error"])
+    wid = await publish(api, h, {
+        "nodes": [{"id": "ask", "service_id": ag, "inputs": {"prompt": "'x'"},
+                   "config": {"tools": ["text-stats"], "tool_config": {"text-stats": {"top_n": 0}}}}], "edges": []},
+        name="badcfg")
+    run = await wait_run(api, h, (await api.post(f"/api/workflows/{wid}/runs", headers=h, json={"params": {}})).json()["id"],
+                         timeout=60)
+    assert run["status"] == "failed" and "top_n" in json.dumps(nodes_by_id(run)["ask"]["error"])

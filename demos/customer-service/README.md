@@ -156,7 +156,9 @@ that customer.
   the order number and its e-mail address, which anyone holding both passes: a real check (a
   one-time code sent to that address) would be a tool of its own.
 - The tools take `customer_email` from the model; they refuse orders of other customers, and the
-  approver sees it in the arguments. Per-call scoping by the platform would be stronger.
+  approver sees it in the arguments. The platform can now set such an argument itself (the agent
+  node's `tool_arguments`, as in the coworker assistant demo); here it made the model add an
+  unrequested `log_complaint` call more often in the eval, so this demo keeps the old way for now.
 - One approver list for all the gated tools. Different approvers per tool (refunds above an amount
   for a manager, say) would be separate tools or a platform feature.
 - Photos of damaged items (a vision step on an attached picture) are not in this version.

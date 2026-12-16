@@ -7,12 +7,16 @@
 Templates see the same context as JMESPath mappings (params, nodes.<id>.outputs, item, index).
 They render in a sandbox (no attribute tricks, no file or network access); a missing value
 renders as an empty string. Filters: Jinja's, plus `json` (compact JSON, non-ASCII kept).
+Functions: `today()` (the date, "2026-12-16"; `today("%A %d %B %Y")`, `today(tz="Asia/Riyadh")`) and
+`now()` (the time, ISO 8601), so that a prompt can say what day it is.
 """
 from __future__ import annotations
 
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from jinja2 import ChainableUndefined, TemplateError, nodes
 from jinja2.sandbox import SandboxedEnvironment
@@ -21,7 +25,7 @@ MAX_TEMPLATE = 100_000  # characters of template
 MAX_OUTPUT = 1_000_000  # characters rendered
 ROOTS = ("params", "nodes", "item", "index")
 BUILTINS = {"range", "dict", "lipsum", "cycler", "joiner", "namespace", "loop", "true", "false", "none",
-            "True", "False", "None"}
+            "True", "False", "None", "today", "now"}
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -29,11 +33,28 @@ def _json(value, indent: int | None = None) -> str:
     return json.dumps(value, ensure_ascii=False, indent=indent, default=str)
 
 
+def _clock(tz: str | None) -> datetime:
+    try:
+        zone = ZoneInfo(tz) if tz else timezone.utc
+    except Exception:  # noqa: BLE001
+        raise ValueError(f"unknown time zone {tz!r}") from None
+    return datetime.now(zone)
+
+
+def _today(fmt: str = "%Y-%m-%d", tz: str | None = None) -> str:
+    return _clock(tz).strftime(fmt)
+
+
+def _now(tz: str | None = None) -> str:
+    return _clock(tz).isoformat(timespec="seconds")
+
+
 def _env() -> SandboxedEnvironment:
     env = SandboxedEnvironment(undefined=ChainableUndefined, autoescape=False, keep_trailing_newline=True,
                                trim_blocks=True, lstrip_blocks=True)
     env.filters["json"] = _json
     env.filters["tojson"] = _json  # Jinja's own HTML-escapes <, > and &: wrong for prompts
+    env.globals.update(today=_today, now=_now)
     return env
 
 

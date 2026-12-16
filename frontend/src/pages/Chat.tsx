@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api, type Assistant, type Conversation, type ConversationSummary } from "../api";
 import { ChatView, useLiveConversation } from "../components/ChatView";
 import { Empty, ErrorText, Icon, timeAgo } from "../components/ui";
+import { atLeast, useAuth } from "../auth";
 
 /** Chat with the assistants (chat-enabled instances): /chat?assistant=<instance id>, /chat/<conversation id>. */
 export function Chat() {
@@ -13,6 +14,7 @@ export function Chat() {
   const [history, setHistory] = useState<ConversationSummary[]>([]);
   const [conv, setConv] = useState<Conversation | null>(null);
   const [error, setError] = useState<unknown>();
+  const { user } = useAuth();
 
   const loadHistory = useCallback(() => api.get<ConversationSummary[]>("/conversations").then(setHistory, () => {}), []);
   useEffect(() => {
@@ -84,7 +86,7 @@ export function Chat() {
             {history.map((c) => (
               <div key={c.id} className={`chat-side-item conv${c.id === id ? " active" : ""}`}>
                 <Link to={`/chat/${c.id}`} className="chat-side-link">
-                  <span className="ellipsis">{c.title || "New conversation"}</span>
+                  <span className="ellipsis" dir="auto">{c.title || "New conversation"}</span>
                   <span className="chat-side-sub">{timeAgo(c.updated_at)} · {c.assistant}</span>
                 </Link>
                 <button className="ghost icon small" aria-label="Delete conversation" title="Delete"
@@ -103,6 +105,7 @@ export function Chat() {
             conversation={live}
             onSend={send}
             detailed
+            runLinks={!!user && atLeast(user, "editor")}
             header={<div className="chat-head"><strong>{assistant.title}</strong>
               {assistant.description && <span className="muted small-text ellipsis">{assistant.description}</span>}</div>}
           />

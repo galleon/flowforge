@@ -1,0 +1,13 @@
+@page { size: A4; margin: 22mm 20mm; }
+body { font-family: "DejaVu Sans", Arial, sans-serif; font-size: 10.5pt; line-height: 1.45; color: #222; }
+header { border-bottom: 2px solid #1f3b4d; padding-bottom: 6px; margin-bottom: 18px; display: flex; justify-content: space-between; }
+header .co { font-weight: bold; color: #1f3b4d; font-size: 12pt; }
+header .ref { font-size: 8.5pt; color: #666; text-align: right; }
+h1 { font-size: 18pt; color: #1f3b4d; margin: 0 0 4px; }
+h2 { font-size: 12.5pt; color: #1f3b4d; margin: 18px 0 6px; }
+.sub { color: #666; margin-bottom: 14px; }
+table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 9.5pt; }
+th, td { border: 1px solid #999; padding: 4px 7px; text-align: left; vertical-align: top; }
+th { background: #e8eef2; }
+.note { background: #f4f1ea; border-left: 3px solid #d9622b; padding: 6px 10px; margin: 10px 0; }
+footer { margin-top: 24px; font-size: 8pt; color: #888; border-top: 1px solid #ccc; padding-top: 4px; }

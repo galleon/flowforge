@@ -246,3 +246,16 @@ async def test_conversation_history(api, claude):
     assert [m["role"] for m in msgs] == ["user", "assistant", "user"]
     assert msgs[0]["content"] == "Capital of France?" and msgs[1]["content"] == "Paris."
     assert msgs[2]["content"][-1]["text"] == "And in Spain?"
+
+
+def test_template_dates():
+    """today() and now() say what day it is; the checker knows them."""
+    from datetime import datetime, timezone
+
+    from app import templates
+    assert templates.render("{{ today() }}", {}) == datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    assert templates.render("{{ today('%Y', tz='Asia/Riyadh') }}", {}).isdigit()
+    assert templates.render("{{ now() }}", {})[:4].isdigit()
+    import pytest as _pytest
+    with _pytest.raises(templates.TemplateFailed):
+        templates.render("{{ today(tz='Mars/Base') }}", {})

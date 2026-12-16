@@ -41,6 +41,11 @@ class Inputs(BaseModel):
     prompt: str = Field(min_length=1, description="The task (often filled from a template)")
     system: str | None = Field(None, description="System prompt: role, rules, what the tools are for")
     history: list[Turn] = Field(default_factory=list, description=HISTORY_HELP)
+    tool_arguments: dict[str, dict[str, Any]] = Field(
+        default_factory=dict, json_schema_extra={"x-tool-arguments": True},
+        description="Arguments the platform sets on every call of a tool, hidden from the model: {service name: "
+                    "{argument: value}}, e.g. {\"hr.my_time_off\": {\"employee_email\": params.chat.user.email}} "
+                    "to scope a tool to the person asking")
 
 
 class Step(BaseModel):
@@ -90,6 +95,10 @@ class Config(BaseModel):
     max_tokens: int = Field(16000, ge=256, le=64000, description="Longest model answer per turn, in tokens")
     output_schema: dict | None = Field(
         None, description="JSON Schema of the answer: the agent ends with a final_answer matching it, returned as `data`")
+    tool_config: dict[str, dict[str, Any]] = Field(
+        default_factory=dict, json_schema_extra={"x-tool-config": True}, title="Tool config",
+        description="Config of the tools, by service name, e.g. {\"rag-search\": {\"collection\": \"hr\", "
+                    "\"embedding_model\": \"embedgemma2\"}} (not for secrets)")
     tool_approval: ToolApproval = Field(default_factory=ToolApproval, json_schema_extra={"x-tool-approval": True}, title="Tool approval",
                                         description="Tool calls that need a person's approval first")
     api_key: SecretStr | None = Field(None, description="Anthropic API key. Default: ANTHROPIC_API_KEY of the service")

@@ -1,0 +1,28 @@
+# The coworker-assistant HR tools for Flowforge (runs next to Flowforge, e.g. on the DGX).
+#
+#   cp .env.example .env      # the Odoo address and admin password, a SERVICE_TOKEN
+#   docker compose up -d --build
+#
+# Flowforge registers each tool by URL: http://host.docker.internal:8121/profile, /time-off, /request,
+# /directory (flowforge/setup_flowforge.py does it).
+name: cw-demo
+
+services:
+  hr-tools:
+    build:
+      context: ../..
+      dockerfile: demos/coworker-assistant/service/Dockerfile
+    restart: unless-stopped
+    environment:
+      ODOO_URL: ${ODOO_URL:?set ODOO_URL in .env}
+      ODOO_PUBLIC_URL: ${ODOO_PUBLIC_URL:-}
+      ODOO_DB: ${ODOO_DB:-northwind}
+      ODOO_USER: ${ODOO_USER:-admin}
+      ODOO_PASSWORD: ${ODOO_PASSWORD:?set ODOO_PASSWORD in .env}
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?set SERVICE_TOKEN in .env}
+    ports:
+      - "${CW_PORT:-8121}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 10s
+      retries: 5

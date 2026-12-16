@@ -1,0 +1,4 @@
+.env
+.users
+__pycache__/
+eval-results.json

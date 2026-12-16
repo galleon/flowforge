@@ -586,7 +586,7 @@ pre.code { margin: 0; padding: 10px 12px; background: var(--sunken); border: 1px
 .chat-msg.assistant .chat-bubble { background: var(--panel); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
 .chat-bubble p { margin: 0; }
 .chat-bubble p + p, .chat-bubble p + ul, .chat-bubble p + ol, .chat-bubble ul + p, .chat-bubble ol + p { margin-top: 8px; }
-.chat-bubble ul, .chat-bubble ol { margin: 0; padding-left: 20px; }
+.chat-bubble ul, .chat-bubble ol { margin: 0; padding-inline-start: 20px; }
 .chat-bubble code { background: var(--sunken); padding: 1px 4px; border-radius: 4px; }
 .chat-bubble.failed { background: var(--err-soft) !important; border-color: transparent !important; color: var(--err); }
 .chat-progress { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }

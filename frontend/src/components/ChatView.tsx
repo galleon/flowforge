@@ -49,14 +49,16 @@ interface Props {
   assistant: Assistant;
   conversation: Conversation | null;
   onSend: (text: string) => Promise<void>;
-  /** Signed-in users: links to runs, errors and step details. */
+  /** Signed-in users: errors and step details. */
   detailed?: boolean;
+  /** Links to the runs (editors and admins). */
+  runLinks?: boolean;
   header?: React.ReactNode;
   autoFocus?: boolean;
 }
 
 /** A conversation: the assistant's welcome, the messages, live progress, and the message box. */
-export function ChatView({ assistant, conversation, onSend, detailed, header, autoFocus }: Props) {
+export function ChatView({ assistant, conversation, onSend, detailed, runLinks, header, autoFocus }: Props) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -96,9 +98,9 @@ export function ChatView({ assistant, conversation, onSend, detailed, header, au
       <div className="chat-scroll" ref={scroller} aria-live="polite">
         <div className="chat-messages">
           {assistant.welcome && (
-            <div className="chat-msg assistant"><div className="chat-bubble"><RichText text={assistant.welcome} /></div></div>
+            <div className="chat-msg assistant"><div className="chat-bubble" dir="auto"><RichText text={assistant.welcome} /></div></div>
           )}
-          {messages.map((m) => <Message key={m.id} m={m} detailed={detailed} />)}
+          {messages.map((m) => <Message key={m.id} m={m} detailed={detailed} runLinks={runLinks} />)}
           {!messages.length && !assistant.welcome && (
             <div className="chat-empty muted">{assistant.description || `Ask ${assistant.title} anything.`}</div>
           )}
@@ -110,6 +112,7 @@ export function ChatView({ assistant, conversation, onSend, detailed, header, au
           <textarea
             ref={box}
             rows={1}
+            dir="auto"
             value={draft}
             maxLength={4000}
             aria-label="Message"
@@ -132,9 +135,9 @@ export function ChatView({ assistant, conversation, onSend, detailed, header, au
   );
 }
 
-function Message({ m, detailed }: { m: ChatMessage; detailed?: boolean }) {
+function Message({ m, detailed, runLinks }: { m: ChatMessage; detailed?: boolean; runLinks?: boolean }) {
   if (m.role === "user") {
-    return <div className="chat-msg user"><div className="chat-bubble">{m.content}</div></div>;
+    return <div className="chat-msg user"><div className="chat-bubble" dir="auto">{m.content}</div></div>;
   }
   if (m.status === "pending") {
     const waiting = m.progress?.state === "waiting";
@@ -143,19 +146,19 @@ function Message({ m, detailed }: { m: ChatMessage; detailed?: boolean }) {
         <div className={`chat-bubble chat-progress${waiting ? " waiting" : ""}`}>
           {waiting ? <Icon name="clock" /> : <span className="chat-dots" aria-hidden><i /><i /><i /></span>}
           <span>{m.progress?.detail || (waiting ? "Waiting for approval" : "Working…")}</span>
-          {detailed && m.run_id && <Link to={`/runs/${m.run_id}`} className="chat-run">run</Link>}
+          {runLinks && m.run_id && <Link to={`/runs/${m.run_id}`} className="chat-run">run</Link>}
         </div>
       </div>
     );
   }
   return (
     <div className="chat-msg assistant">
-      <div className={`chat-bubble${m.status === "failed" ? " failed" : ""}`}>
+      <div className={`chat-bubble${m.status === "failed" ? " failed" : ""}`} dir="auto">
         {m.status === "failed" && !detailed ? m.content : m.status === "failed" ? (
           <span><Icon name="alert" /> No answer: {m.error || "the run failed"}</span>
         ) : <RichText text={m.content} />}
       </div>
-      {detailed && m.run_id && (
+      {runLinks && m.run_id && (
         <div className="chat-meta"><Link to={`/runs/${m.run_id}`}>View run</Link></div>
       )}
     </div>

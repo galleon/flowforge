@@ -12,7 +12,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import agent_tools, events, invocation
+from .. import agent_tools, events, invocation, model_registry
 from .. import approvals as ap
 from .. import db as database
 from ..adapters import AdapterError
@@ -50,6 +50,8 @@ async def call_tool(body: ToolCall, request: Request, db: AsyncSession = Depends
     if service is None:
         raise HTTPException(404, f"no tool {body.tool!r} for this node")
     await db.close()
+    bound = (claims.get("bind") or {}).get(str(service.id)) or {}
+    body.inputs = {**body.inputs, **bound}  # (set by the platform: the agent cannot change them)
 
     if str(service.id) in (claims.get("approve") or []):
         return await _gated(body, claims, service)
@@ -71,9 +73,13 @@ async def _execute(service: Service, raw_inputs: dict, claims: dict, body: "Tool
         return {"error": {"code": "invalid_artifact", "message": str(e)}}
     ctx = {"run_id": claims["run"], "node_id": claims["node"], "attempt": 1, "artifacts": artifacts,
            "tool_call": {"tool": body.tool, "call_id": body.call_id}}
+    config = (claims.get("cfg") or {}).get(str(service.id)) or {}
+    models = await model_registry.resolve(manifest.get("config_schema"), config)
+    if models:
+        ctx["models"] = models
     adapter = adapter_for(service)
     try:
-        res = await adapter.invoke(inputs, {}, ctx)
+        res = await adapter.invoke(inputs, config, ctx)
         if res.job_id:
             deadline = min(time.monotonic() + CALL_TIMEOUT_S, time.monotonic() + max(1, claims["exp"] - time.time()))
             final, usage = await agent_tools.wait_job(adapter, res.job_id, deadline)
@@ -148,7 +154,8 @@ async def _gated(body: "ToolCall", claims: dict, service: Service) -> dict:
         await s.commit()
         if claimed.rowcount != 1:
             return _waiting(a.id, "running")
-        inputs = a.result_data if isinstance(a.result_data, dict) else body.inputs
+        inputs = {**a.result_data, **((claims.get("bind") or {}).get(str(service.id)) or {})} \
+            if isinstance(a.result_data, dict) else body.inputs
         comment = a.comment
     result = await _execute(service, inputs, claims, body)
     if inputs != body.inputs:

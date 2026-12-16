@@ -72,6 +72,9 @@ are optional profiles: see the [administrator guide](docs/admin-guide.md).
 - [**Customer service assistant on Odoo**](demos/customer-service/README.md): an agent answers
   customers in their language, creates returns, credit notes and new delivery dates once a
   person approves, and sends the reviewed reply from Odoo. Also as a chat for the website.
+- [**Coworker assistant**](demos/coworker-assistant/README.md): employees ask about the handbook
+  (PDFs, a scan, Word, English and Arabic) with cited answers, and about their own time off in
+  Odoo, scoped to the signed-in person; it requests time off for them once they confirm.
 
 ## Documentation
 

@@ -1,0 +1,167 @@
+{
+  "domain": "northwind.example",
+  "departments": [
+    "Engineering",
+    "Sales Middle East",
+    "Human Resources",
+    "Finance",
+    "Operations"
+  ],
+  "employees": [
+    {
+      "key": "sophie",
+      "name": "Sophie Laurent",
+      "email": "sophie.laurent@northwind.example",
+      "job": "HR Manager",
+      "department": "Human Resources",
+      "office": "Lyon",
+      "manager": null,
+      "start": "2017-03-01",
+      "user": true
+    },
+    {
+      "key": "omar",
+      "name": "Omar Benali",
+      "email": "omar.benali@northwind.example",
+      "job": "Finance Director",
+      "department": "Finance",
+      "office": "Lyon",
+      "manager": null,
+      "start": "2016-09-01",
+      "user": true
+    },
+    {
+      "key": "marc",
+      "name": "Marc Dubois",
+      "email": "marc.dubois@northwind.example",
+      "job": "Head of Engineering",
+      "department": "Engineering",
+      "office": "Lyon",
+      "manager": null,
+      "start": "2015-01-05",
+      "user": true
+    },
+    {
+      "key": "julie",
+      "name": "Julie Martin",
+      "email": "julie.martin@northwind.example",
+      "job": "Robotics Engineer",
+      "department": "Engineering",
+      "office": "Lyon",
+      "manager": "marc",
+      "start": "2021-06-14",
+      "demo_user": true
+    },
+    {
+      "key": "thomas",
+      "name": "Thomas Petit",
+      "email": "thomas.petit@northwind.example",
+      "job": "Firmware Engineer",
+      "department": "Engineering",
+      "office": "Lyon",
+      "manager": "marc",
+      "start": "2023-02-01"
+    },
+    {
+      "key": "khalid",
+      "name": "Khalid Al-Harbi",
+      "email": "khalid.alharbi@northwind.example",
+      "job": "Sales Manager Middle East",
+      "department": "Sales Middle East",
+      "office": "Riyadh",
+      "manager": null,
+      "start": "2019-10-01",
+      "user": true
+    },
+    {
+      "key": "layla",
+      "name": "Layla Al-Otaibi",
+      "email": "layla.alotaibi@northwind.example",
+      "job": "Sales Engineer",
+      "department": "Sales Middle East",
+      "office": "Riyadh",
+      "manager": "khalid",
+      "start": "2022-01-09",
+      "demo_user": true
+    },
+    {
+      "key": "nora",
+      "name": "Nora Al-Qahtani",
+      "email": "nora.alqahtani@northwind.example",
+      "job": "Office Manager",
+      "department": "Operations",
+      "office": "Riyadh",
+      "manager": "khalid",
+      "start": "2020-05-03"
+    }
+  ],
+  "allocations": {
+    "Paid Time Off": {
+      "Lyon": 25,
+      "Riyadh": 21,
+      "Riyadh_6y": 30
+    },
+    "Compensatory Days": {
+      "thomas": 2,
+      "julie": 1
+    }
+  },
+  "leaves": [
+    {
+      "employee": "julie",
+      "type": "Paid Time Off",
+      "from": "05-14",
+      "to": "05-15",
+      "state": "validate",
+      "description": "Long weekend"
+    },
+    {
+      "employee": "julie",
+      "type": "Paid Time Off",
+      "from": "08-03",
+      "to": "08-14",
+      "state": "validate",
+      "description": "Summer holidays"
+    },
+    {
+      "employee": "julie",
+      "type": "Paid Time Off",
+      "from": "12-28",
+      "to": "12-31",
+      "state": "confirm",
+      "description": "End of year"
+    },
+    {
+      "employee": "thomas",
+      "type": "Paid Time Off",
+      "from": "07-20",
+      "to": "07-31",
+      "state": "validate",
+      "description": "Summer holidays"
+    },
+    {
+      "employee": "layla",
+      "type": "Paid Time Off",
+      "from": "07-05",
+      "to": "07-09",
+      "state": "validate",
+      "description": "Family visit"
+    },
+    {
+      "employee": "layla",
+      "type": "Sick Time Off",
+      "from": "10-12",
+      "to": "10-13",
+      "state": "validate",
+      "description": "Flu"
+    },
+    {
+      "employee": "khalid",
+      "type": "Paid Time Off",
+      "from": "08-02",
+      "to": "08-13",
+      "state": "validate",
+      "description": "Summer holidays"
+    }
+  ]
+}

@@ -10,16 +10,21 @@ export function RichText({ text }: { text: string }) {
 }
 
 function Block({ text }: { text: string }) {
-  const lines = text.split("\n");
+  // Runs of list lines become lists; the other lines, a paragraph (a heading line before a list...).
   const bullet = /^\s*[-*•]\s+/;
   const numbered = /^\s*\d+[.)]\s+/;
-  if (lines.every((l) => bullet.test(l))) {
-    return <ul>{lines.map((l, i) => <li key={i}>{inline(l.replace(bullet, ""))}</li>)}</ul>;
+  const kind = (l: string) => (bullet.test(l) ? "ul" : numbered.test(l) ? "ol" : "p");
+  const runs: { kind: string; lines: string[] }[] = [];
+  for (const l of text.split("\n")) {
+    const k = kind(l);
+    if (runs.length && runs[runs.length - 1].kind === k) runs[runs.length - 1].lines.push(l);
+    else runs.push({ kind: k, lines: [l] });
   }
-  if (lines.every((l) => numbered.test(l))) {
-    return <ol>{lines.map((l, i) => <li key={i}>{inline(l.replace(numbered, ""))}</li>)}</ol>;
-  }
-  return <p>{lines.map((l, i) => <Fragment key={i}>{i > 0 && <br />}{inline(l)}</Fragment>)}</p>;
+  return <>{runs.map((r, j) => {
+    if (r.kind === "ul") return <ul key={j} dir="auto">{r.lines.map((l, i) => <li key={i}>{inline(l.replace(bullet, ""))}</li>)}</ul>;
+    if (r.kind === "ol") return <ol key={j} dir="auto">{r.lines.map((l, i) => <li key={i}>{inline(l.replace(numbered, ""))}</li>)}</ol>;
+    return <p key={j} dir="auto">{r.lines.map((l, i) => <Fragment key={i}>{i > 0 && <br />}{inline(l)}</Fragment>)}</p>;
+  })}</>;
 }
 
 const TOKENS = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;

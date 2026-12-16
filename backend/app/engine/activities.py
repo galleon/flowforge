@@ -491,10 +491,12 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
             service_id, service_ref = service.id, f"{service.name}@{service.version}"
         secrets = await _secrets(run_id, node_id)
         models = await model_registry.resolve(manifest.get("config_schema"), {**(node.get("config") or {}), **secrets})
+        inputs = resolve_inputs(node, context)
         try:
             async with db.SessionLocal() as s:
                 tools = await agent_tools.for_call(s, manifest.get("config_schema"), {**(node.get("config") or {}), **secrets},
-                                                   run_id, node_id, key)
+                                                   run_id, node_id, key,
+                                                   agent_tools.bindings(manifest.get("input_schema"), inputs))
         except agent_tools.ToolsError as e:
             raise _fail(str(e), "invalid_config", False) from e
         progress.redact = Redactor(list(secrets.values()) + [m["api_key"] for m in models.values() if m.get("api_key")]
@@ -502,7 +504,6 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
         if info.attempt > 1:
             await progress.resume(info.attempt)
 
-        inputs = resolve_inputs(node, context)
         errors = validate_instance(manifest.get("input_schema"), inputs)
         if errors:
             await _set_node(run_id, node_id, key, inputs=invocation.strip_urls(inputs))
