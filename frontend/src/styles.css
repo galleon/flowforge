@@ -630,3 +630,5 @@ html.embedded, html.embedded body { background: var(--bg); }
 .chev[data-open="true"] { transform: rotate(90deg); }
 tr.sub-row > td { background: var(--sunken); padding: 10px 16px 12px 34px; }
 .passage { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
+.link-button { border: 0; background: none; padding: 0; height: auto; color: var(--accent); cursor: pointer; display: inline-flex; align-items: center; gap: 3px; max-width: 260px; }
+.link-button:hover:not(:disabled) { text-decoration: underline; border: 0; background: none; }

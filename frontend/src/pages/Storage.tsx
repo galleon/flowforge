@@ -14,6 +14,7 @@ interface StoredFile {
   size: number;
   content_type: string | null;
   modified: string;
+  sources?: { name: string; kind: "upload" | "output"; ref: any }[];
 }
 interface RunFiles {
   run_id: string;
@@ -197,6 +198,14 @@ function RunFileList({ runId }: { runId: string }) {
             <Icon name="file" size={14} />
             {x.kind === "value" ? <span className="badge" title="A value too large for the engine, kept as JSON">large value</span> : <code className="faint small-text">{x.node}</code>}
             <span className="ellipsis" title={x.key}>{x.kind === "value" ? x.name.slice(0, 12) + "….json" : x.name}</span>
+            {!!x.sources?.length && (
+              <span className="row tight muted small-text" style={{ minWidth: 0 }}>
+                <span className="faint" title="The files its node was given">from</span>
+                {x.sources.map((src, i) => (
+                  <SourceLink key={i} source={src} />
+                ))}
+              </span>
+            )}
           </span>
           <span className="row">
             <span className="muted small-text">{formatSize(x.size)}</span>
@@ -205,6 +214,22 @@ function RunFileList({ runId }: { runId: string }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function SourceLink({ source }: { source: { name: string; kind: string; ref: any } }) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <button className="link-button small-text ellipsis" title={error ?? (source.kind === "upload" ? "An upload: open it" : "A file of this run: open it")}
+      onClick={async () => {
+        try {
+          window.open(await artifactLink(source.ref), "_blank", "noopener");
+        } catch (e) {
+          setError((e as Error).message);
+        }
+      }}>
+      {source.kind === "upload" ? <Icon name="upload" size={12} /> : <Icon name="file" size={12} />} {source.name}
+    </button>
   );
 }
 
