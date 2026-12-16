@@ -14,6 +14,7 @@ import asyncio
 import copy
 import json
 import os
+import uuid
 from typing import Any, Literal
 
 import anthropic
@@ -33,6 +34,7 @@ DEFAULT_MODEL = "claude-opus-5-5"
 FINAL = "final_answer"
 MAX_RESULT_CHARS = 40_000  # a tool result longer than this is cut before the model reads it
 PARALLEL_TOOLS = 4
+APPROVAL_POLL_FACTOR = 1.0  # (tests: shorter waits between asks while a call waits for approval)
 
 
 class Inputs(BaseModel):
@@ -65,6 +67,16 @@ class Outputs(BaseModel):
     usage: Usage = Field(description="Tokens of the agent's own model calls (tools' calls are in the node's usage)")
 
 
+class ToolApproval(BaseModel):
+    tools: list[str] = Field(default_factory=list, json_schema_extra={"x-services": True},
+                             description="Tools whose every call waits for a person's approval (who may edit the "
+                                         "arguments, or refuse: the agent is told why). For tools that change things")
+    approvers: list[str] = Field(default_factory=list,
+                                 description="E-mails of the editors or admins who may decide. Empty: any editor or admin")
+    expires_after_h: float = Field(24, ge=0, title="Expires after (hours)",
+                                   description="Then the call is refused. 0: a week at most")
+
+
 class Config(BaseModel):
     tools: list[str] = Field(default_factory=list, json_schema_extra={"x-services": True},
                              description="Services the agent may call, by name (name@version for one version)")
@@ -77,6 +89,8 @@ class Config(BaseModel):
     max_tokens: int = Field(16000, ge=256, le=64000, description="Longest model answer per turn, in tokens")
     output_schema: dict | None = Field(
         None, description="JSON Schema of the answer: the agent ends with a final_answer matching it, returned as `data`")
+    tool_approval: ToolApproval = Field(default_factory=ToolApproval, json_schema_extra={"x-tool-approval": True}, title="Tool approval",
+                                        description="Tool calls that need a person's approval first")
     api_key: SecretStr | None = Field(None, description="Anthropic API key. Default: ANTHROPIC_API_KEY of the service")
 
 
@@ -137,24 +151,34 @@ class Toolbox:
         where = "/".join(map(str, errors[0].absolute_path)) or "(root)"
         return f"the answer does not match the schema at {where}: {errors[0].message}"
 
-    async def call(self, turn: int, name: str, args: Any, call_id: str | None) -> tuple[str, bool]:
-        """Run one tool call: (what the model reads, failed)."""
+    async def call(self, turn: int, name: str, args: Any, call_id: str | None, note: str = "") -> tuple[str, bool]:
+        """Run one tool call: (what the model reads, failed). A call that needs approval waits for it."""
         if not isinstance(args, dict):
             return self._record(turn, name, {}, error="the tool input must be a JSON object")
         if name not in self.tools:
             return self._record(turn, name, args, error=f"no tool named {name}")
+        call_id = call_id or f"call-{uuid.uuid4().hex}"
         self.ctx.log(f"turn {turn}: {name}({_short(args)})")
-        async with self.limit:
-            try:
-                r = await self.http.post(self.url, json={"tool": name, "inputs": args, "call_id": call_id},
-                                         headers={"Authorization": f"Bearer {self.token}"})
-            except httpx.HTTPError as e:
-                raise ServiceError(f"cannot reach the platform to call {name}: {e}", "unreachable", retryable=True) from e
-        if r.status_code in (401, 403):
-            raise ServiceError(f"the platform refused the tool call: {r.text[:200]}", "tools_refused")
-        if r.status_code >= 400:
-            return self._record(turn, name, args, error=f"HTTP {r.status_code}: {r.text[:300]}")
-        body = r.json()
+        payload = {"tool": name, "inputs": args, "call_id": call_id, "note": note[:8000] or None}
+        said = False
+        while True:
+            async with self.limit:
+                try:
+                    r = await self.http.post(self.url, json=payload, headers={"Authorization": f"Bearer {self.token}"})
+                except httpx.HTTPError as e:
+                    raise ServiceError(f"cannot reach the platform to call {name}: {e}", "unreachable",
+                                       retryable=True) from e
+            if r.status_code in (401, 403):
+                raise ServiceError(f"the platform refused the tool call: {r.text[:200]}", "tools_refused")
+            if r.status_code >= 400:
+                return self._record(turn, name, args, error=f"HTTP {r.status_code}: {r.text[:300]}")
+            body = r.json()
+            if body.get("status") != "waiting":
+                break
+            if not said:
+                self.ctx.log(f"turn {turn}: {name} waits for a person's approval")
+                said = True
+            await asyncio.sleep(float(body.get("retry_after_s") or 3) * APPROVAL_POLL_FACTOR)
         for u in body.get("usage") or []:  # model calls the tool made count for this node
             self.ctx.usage(u.get("model") or "unknown", u.get("input_tokens") or 0, u.get("output_tokens") or 0,
                            cache_read_tokens=u.get("cache_read_tokens") or 0,
@@ -163,6 +187,9 @@ class Toolbox:
         if body.get("error"):
             err = body["error"]
             return self._record(turn, name, args, error=f"{err.get('message') or err} ({err.get('code', 'error')})")
+        if body.get("note"):  # the approver changed the arguments, or commented
+            out = {"result": body.get("outputs"), "note": body["note"]}
+            return self._record(turn, name, args, output=out)
         return self._record(turn, name, args, output=body.get("outputs"))
 
     def _record(self, turn: int, name: str, args: dict, output: Any = None, error: str | None = None) -> tuple[str, bool]:
@@ -262,15 +289,15 @@ async def _run_claude(inputs: Inputs, config: Config, box: Toolbox, ctx: Context
                 messages.append({"role": "user", "content": f"Now call {FINAL} with the answer."})
                 continue
             results = await asyncio.gather(*[
-                _claude_result(box, turn, b) if b.name != FINAL else _final_error(box, b) for b in uses])
+                _claude_result(box, turn, b, text) if b.name != FINAL else _final_error(box, b) for b in uses])
             messages.append({"role": "user", "content": list(results)})
     finally:
         await client.close()
     raise ServiceError(f"no answer after {config.max_turns} turns: raise max_turns or simplify the task", "max_turns")
 
 
-async def _claude_result(box: Toolbox, turn: int, block) -> dict:
-    text, failed = await box.call(turn, block.name, block.input, block.id)
+async def _claude_result(box: Toolbox, turn: int, block, note: str = "") -> dict:
+    text, failed = await box.call(turn, block.name, block.input, block.id, note)
     return {"type": "tool_result", "tool_use_id": block.id, "content": text, "is_error": failed}
 
 
@@ -343,7 +370,7 @@ async def _run_openai(m: dict, inputs: Inputs, config: Config, box: Toolbox, ctx
                 if args is None:
                     text, _ = box._record(turn, name or "?", {}, error="the arguments are not valid JSON")
                 else:
-                    text, _ = await box.call(turn, name, args, cid)
+                    text, _ = await box.call(turn, name, args, cid, msg.get("content") or "")
                 return {"role": "tool", "tool_call_id": cid, "content": text}
             messages += await asyncio.gather(*[one(*p) for p in parsed])
     raise ServiceError(f"no answer after {config.max_turns} turns: raise max_turns or simplify the task", "max_turns")

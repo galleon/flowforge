@@ -20,7 +20,7 @@ from .. import events
 from ..db import get_db
 from ..deps import current_user
 from ..engine.client import EngineUnavailable, get_client, temporal_id
-from ..models import Approval, Run, User
+from ..models import Approval, NodeRun, Run, User
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
 
@@ -35,6 +35,9 @@ class ApprovalOut(BaseModel):
     workflow_title: str
     instance_name: str | None
     node_id: str
+    kind: Literal["node", "tool"] = Field("node", description="node: an approval node; tool: an agent's tool call "
+                                                             "(data: its arguments)")
+    tool: str | None = Field(None, description="kind tool: the service called (name@version)")
     item: int | None = Field(None, description="Loop item index; null for the node itself")
     status: Literal["pending", "approved", "rejected", "expired", "cancelled"]
     title: str
@@ -63,7 +66,7 @@ def out(a: Approval, user: User) -> ApprovalOut:
     return ApprovalOut(
         id=a.id, run_id=a.run_id, workflow_id=r.workflow_id, workflow_name=r.workflow.name,
         workflow_title=r.workflow.title or r.workflow.name, instance_name=r.instance.name if r.instance else None,
-        node_id=a.node_id, item=None if a.item < 0 else a.item, status=a.status, title=a.title, details=a.details,
+        node_id=a.node_id, kind=a.kind or "node", tool=a.tool, item=None if a.item < 0 else a.item, status=a.status, title=a.title, details=a.details,
         data=a.data, editable=a.editable, approvers=a.approvers or [],
         can_decide=a.status == "pending" and ap.may_decide(user, a),
         requested_by=r.created_by.email if r.created_by else None,
@@ -149,15 +152,27 @@ async def record_decision(db: AsyncSession, a: Approval, user: User, approve: bo
                             else "only editors and admins can decide")
     if data is not _MISSING and not a.editable:
         raise HTTPException(422, "this request's data cannot be edited")
-    try:
-        client = await get_client()
-    except EngineUnavailable as e:
-        raise HTTPException(503, detail={"code": "engine_unavailable", "message": str(e)})
+    client = None
+    if a.kind != "tool":  # (a tool call's agent polls: the engine is not needed)
+        try:
+            client = await get_client()
+        except EngineUnavailable as e:
+            raise HTTPException(503, detail={"code": "engine_unavailable", "message": str(e)})
     if not await ap.decide(db, a, user, approve, comment, None if data is _MISSING else data,
                            data_given=data is not _MISSING):
         await db.rollback()
         raise HTTPException(409, "this request was decided meanwhile")
     await events.notify(db, events.APPROVALS)
+    if a.kind == "tool":  # the agent asks again and again: no need to wake the workflow
+        what = "approved" if approve else "rejected"
+        await db.execute(update(NodeRun).where(NodeRun.run_id == a.run_id, NodeRun.node_id == a.node_id,
+                                               NodeRun.item == a.item, NodeRun.status == "waiting").values(
+            status="running", message=f"{a.tool} {what} by {user.email}"))
+        await events.notify(db, str(a.run_id))
+        await db.commit()
+        events.publish(events.APPROVALS)
+        events.publish(str(a.run_id))
+        return await _get(db, a.id)
     await db.commit()
     events.publish(events.APPROVALS)
     run: Run = a.run

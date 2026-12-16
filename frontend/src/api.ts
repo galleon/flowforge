@@ -165,6 +165,10 @@ export interface Approval {
   workflow_title: string;
   instance_name: string | null;
   node_id: string;
+  /** node: an approval node; tool: an agent's tool call (data: its arguments). */
+  kind: "node" | "tool";
+  /** kind tool: the service called (name@version). */
+  tool: string | null;
   item: number | null;
   status: "pending" | "approved" | "rejected" | "expired" | "cancelled";
   title: string;

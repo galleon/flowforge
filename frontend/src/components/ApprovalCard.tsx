@@ -42,14 +42,18 @@ export function ApprovalCard({ approval, onChange, showRun = true }: {
       </header>
       <p className="approval-meta small-text muted">
         {showRun && <><Link to={`/runs/${a.run_id}`}>{a.workflow_title}</Link>{a.instance_name && <> · {a.instance_name}</>} · </>}
-        node <code>{a.node_id}</code>{a.item !== null && <> · item {a.item}</>}
+        {a.kind === "tool" ? <>agent <code>{a.node_id}</code> → <code>{a.tool}</code></> : <>node <code>{a.node_id}</code></>}
+        {a.item !== null && <> · item {a.item}</>}
         {a.requested_by && <> · run by {a.requested_by}</>} · {timeAgo(a.created_at)}
         {left && <> · <span title={a.expires_at ?? ""}><Icon name="clock" size={12} /> expires {left}</span></>}
       </p>
-      {a.details && <p className="approval-details">{a.details}</p>}
+      {a.details && (a.kind === "tool"
+        ? <blockquote className="approval-details agent-said"><span className="small-text muted">The agent said</span>{a.details}</blockquote>
+        : <p className="approval-details">{a.details}</p>)}
       {hasData && (
         <div className="approval-data">
-          <div className="field-label small-text">Data{pending && a.editable && a.can_decide ? " (you may edit it before approving)" : ""}</div>
+          <div className="field-label small-text">{a.kind === "tool" ? "Arguments" : "Data"}
+            {pending && a.editable && a.can_decide ? " (you may edit them before approving)" : ""}</div>
           {pending && a.editable && a.can_decide
             ? <JsonInput value={data} rows={6} onChange={(v) => { setData(v); setEdited(true); }} />
             : <JsonView value={a.status === "approved" && a.editable ? a.result_data : a.data} />}

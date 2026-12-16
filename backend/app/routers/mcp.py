@@ -231,7 +231,8 @@ async def _approvals_tool(db: AsyncSession, user: User, name: str, args: dict, b
 
     if name == "list_approvals":
         rows = await list_approvals(status="pending", mine=True, db=db, user=user)
-        items = [{"approval_id": str(a.id), "title": a.title, "details": a.details, "data": a.data,
+        items = [{"approval_id": str(a.id), "kind": a.kind, "tool": a.tool, "title": a.title, "details": a.details,
+                  "data": a.data,
                   "editable": a.editable, "workflow": a.workflow_title, "node": a.node_id,
                   "requested_by": a.requested_by, "expires_at": a.expires_at.isoformat() if a.expires_at else None,
                   "run_url": f"{base_url}/runs/{a.run_id}"} for a in rows]

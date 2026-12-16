@@ -131,3 +131,78 @@ async def test_tool_tokens(api):
     assert r.status_code == 200 and r.json()["outputs"]["words"] == 2
     r = await api.post("/api/tools/call", json={"tool": "gzip-file", "inputs": {}}, headers=auth)
     assert r.status_code == 404  # not one of this node's tools
+
+
+async def test_tool_calls_that_need_approval_wait_for_a_person(api, engine, agent, monkeypatch):
+    """An approved call runs once, with the arguments as edited; a rejected one tells the model why."""
+    import asyncio
+
+    from .test_api import make_user
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    agent.APPROVAL_POLL_FACTOR = 0.02
+    fake = FakeClaude([
+        ([{"type": "text", "text": "Counting the words first."}, use(1, "text-stats", {"text": "a b c"})], "tool_use"),
+        ([use(2, "text-stats", {"text": "x y"})], "tool_use"),
+        ([use(3, "final_answer", {"words": 5})], "tool_use"),
+    ])
+    agent.TRANSPORT = httpx2.MockTransport(fake.handler)
+    h = await login(api)
+    editor = await make_user(api, h, "ed@test.io", "editor")
+    ag, _ = await services(api, h, "agent", "text-stats")
+    wid = await publish(api, h, {
+        "nodes": [{"id": "ask", "service_id": ag, "inputs": {"prompt": "'Count'"},
+                   "config": {"output_schema": SCHEMA, "max_turns": 5,
+                              "tool_approval": {"tools": ["text-stats"], "approvers": ["ed@test.io"]}}}],
+        "edges": [], "outputs": {"words": "nodes.ask.outputs.data.words"}})
+    run_id = (await api.post(f"/api/workflows/{wid}/runs", headers=h, json={"params": {}})).json()["id"]
+
+    async def next_request(n):
+        for _ in range(300):
+            run = (await api.get(f"/api/runs/{run_id}", headers=h)).json()
+            assert run["status"] in ("queued", "running"), run
+            pending = (await api.get(f"/api/approvals?run_id={run_id}", headers=h)).json()
+            if len(pending) == 1 and nodes_by_id(run)["ask"]["status"] == "waiting" and len(fake.requests) == n:
+                return pending[0]
+            await asyncio.sleep(0.1)
+        raise AssertionError("no approval request")
+
+    a = await next_request(1)
+    assert a["kind"] == "tool" and a["tool"] == "text-stats@1.0.0" and a["data"] == {"text": "a b c"}
+    assert a["title"] == "Allow ask to call Text statistics?" and a["details"] == "Counting the words first."
+    assert a["approvers"] == ["ed@test.io"] and a["editable"]
+    assert "waits for a person's approval" in fake.requests[0]["tools"][0]["description"]  # the model is told
+    r = await api.post(f"/api/approvals/{a['id']}/decision", headers=editor,
+                       json={"approve": True, "data": {"text": "a b c d e"}, "comment": "count all five"})
+    assert r.status_code == 200, r.text
+
+    b = await next_request(2)
+    assert b["data"] == {"text": "x y"}
+    r = await api.post(f"/api/approvals/{b['id']}/decision", headers=editor, json={"approve": False, "comment": "no need"})
+    assert r.status_code == 200
+
+    run = await wait_run(api, h, run_id, timeout=60)
+    assert run["status"] == "succeeded", run
+    steps = nodes_by_id(run)["ask"]["outputs"]["steps"]
+    assert steps[0]["ok"] and steps[0]["output"]["result"]["words"] == 5  # ran with the edited arguments
+    assert "changed the arguments" in steps[0]["output"]["note"] and "count all five" in steps[0]["output"]["note"]
+    assert not steps[1]["ok"] and "not approved: rejected by ed@test.io (no need)" in steps[1]["error"]
+    second = fake.requests[2]["messages"][-1]["content"][0]
+    assert second["is_error"] and "not approved" in second["content"]
+    statuses = {x["status"] for x in (await api.get(f"/api/approvals?run_id={run_id}&status=all", headers=h)).json()}
+    assert statuses == {"approved", "rejected"}
+
+
+async def test_approval_tools_need_a_call_id_and_run_once(api, engine):
+    import uuid
+
+    h = await login(api)
+    (stats,) = await services(api, h, "text-stats")
+    approval = {"tools": ["text-stats"], "approvers": [], "expires_h": 1}
+    run_id = str(uuid.uuid4())
+    token = agent_tools.mint(run_id, "n", -1, [uuid.UUID(stats)], approval, [uuid.UUID(stats)])
+    auth = {"Authorization": f"Bearer {token}"}
+    r = await api.post("/api/tools/call", json={"tool": "text-stats", "inputs": {"text": "a b"}}, headers=auth)
+    assert r.json()["error"]["code"] == "call_id_required"
+    r = await api.post("/api/tools/call", json={"tool": "text-stats", "inputs": {"text": 3}, "call_id": "c0"}, headers=auth)
+    assert r.json()["error"]["code"] == "invalid_inputs"  # not worth a person's time

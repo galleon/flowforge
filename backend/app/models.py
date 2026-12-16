@@ -241,16 +241,23 @@ class Run(Base):
 
 
 class Approval(Base):
-    """A person's decision an approval node waits for (one per node, or per loop item)."""
+    """A person's decision a run waits for: an approval node (one per node, or per loop item), or one tool
+    call of an agent node (kind "tool": one per call, `call_id` the model's id for it)."""
 
     __tablename__ = "approvals"
-    __table_args__ = (UniqueConstraint("run_id", "node_id", "item", name="uq_approval_node"),)
+    __table_args__ = (UniqueConstraint("run_id", "node_id", "item", "call_id", name="uq_approval_node"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), index=True)
     run: Mapped[Run] = relationship(lazy="joined")
     node_id: Mapped[str] = mapped_column(String(64))
     item: Mapped[int] = mapped_column(Integer, default=-1)
+    kind: Mapped[str] = mapped_column(String(10), default="node", server_default="node")  # node | tool
+    call_id: Mapped[str] = mapped_column(String(100), default="", server_default="")  # tool: the model's call id
+    tool: Mapped[str | None] = mapped_column(String(200))  # tool: the service called (name@version)
+    # tool: None until the approved call runs, then "running", then "done" (tool_result holds its answer)
+    tool_state: Mapped[str | None] = mapped_column(String(10))
+    tool_result: Mapped[dict | None] = mapped_column(JSON)
     # pending, then approved | rejected | expired | cancelled (the run ended first)
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
     title: Mapped[str] = mapped_column(Text)

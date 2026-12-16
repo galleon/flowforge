@@ -406,6 +406,10 @@ request expires, or the run is cancelled (the request is then withdrawn).
   *notify URL* (an instance secret: webhook URLs are credentials) receives
   `{"text": …, "approval": {…}}` when a request opens; Slack and Teams incoming webhooks show
   the text. Set `FLOWFORGE_PUBLIC_URL` so it carries a link to the request.
+- **Agent tool calls**: an agent node's *Tool approval* lists tools whose every call waits for a
+  person (the request shows the arguments, editable, and what the agent said). The platform holds
+  the call, not the agent, so it cannot be bypassed. Expiry: 24 h by default, then the call is
+  refused and the agent is told.
 - If the engine cannot be reached when someone decides, the decision is not recorded and they
   are asked to try again.
 

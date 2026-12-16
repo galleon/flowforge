@@ -8,6 +8,11 @@ token signed for this run and node only, valid for these services and FLOWFORGE_
 The agent calls `POST {url}` with that token; the platform checks the inputs, signs file URLs,
 invokes the service through its adapter (so MCP and REST services work too, with their tokens),
 waits for jobs, and answers `{outputs, usage}`, or `{error}` for the agent to recover from.
+
+A config field marked {"x-tool-approval": true} (an object: `tools`, `approvers`, `expires_after_h`)
+makes calls to some tools wait for a person: the platform opens an approval request and answers
+`{"status": "waiting"}` until it is decided (the agent calls again with the same call_id). This is in
+the signed token, so the agent cannot skip it.
 """
 from __future__ import annotations
 
@@ -25,6 +30,9 @@ from .config import get_settings
 from .models import Service
 
 SERVICES_FIELD = "x-services"
+APPROVAL_FIELD = "x-tool-approval"
+APPROVAL_NOTE = " (Each call waits for a person's approval: they may change the arguments, or refuse.)"
+MAX_APPROVAL_WAIT_H = 7 * 24
 AUDIENCE = "flowforge-tools"
 JOB_POLL_S = 1.0
 
@@ -36,6 +44,22 @@ class ToolsError(Exception):
 def service_fields(config_schema: dict | None) -> list[str]:
     props = (config_schema or {}).get("properties") or {}
     return [name for name, p in props.items() if isinstance(p, dict) and p.get(SERVICES_FIELD)]
+
+
+def approval_settings(config_schema: dict | None, config: dict) -> dict | None:
+    """{tools: [refs], approvers: [e-mails], expires_h} from the field marked x-tool-approval, if any tool is listed."""
+    props = (config_schema or {}).get("properties") or {}
+    field = next((n for n, p in props.items() if isinstance(p, dict) and p.get(APPROVAL_FIELD)), None)
+    value = config.get(field) if field else None
+    if not isinstance(value, dict):
+        return None
+    tools = [t for t in value.get("tools") or [] if isinstance(t, str) and t.strip()]
+    if not tools:
+        return None
+    hours = value.get("expires_after_h")
+    hours = 24.0 if hours is None else float(hours)
+    return {"tools": tools, "expires_h": min(hours, MAX_APPROVAL_WAIT_H) if hours > 0 else MAX_APPROVAL_WAIT_H,
+            "approvers": [a.strip().lower() for a in value.get("approvers") or [] if isinstance(a, str) and a.strip()]}
 
 
 def tool_name(s: Service) -> str:
@@ -53,6 +77,8 @@ async def resolve(db: AsyncSession, refs: list[str]) -> list[Service]:
         rows = (await db.execute(q.order_by(Service.created_at.desc()))).scalars().all()
         if not rows:
             raise ToolsError(f"no service named {ref!r}")
+        if rows[0].adapter == "builtin":
+            raise ToolsError(f"{ref!r} is a built-in node, not a tool")
         if rows[0].id not in {s.id for s in out}:
             out.append(rows[0])
     return out
@@ -65,12 +91,17 @@ def describe(s: Service) -> dict:
             "input_schema": m.get("input_schema") or {"type": "object", "properties": {}}}
 
 
-def mint(run_id: str, node_id: str, item: int, service_ids: list[uuid.UUID]) -> str:
+def mint(run_id: str, node_id: str, item: int, service_ids: list[uuid.UUID], approval: dict | None = None,
+         approve_ids: list[uuid.UUID] | None = None) -> str:
     st = get_settings()
     now = int(time.time())
-    return jwt.encode({"aud": AUDIENCE, "run": run_id, "node": node_id, "item": item,
-                       "svc": [str(i) for i in service_ids], "iat": now, "exp": now + st.agent_tools_ttl_s},
-                      st.secret_key, algorithm="HS256")
+    claims = {"aud": AUDIENCE, "run": run_id, "node": node_id, "item": item, "svc": [str(i) for i in service_ids],
+              "iat": now, "exp": now + st.agent_tools_ttl_s}
+    if approval and approve_ids:
+        claims["approve"] = [str(i) for i in approve_ids]
+        claims["approvers"], claims["approve_h"] = approval["approvers"], approval["expires_h"]
+        claims["exp"] += int(approval["expires_h"] * 3600)  # the agent may wait that long for a decision
+    return jwt.encode(claims, st.secret_key, algorithm="HS256")
 
 
 def verify(token: str) -> dict:
@@ -87,14 +118,24 @@ async def for_call(db: AsyncSession, config_schema: dict | None, config: dict, r
     refs = [r for f in fields for r in (config.get(f) or []) if isinstance(r, str) and r.strip()]
     if not fields:
         return None
-    services = await resolve(db, refs)
+    approval = approval_settings(config_schema, config)
+    gated = await resolve(db, approval["tools"]) if approval else []
+    services = await resolve(db, refs + [f"{g.name}@{g.version}" for g in gated])  # gated tools are tools too
     names = [tool_name(s) for s in services]
     dup = {n for n in names if names.count(n) > 1}
     if dup:
         raise ToolsError(f"two tools would be named {', '.join(sorted(dup))}: pick one version")
+    gated_ids = {g.id for g in gated}
+    listed = []
+    for s in services:
+        d = describe(s)
+        if s.id in gated_ids:
+            d["approval"] = True
+            d["description"] = (d["description"][:1024 - len(APPROVAL_NOTE)] + APPROVAL_NOTE)
+        listed.append(d)
     return {"url": get_settings().internal_api_url.rstrip("/") + "/api/tools/call",
-            "token": mint(run_id, node_id, item, [s.id for s in services]),
-            "list": [describe(s) for s in services]}
+            "token": mint(run_id, node_id, item, [s.id for s in services], approval, list(gated_ids)),
+            "list": listed}
 
 
 async def wait_job(adapter, job_id: str, deadline: float) -> tuple[dict, Any]:

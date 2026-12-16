@@ -310,6 +310,17 @@ the agent should hand back to its model rather than fail. The token is valid for
 node, for these services only, for `FLOWFORGE_AGENT_TOOLS_TTL_S` (1 h); the platform redacts it
 from logs. In the SDK: `ctx.tools`. The `agent` service is the reference implementation.
 
+**Calls that need approval.** A config field marked `"x-tool-approval": true` (an object:
+`tools`, a list of service names like an `x-services` field; `approvers`, e-mails; `expires_after_h`)
+makes every call to those tools wait for a person. The platform enforces it (it is in the token):
+such tools are flagged `"approval": true` in `context.tools.list`, and a call must carry a
+`call_id`. The first call opens an approval request (`note`, what the model said with the call,
+is shown to the approver) and answers `{"status": "waiting", "retry_after_s": 3, …}`; call again
+with the same `call_id` until the answer is the tool's. Approved: the call runs once, with the
+arguments as the approver left them (`note` in the answer says when they were changed, with any
+comment); a repeated call gets the same answer. Rejected or expired: `{"error": {"code":
+"not_approved", …}}`, to hand to the model like any tool error.
+
 ## 5. Data mapping between nodes
 
 In a workflow, each input field of a node is filled with a **JMESPath** expression evaluated

@@ -201,6 +201,9 @@ app = svc.app        # uvicorn mymodule:app
    or admin), expiry (72 h; then *on expiry*: reject or approve), *on reject* (skip what
    follows, continue with `approved` false, or fail the run), editable data, and a notify URL
    (Slack or Teams incoming webhook, set as an instance secret).
+   An **agent** node can also require approval per tool (*Tool approval*: say, Odoo's
+   `create_record` but not `search_records`): each such call waits for a person, who sees the
+   arguments, may edit them, approves or refuses; a refusal is the tool's answer to the model.
 
 6. **Instances** keep the settings of a workflow you run often: a version (pinned, or always the
    latest), parameter values, per-node config overrides and **secrets**. The instance page lists
@@ -388,4 +391,5 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
      included), typed final answer, tools' tokens counted in the node's usage
    - ✅ human approval: the built-in Approval node pauses a run (durable Temporal wait, no worker
      held) until an approver decides in Approvals, on the run page or over MCP; expiry, reject
-     policy, editable data, webhook notification
+     policy, editable data, webhook notification; per-tool approval of agent calls (the platform
+     holds the call until a person decides; edited arguments, refusals reach the model)

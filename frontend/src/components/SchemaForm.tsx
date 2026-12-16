@@ -240,6 +240,7 @@ function ServicePicker({ value, onChange, disabled, name }: {
   const chosen: string[] = Array.isArray(value) ? value : [];
   const byName = new Map<string, { title: string; description: string; count: number }>();
   for (const s of services ?? []) {
+    if (s.adapter === "builtin") continue; // (run by the engine: not callable as tools)
     const e = byName.get(s.name);
     byName.set(s.name, { title: s.title, description: s.description, count: (e?.count ?? 0) + 1 });
   }
