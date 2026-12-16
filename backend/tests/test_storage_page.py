@@ -69,3 +69,24 @@ async def test_collections(api, s3, engine, model_server):  # noqa: F811
     hits = (await api.post("/api/storage/collections/science/search", headers=h,
                            json={"query": "what do worker bees collect?", "top_k": 2})).json()["hits"]
     assert hits[0]["document"] == "bees.md"
+
+
+async def test_run_files_show_what_they_were_made_from(api, s3, engine):
+    """Each run file lists the files its node (or loop item) was given: uploads, or another node's files."""
+    h = await login(api)
+    ups = [(await api.post("/api/artifacts", headers=h, files={"file": (n, b"hello " * 50, "text/plain")})).json()
+           for n in ("a.txt", "b.txt")]
+    (gz,) = await services(api, h, "gzip-file")
+    wid = await publish(api, h, {
+        "params_schema": {"type": "object", "properties": {"files": {"type": "array", "items": {"type": "object", "format": "artifact"}}}},
+        "nodes": [{"id": "zip", "service_id": gz, "inputs": {"file": "item"}, "for_each": "params.files"},
+                  {"id": "again", "service_id": gz, "inputs": {"file": "nodes.zip.outputs[0].archive"}}],
+        "edges": [{"source": "zip", "target": "again"}],
+        "outputs": {"n": "length(nodes.zip.outputs)"}})
+    rid = (await api.post(f"/api/workflows/{wid}/runs", headers=h, json={"params": {"files": ups}})).json()["id"]
+    assert (await wait_run(api, h, rid, timeout=60))["status"] == "succeeded"
+    files = {(f["node"], f["name"]): f for f in (await api.get(f"/api/storage/files/runs/{rid}", headers=h)).json()}
+    assert [(s["name"], s["kind"]) for s in files[("zip/0", "a.txt.gz")]["sources"]] == [("a.txt", "upload")]
+    assert [s["name"] for s in files[("zip/1", "b.txt.gz")]["sources"]] == ["b.txt"]
+    (src,) = files[("again", "a.txt.gz.gz")]["sources"]
+    assert src["kind"] == "output" and src["ref"]["$artifact"].endswith(f"/runs/{rid}/zip/0/a.txt.gz")

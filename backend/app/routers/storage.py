@@ -14,8 +14,9 @@ from .. import model_registry
 from ..adapters import AdapterError
 from ..db import get_db
 from ..deps import require
-from ..models import Role, Run, Service, User
-from ..storage import Storage, StorageError
+from ..contract import is_artifact_ref
+from ..models import NodeRun, Role, Run, Service, User
+from ..storage import Storage, StorageError, safe_filename
 from .artifacts import storage
 from .services import adapter_error, adapter_for
 
@@ -34,6 +35,12 @@ class Area(BaseModel):
     bytes: int = 0
 
 
+class Source(BaseModel):
+    name: str
+    kind: str = Field(description="upload, or output (a file of a run)")
+    ref: dict
+
+
 class FileOut(BaseModel):
     key: str
     ref: dict = Field(description="Artifact reference (or large value reference) to open it")
@@ -43,6 +50,8 @@ class FileOut(BaseModel):
     size: int
     content_type: str | None = None
     modified: datetime
+    sources: list[Source] = Field(default_factory=list,
+                                  description="The files its node (or loop item) was given: what it was made from")
 
 
 class RunFiles(BaseModel):
@@ -126,16 +135,55 @@ async def list_files(st: Storage = Depends(storage), db: AsyncSession = Depends(
                     runs=sorted(by_run.values(), key=lambda r: r.modified, reverse=True))
 
 
+def _artifacts(v) -> list[dict]:
+    """Every file reference in a value (inputs as recorded: large values stay references, not searched)."""
+    if is_artifact_ref(v):
+        return [v]
+    if isinstance(v, dict):
+        return [a for x in v.values() for a in _artifacts(x)]
+    if isinstance(v, list):
+        return [a for x in v for a in _artifacts(x)]
+    return []
+
+
+async def _sources(db: AsyncSession, st: Storage, run_id: uuid.UUID) -> dict[str, list[Source]]:
+    """Node folder ("convert" or "convert/2" for a loop item) -> the files that node or item was given."""
+    out: dict[str, list[Source]] = {}
+    for n in await db.scalars(select(NodeRun).where(NodeRun.run_id == run_id)):
+        folder = safe_filename(n.node_id) + ("" if n.item < 0 else f"/{n.item}")
+        seen, found = set(), []
+        for ref in _artifacts(n.inputs):
+            try:
+                key = st.key_of(ref)
+            except StorageError:
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(Source(name=ref.get("filename") or key.rsplit("/", 1)[-1],
+                                kind="upload" if key.startswith("uploads/") else "output", ref=ref))
+        if found:
+            out[folder] = found
+    return out
+
+
 @router.get("/files/runs/{run_id}", response_model=list[FileOut])
-async def run_files(run_id: str, st: Storage = Depends(storage), _: User = Depends(require(Role.editor))):
-    """The files of one run, by node."""
+async def run_files(run_id: str, st: Storage = Depends(storage), db: AsyncSession = Depends(get_db),
+                    _: User = Depends(require(Role.editor))):
+    """The files of one run, by node, each with the files its node was given."""
     if "/" in run_id or ".." in run_id:
         raise HTTPException(422, "not a run id")
     try:
         objs, _t = await st.list(f"runs/{run_id}/", MAX_KEYS)
     except StorageError as e:
         raise HTTPException(502, detail={"code": "storage_error", "message": str(e)})
-    return sorted((_file(st, o) for o in objs), key=lambda f: (f.kind == "value", f.node or "", f.name))
+    files = [_file(st, o) for o in objs]
+    if rid := _run_uuid(run_id):
+        sources = await _sources(db, st, rid)
+        for f in files:
+            if f.node:
+                f.sources = sources.get(f.node, [])
+    return sorted(files, key=lambda f: (f.kind == "value", f.node or "", f.name))
 
 
 # ----------------------------------------------------------------------------- collections
