@@ -372,6 +372,11 @@ model id it lists under `/models`, and a key if it needs one. Voyage AI is suppo
 embeddings (protocol *Voyage AI*, key required). Keys are stored encrypted and only handed to
 the service calls that use the model.
 
+Hosted models (model-as-a-service) work the same way. For OpenRouter, the base URL is
+`https://openrouter.ai/api/v1`, the model id is OpenRouter's (e.g. `thinkingmachines/inkling-2-mini`),
+and the key is your OpenRouter API key; the `inkling-2-mini` preset fills in the rest, list prices
+included. For the agent node, pick a chat model that supports tool calling.
+
 ### 6.4 Token usage and cost
 
 The services that call models (`llm`, `extract`, `rag-ingest`, `rag-search`) report each call's

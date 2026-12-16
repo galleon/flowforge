@@ -79,6 +79,14 @@ const PRESETS: Record<string, Partial<Form>> = {
   embedgemma2: { name: "embedgemma2", kind: "embedding", protocol: "openai", base_url: "http://embedgemma2:8000/v1", model: "embedgemma2",
                  query_prefix: "task: search result | query: ", document_prefix: "title: none | text: ",
                  description: "EmbeddingGemma 2 on NVIDIA vLLM (compose profile embedgemma2)" },
+  "inkling-2-mini": { name: "inkling-2-mini", kind: "chat", protocol: "openai", base_url: "https://openrouter.ai/api/v1",
+                      model: "thinkingmachines/inkling-2-mini",
+                      description: "Thinking Machines Inkling 2 Mini on OpenRouter (tool calling, 1M context)" },
+};
+
+/** List prices of the hosted presets, USD per million tokens (as published by the provider). */
+const PRESET_PRICES: Record<string, Partial<PriceForm>> = {
+  "inkling-2-mini": { input: "0.075", output: "0.3", cache_read: "0.015" },
 };
 
 interface Form {
@@ -129,7 +137,10 @@ function ModelDialog({ model, onClose, onDone }: { model: AIModel | null; onClos
       {!model && (
         <div className="row small-text muted">
           Presets:
-          {Object.keys(PRESETS).map((p) => <button key={p} className="small" onClick={() => setForm({ ...form, ...PRESETS[p] })}>{p}</button>)}
+          {Object.keys(PRESETS).map((p) => <button key={p} className="small" onClick={() => {
+            setForm({ ...form, ...PRESETS[p] });
+            setPrices({ input: "", output: "", cache_read: "", cache_write: "", ...PRESET_PRICES[p] });
+          }}>{p}</button>)}
         </div>
       )}
       <div className="two-col">

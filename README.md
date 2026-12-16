@@ -1,395 +1,81 @@
-# Flowforge
+<h1 align="center">Flowforge</h1>
 
-A web platform to register services (local or remote), assemble them into workflows, and
-instantiate and run those workflows. Think n8n, but built around a **typed service contract**
-so that any kind of service (REST API, container, MCP tool, gRPC, Python code) plugs in the same way.
+<p align="center">
+  <strong>Workflows and AI agents on the services you already run, with a person in the loop.</strong>
+</p>
 
-> **Status: step 4 of 5 done.** Users and roles, the service contract, the service registry, the native
-> adapter, the Python SDK and two demo services (step 1), plus the web UI: service catalogue and
-> test console, visual workflow editor with typed JMESPath mappings, and workflow versions (step 2),
-> files as service inputs and outputs, stored over the S3 API (SeaweedFS by default), and
-> running published workflows on Temporal (step 3a), and instances that keep a workflow's run
-> settings and encrypted secrets (step 3b), live run views (step 3c), and conditions and loops
-> (step 3d), cron schedules and streaming between nodes (step 4), and the `rest` adapter with
-> OpenAPI import (step 5a), the `mcp` adapter with MCP server import (step 5b), text templates and
-> an LLM node (Claude) with typed structured answers (step 6a, from issue #8), and the `extract`
-> service and webhook triggers. Other adapters come next (see Roadmap). Demos live in
-> [`demos/`](demos/): [supplier invoice to Odoo](demos/invoice-to-odoo/README.md), [customer service assistant on Odoo](demos/customer-service/README.md).
+<p align="center">
+  Self-hosted platform to connect your APIs, MCP servers and models into typed, durable workflows:
+  agents that act in your systems, and only with your approval.
+</p>
 
-## Documentation
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="demos/">Demos</a> ·
+  <a href="docs/">Documentation</a> ·
+  <a href="LICENSE">MIT license</a>
+</p>
 
-- [Administrator guide](docs/admin-guide.md): installing Flowforge on a new platform, every
-  configuration variable, first users, models, production checklist, backups.
-- [Service contract](docs/service-contract.md): writing services.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshot-dark.png">
+  <img alt="A customer service run in Flowforge: the agent waits while a person approves a credit note and a return in Odoo"
+       src="docs/assets/screenshot-light.png">
+</picture>
 
-## Architecture
+<p align="center"><sub>A customer message, an agent on Odoo, and two actions waiting for a person's approval.</sub></p>
 
-```
-            ┌──────────────── React UI ─────────────────┐
-            │  service catalogue · workflow editor · runs │
-            └───────────────────────┬────────────────────┘
-                                    │ REST + SSE
-┌───────────────────────────────────▼───────────────────────────────────┐
-│ Flowforge API (FastAPI)                                               │
-│  auth (JWT, roles) · service registry · workflows · instances · runs  │
-│  adapters: native ✅ · rest ✅ · mcp ✅ · docker · grpc · python (sandbox)│
-└──────┬───────────────────────────────┬────────────────────────────────┘
-       │ SQLAlchemy                     │ Temporal
-   PostgreSQL                     workers ─ call services via adapters ─▶ remote services
-                                                                         S3 API: SeaweedFS (files)
-```
+## Features
 
-- **Service contract**: [`docs/service-contract.md`](docs/service-contract.md). It covers the manifest
-  (JSON Schema inputs/outputs/config), the `sync|async|stream` modes, and the HTTP protocol
-  (`/describe`, `/invoke`, `/jobs/{id}`, `/jobs/{id}/stream`, `/jobs/{id}/cancel`, `/health`).
-- **SDK** (`sdk/flowforge_sdk`): write a compliant service in ~20 lines with Pydantic models.
-- **Adapters** (`backend/app/adapters`): each adapter makes one kind of service look like the contract.
-- **Workflows** (`backend/app/workflow.py`): a DAG of nodes, each pinned to a service `name@version`.
-  Node inputs are JMESPath expressions over `{params, nodes.<id>.outputs, item}`. The validator checks
-  the graph at design time: cycles, required inputs, references to nodes that are not upstream,
-  JMESPath syntax, and source/target JSON Schema type compatibility.
-- **Files** (`backend/app/storage.py`): services exchange artifact references
-  (`{"$artifact": "s3://…"}`); the bytes live in any S3-compatible store. Services get pre-signed
-  URLs, browsers go through the API. See the contract, *Files (artifacts)*.
-- **Engine** (`backend/app/engine`, `python -m app.worker`): each run is a Temporal workflow.
-  Nodes start as soon as their parents succeed (independent branches run in parallel); a failed
-  node skips its descendants. Each node is one activity that resolves its JMESPath inputs, calls
-  the service, follows its job and records state. Retryable failures are retried (per-node
-  `retries`, `timeout_s`); a crashed worker's job is picked up by the next attempt instead of
-  being started again; cancelling a run cancels the service jobs.
-- **Live views**: the worker records run state in Postgres and announces each change with
-  `NOTIFY`; the API's event stream for a run (`/api/runs/{id}/events`) wakes up and sends only
-  what changed. Progress and logs are written at most every 0.5 s per node.
-- **Schedules**: each schedule is a Temporal schedule (`schedule-<id>`) that starts the run
-  workflow with the schedule id; the workflow's first activity records the run from the
-  instance's settings *at that moment* (a run that cannot start, say a secret is missing, is
-  recorded as failed with the reason). Timing survives restarts of the API and the worker.
-- **Streaming between nodes**: while a `stream` node runs, its activity forwards each `data`
-  event to its run's workflow as a Temporal signal (batched, de-duplicated after a retry). A node
-  with `for_each: nodes.<id>.stream` starts as soon as `<id>` starts and runs one item per chunk
-  as chunks arrive; it finishes when `<id>` has finished and every item is done. No extra
-  broker: the history of the run holds the chunks (at most 1000 per run and consumer).
-- **UI** (`frontend/`): React, TypeScript, Vite and React Flow.
+- **Any service, one typed contract.** Your own services (a Python SDK, about 20 lines), any REST
+  API (OpenAPI import) and any MCP server's tools plug in the same way, with JSON Schema inputs
+  and outputs.
+- **A visual editor that checks as you build.** Mappings between nodes (JMESPath) and text
+  templates (Jinja) are type-checked against the services' schemas. Conditions, loops and
+  versioned workflows.
+- **Durable runs.** Built on Temporal: parallel branches, retries, timeouts, crash recovery,
+  cron schedules, webhooks, streaming between nodes, and a live view of every run.
+- **AI agents that use your services.** The agent node calls any registered service as a tool,
+  on the model of your choice, hosted or local: any OpenAI-compatible provider (OpenRouter,
+  NVIDIA NIM…) or your own vLLM or Ollama. It returns a typed answer.
+- **A person in the loop.** Approval nodes pause a run until someone decides. Agent tool calls
+  can require approval too, with arguments editable before they run. Requests arrive as
+  notifications in the app, by webhook or over MCP.
+- **Documents and RAG.** Docling conversion, field extraction to a JSON Schema, and vector search
+  with pgvector.
+- **MCP in both directions.** Import MCP servers as services, and offer your workflows as tools
+  to any MCP client.
+- **Costs in view.** Tokens and cost per node, run and model, and an Overview page of
+  configurable charts.
+- **Self-hosted and multi-user.** Roles, encrypted secrets, personal API tokens, files on any
+  S3-compatible store. Runs with Docker Compose.
 
-## Quick start (Docker Compose)
+## Quick start
 
 ```bash
+git clone https://github.com/galleon/flowforge.git && cd flowforge
 cp .env.example .env          # set FLOWFORGE_SECRET_KEY and the admin password
 docker compose up -d --build
 ```
 
-- **UI: http://localhost:3000** (log in with `FLOWFORGE_ADMIN_EMAIL` / `FLOWFORGE_ADMIN_PASSWORD`)
-- API and Swagger UI: http://localhost:8000/docs (log in, then use **Authorize** with the token)
-- Demo services: `text-stats` (sync) on :8101, `slow-counter` (stream) on :8102 and
-  `gzip-file` (file in, file out) on :8103, `keyed-greeter` (needs a secret API key,
-  `open-sesame-1234` by default) on :8104, and `bookshelf`, a plain REST API (not the SDK) to
-  import from its OpenAPI document, on :8105, and `llm` (Claude: set `ANTHROPIC_API_KEY` in
-  `.env`, or the `api_key` secret on an instance) on :8106, and `rag-ingest` / `rag-search`
-  (vector search over your documents) on :8107 / :8108, backed by `vectordb` (pgvector)
-- Optional profiles (`docker compose --profile <name> up -d`):
-  - `docling`: Docling document conversion (`docling-serve`, CPU) and its `docling` service on :8109
-  - `gemma4`: Gemma 4 26B A4B (NVFP4) on NVIDIA's vLLM container, served as `gemma4`
-  - `embedgemma2`: EmbeddingGemma 2 on the same container, served as `embedgemma2`
+Open **http://localhost:3000** and sign in with the admin account from `.env`, then declare a
+model on the **Models** page: a hosted one with its API key (presets include Thinking Machines'
+Inkling 2 Mini on OpenRouter), or a local one. Local models (Gemma 4, EmbeddingGemma) and Docling
+are optional profiles: see the [administrator guide](docs/admin-guide.md).
 
-  The two model profiles need an NVIDIA GPU and `HUGGING_FACE_HUB_TOKEN` (Gemma licence
-  accepted). They share one GPU: `GEMMA4_GPU_MEMORY_UTILIZATION` (0.55) and
-  `EMBEDGEMMA2_GPU_MEMORY_UTILIZATION` (0.15). Weights go to `HF_CACHE_DIR` (`./hf_cache`).
-  They are not published on the host. Declare them on the **Models** page (presets provided).
-- File storage: SeaweedFS, reachable only inside the compose network (S3 API on `seaweedfs:8333`)
-- Workflow engine: Temporal dev server (UI on http://localhost:8233) and one `worker`
-  (`docker compose up -d --scale worker=3` for more)
+## Demos
 
-Register the demo services from the UI (**Services → Register service**, URL `http://text-stats:8000`
-and `http://slow-counter:8000`), or with curl. Import the bookshelf API with **From OpenAPI**, URL
-`http://bookshelf:8000/openapi.json` (its API key is `shelf-key-42`). Inside the compose network
-they are reachable by name:
+- [**Supplier invoice to Odoo**](demos/invoice-to-odoo/README.md): a PDF invoice is read, the
+  vendor checked, and a draft bill created in Odoo, or Finance alerted.
+- [**Customer service assistant on Odoo**](demos/customer-service/README.md): an agent answers
+  customers in their language, creates returns, credit notes and new delivery dates once a
+  person approves, and sends the reviewed reply from Odoo.
 
-```bash
-TOKEN=$(curl -s localhost:8000/api/auth/login -H 'content-type: application/json' \
-  -d '{"email":"admin@flowforge.local","password":"admin"}' | jq -r .access_token)
-H="Authorization: Bearer $TOKEN"
+## Documentation
 
-curl -s localhost:8000/api/services/import -H "$H" -H 'content-type: application/json' \
-  -d '{"base_url":"http://text-stats:8000"}'
-curl -s localhost:8000/api/services/import -H "$H" -H 'content-type: application/json' \
-  -d '{"base_url":"http://slow-counter:8000"}'
+- [Administrator guide](docs/admin-guide.md): installation, configuration, models, production
+- [Developer guide](docs/developer-guide.md): architecture, building workflows, the API, roadmap
+- [Service contract](docs/service-contract.md): writing services
 
-# test a service (inputs are validated against its input_schema first)
-curl -s localhost:8000/api/services/<id>/test -H "$H" -H 'content-type: application/json' \
-  -d '{"inputs":{"text":"hello hello world"},"config":{"top_n":2}}'
+## License
 
-# stream service: /test returns a job_id, then follow the events
-curl -N localhost:8000/api/services/<id>/jobs/<job_id>/stream -H "$H"
-```
-
-## Writing a service
-
-```python
-from pydantic import BaseModel
-from flowforge_sdk import Service, Context
-
-class In(BaseModel):
-    text: str
-
-class Out(BaseModel):
-    words: int
-
-svc = Service(name="word-count", version="1.0.0", mode="sync", inputs=In, outputs=Out)
-
-@svc.handler
-def run(inputs: In, config: dict, ctx: Context) -> Out:
-    return Out(words=len(inputs.text.split()))
-
-app = svc.app        # uvicorn mymodule:app
-```
-
-- `mode="async"` or `"stream"`: `invoke` returns a job. Use `ctx.progress(0.4, "msg")`,
-  `ctx.emit(chunk)` (stream), `ctx.log("…")` and `ctx.cancelled` / `ctx.check_cancelled()`.
-- Raise `ServiceError(message, code=…, retryable=True)` for structured errors.
-- An agent? Mark a config field `x-services` (a list of service names): `ctx.tools` gives the tools
-  and how to call them through the platform ([contract](docs/service-contract.md#agent-tools)).
-- Calling a model? Report each call with `ctx.usage(model, input_tokens, output_tokens, …)`
-  (`declared=` the declared model's name): runs show their tokens and cost
-  ([contract §2.7](docs/service-contract.md#27-usage-tokens-and-cost)).
-- Files: declare fields with the `Artifact` type, read them with `ctx.read_artifact(ref)` and
-  produce them with `ctx.write_artifact(data, filename, content_type)` (async: `aread_artifact`,
-  `awrite_artifact`). See `services/gzip_file/app.py`.
-- Pass `token="…"` to require a bearer token. Register it on the platform with `auth_token`, which is stored encrypted.
-- `sdk/` is pip-installable: `pip install ./sdk`. `services/Dockerfile` is a generic image for SDK services.
-
-## Building a workflow
-
-1. **Workflows → New workflow**, then add run parameters in the right panel (e.g. `text: string`).
-2. Drag services from the palette onto the canvas (or double-click them). An input whose name
-   matches a parameter is pre-mapped to `params.<name>`.
-3. Click a node to map its inputs. Suggestions list the parameters and the outputs of every node
-   that can feed it, with their types; mismatches are shown in red. Picking an output from a node
-   that is not connected yet adds the edge. **Preview with sample data** evaluates the expression
-   on data generated from the schemas.
-   **Control** (per node):
-   - *Run only when*: a condition (`params.enabled`, `nodes.check.outputs.score > \`0.5\``).
-     When it is false, null or empty the node is **skipped**, and so are the nodes after it; the
-     run still succeeds.
-   - *For each*: a list (`params.documents`, `nodes.split.outputs.pages`). The node runs once per
-     element, a few at a time (*items at the same time*), with `item` and `index` in its
-     mappings; its outputs become a list, one entry per item (`nodes.x.outputs[*].field`). One
-     failing item (after its retries) fails the node; items not started yet are skipped.
-   - *For each* over `nodes.<id>.stream` (offered for connected `stream` services): items
-     start as `<id>` emits them, while it is still running. `item` is typed from the
-     service's `stream_schema`. The source's outputs are not available yet in these mappings.
-   - A text input can be a **template** (*Text*, next to the input name) instead of a value:
-     `Summarise for {{ params.audience }}: {{ nodes.fetch.outputs.text }}`, with Jinja loops
-     and conditions. **Insert a value** adds a placeholder; the preview renders it on sample data.
-   - *When an upstream node was skipped*: skip this node too (default), or run anyway with the
-     skipped node's outputs read as null, to join the branches of a condition
-     (`nodes.a.outputs.x || nodes.b.outputs.x`). A failed upstream node always skips it.
-4. **Save** (⌘S) keeps the draft, even with errors. **Publish** freezes it as an immutable version
-   once there are no errors. **Versions** lets you view an old version or restore it into the draft.
-
-5. **Run** (in the editor) picks a published version and asks for its parameters (files included).
-   The run page shows each node's state on the canvas, live: progress, status changes and log
-   lines appear as they happen. Click a node for its resolved inputs, outputs, logs and errors.
-   **Runs** lists every run; a running one can be cancelled.
-
-   **Human approval**: the built-in *Approval* node pauses the run until a person decides. Give
-   it a title (a template, say `Pay {{ params.vendor }}?`), details and data to review; its
-   outputs are `approved`, `decision`, `by`, `comment` and `data`. Approvers are notified in
-   the app as requests arrive (a toast, the **bell** with its count and a panel to approve or
-   reject at once, the count in the tab title); requests also wait in **Approvals** (the bell's
-   *All approvals*) and on the run page; MCP clients see them as
-   `list_approvals` and `decide_approval`. Settings: who may decide (e-mails; empty: any editor
-   or admin), expiry (72 h; then *on expiry*: reject or approve), *on reject* (skip what
-   follows, continue with `approved` false, or fail the run), editable data, and a notify URL
-   (Slack or Teams incoming webhook, set as an instance secret).
-   An **agent** node can also require approval per tool (*Tool approval*: say, Odoo's
-   `create_record` but not `search_records`): each such call waits for a person, who sees the
-   arguments, may edit them, approves or refuses; a refusal is the tool's answer to the model.
-
-6. **Instances** keep the settings of a workflow you run often: a version (pinned, or always the
-   latest), parameter values, per-node config overrides and **secrets**. The instance page lists
-   what is missing (a required secret, say) and runs only once nothing is. Runs started from an
-   instance show it on the run page and in **Runs**.
-
-7. **Schedules** (on the instance page): a cron expression (`0 9 * * 1-5`, `@hourly`…), a time
-   zone, and what to do if the previous run is still going (skip, run once it ends, or run
-   anyway). Pause, resume, **Run now**, and see the next fire times and the last run. Scheduled
-   runs use the instance's settings as they are when they fire, and are marked with a clock in
-   **Runs**. Deleting an instance or a workflow deletes its schedules.
-
-8. **Webhook** (on the instance page): a secret URL (`/api/hooks/ffwh_…`, shown once, stored
-   hashed) that starts a run of the instance when something POSTs to it: a script, a mail or scanner
-   gateway, another system. A multipart body's files become the file parameters (uploaded as
-   artifacts) and its other fields parameters; a JSON body is an object of parameters; both are
-   merged over the instance's. `?wait=<s>` (≤ 600) answers with the run's outputs once it ends.
-   **New URL** replaces it, **Turn off** removes it. The run is started as the instance owner.
-
-**Models.** Models run apart from the services that use them, and an admin declares them on the
-**Models** page: a name (`gemma4`), a kind (chat or embedding), the protocol (any
-OpenAI-compatible server: vLLM, NIM, TEI, Ollama…; or Voyage AI), the base URL as the services
-reach it (`http://gemma4:8000/v1`), the model id it serves, an optional key (encrypted), and for
-embeddings optional query/document prefixes (EmbeddingGemma expects task prefixes). The platform
-checks every model each minute (`/models`, and one embedding to learn the vector size) and shows
-its health; **Check** tests it at once. In a node, a config field that names a model
-(`x-model` in the manifest, `model_field("embedding")` in the SDK) is a list of the declared
-models of that kind. Before each call the worker hands the service the chosen model's address
-and key (`context.models`), so services hold no model and no key; the editor flags a model that
-is unknown, of the wrong kind, or down.
-
-**LLM nodes.** The `llm` service calls a Claude model (default `claude-opus-5-5`), or a declared
-chat model when its `chat_model` is set (e.g. `gemma4`), and streams the
-answer. Map its `prompt` (usually a template), optionally `system` and `files` (images, PDFs,
-text). Its outputs are `text`, `model`, `stop_reason` and `usage` (tokens). Set the
-**output_schema** config to a JSON Schema and the model answers with matching JSON, returned as
-`data`. The editor then types `nodes.<id>.outputs.data.<field>` for the nodes after it. Other
-settings: `effort` (low to max), `max_tokens`, and `fallback` (on by default: if the model declines
-for safety reasons, the API answers with a fallback model). An answer that does not match the schema
-is retried; a refusal is final. The API key is the `api_key` secret of an instance, or
-`ANTHROPIC_API_KEY` on the service.
-
-**Caching.** Tick **Reuse earlier results** on a node (`cache: true`) and a call with the same
-service version, inputs (files compared by content) and config reuses the outputs stored by an
-earlier one instead of calling the service: useful for LLM and embedding calls, which are slow
-and paid. `cache_ttl_s` limits how long results are kept. The run shows the node as *cached*;
-the service page shows the cache and can clear it. Only cache services whose answer depends on
-their inputs alone (not a "fetch the latest prices" call).
-
-**Documents (Docling).** The `docling` service converts PDF, Word, PowerPoint, Excel, HTML and
-images to Markdown with Docling (layout, reading order, tables, OCR), through the `docling-serve`
-container of the `docling` profile. Its `document` output (name, Markdown, metadata) maps straight
-into `rag-ingest`. Run it with *for each* over the files and **Reuse earlier results** on, and a
-file already converted is not converted again.
-
-**RAG (retrieval).** `rag-ingest` cuts texts (the Markdown from Docling, or text files) into
-passages, along Markdown headings when there are some (each passage starts with its heading
-path, `Report > Costs`), embeds them with the declared embedding model chosen in its config
-(`embedgemma2`…) and stores them in a collection of the `vectordb` (pgvector, HNSW index). A
-document already in the collection (same content) is skipped, so indexing a folder on every run
-only embeds what is new. `rag-search` returns the passages closest in meaning to a query (`hits`:
-text, score, document, metadata). A collection keeps the model it was built with: searching or
-adding with another model is an error. A typical indexing workflow is
-`convert (docling, for each params.files, cached) → add (rag-ingest, documents:
-nodes.convert.outputs[*].document)`. An agentic RAG workflow chains search with LLM nodes:
-
-```
-plan   (llm, output_schema {queries: [string]})  prompt: "Write search queries for: {{ params.question }}"
-search (rag-search, for each nodes.plan.outputs.data.queries)  query: item
-answer (llm)  prompt: "Sources:{% for r in nodes.search.outputs %}{% for h in r.hits %}
-               [{{ h.document }}] {{ h.text }}{% endfor %}{% endfor %}
-               Question: {{ params.question }}"
-```
-
-Secret config fields (`x-secret` / `format: password`, e.g. a pydantic `SecretStr`) can only be
-set on an instance, never in a workflow. They are encrypted in the database (Fernet, key derived
-from `FLOWFORGE_SECRET_KEY`), never returned by the API, and never handed to Temporal (whose
-history is readable in its UI): the worker reads and decrypts them just before calling the
-service. If a service logs a secret or puts it in an error, the platform masks it (`••••••`).
-Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
-
-## API overview
-
-| Endpoint | Role |
-|---|---|
-| `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/me/password` | any |
-| `GET/POST/PATCH/DELETE /api/users…` | admin |
-| `GET /api/services`, `GET /api/services/{id}`, `GET /api/services/adapters` | viewer+ |
-| `POST /api/services` (any adapter, manifest optional for native), `POST /api/services/import` | editor+ |
-| `POST /api/services/openapi/preview`, `…/openapi/import` (`{url or document, base_url?, prefix?, operations, auth_token?}`) | editor+ |
-| `PATCH`, `DELETE`, `POST …/refresh` on a service | owner or admin |
-| `POST /api/services/{id}/test`, `…/jobs/{job}/cancel` | editor+ |
-| `GET …/jobs/{job}`, `GET …/jobs/{job}/stream` (SSE relay), `POST …/health` | viewer+ |
-| `GET /api/workflows`, `GET /api/workflows/{id}`, `…/versions`, `…/versions/{n}` | viewer+ |
-| `POST /api/workflows/validate`, `POST /api/workflows/mapping/evaluate` (JMESPath preview) | viewer+ |
-| `POST /api/workflows` | editor+ |
-| `PATCH`, `DELETE`, `PUT …/draft`, `POST …/versions` (publish), `POST …/versions/{n}/restore` | owner or admin |
-
-| `POST /api/workflows/{id}/runs` (`{version?, params}`) | editor+ |
-| `GET /api/runs?workflow_id=&status=`, `GET /api/runs/{id}` (with node states) | viewer+ |
-| `GET /api/metrics/catalog`, `POST /api/metrics/query` (`{metrics, group_by?, by_day?, start, end, tz, workflow_id?, reference_model?, compare?}`) | viewer+ |
-| `GET/PUT/DELETE /api/dashboard` (your Overview layout; DELETE: back to the default) | viewer+ |
-| `GET/POST /api/me/tokens`, `DELETE /api/me/tokens/{id}` (personal API tokens `ffk_…`, usable as `Bearer` everywhere) | viewer+ |
-| `POST /api/mcp` (MCP server: instances offered as tools, plus `get_run`) | editor+ to call |
-| `POST /api/tools/call` (agent nodes call their tools; tool token from `context.tools`) | tool token |
-| `GET /api/approvals` (`?status=pending\|decided\|all`, `run_id`, `mine`), `GET /api/approvals/{id}` | viewer+ |
-| `GET /api/approvals/events` (SSE: `pending`, the requests you may decide, again on every change) | viewer+ |
-| `POST /api/approvals/{id}/decision` (`{approve, comment?, data?}`; the run goes on) | approvers: editor+ |
-| `GET /api/runs/{id}/events` (SSE: `snapshot`, then `run`, `node`, `logs` changes, `end`) | viewer+ |
-| `POST /api/runs/{id}/cancel` | who started it, workflow owner, admin |
-| `GET /api/instances?workflow_id=`, `GET /api/instances/{id}` (secrets: names only) | viewer+ |
-| `POST /api/workflows/{id}/instances` | editor+ |
-| `PUT`/`DELETE /api/instances/{id}` (secrets: a string sets, `null` removes) | instance owner, admin |
-| `POST /api/instances/{id}/runs` (`{params}` merged over the saved ones) | editor+ |
-| `GET /api/schedules?instance_id=&workflow_id=`, `GET /api/schedules/{id}` (with `next_runs`, `last_run`) | viewer+ |
-| `POST /api/instances/{id}/schedules` (`{cron, timezone, overlap, paused, note}`) | editor+ |
-| `PUT`/`DELETE /api/schedules/{id}` | schedule owner, admin |
-| `POST /api/schedules/{id}/trigger` (run now, even when paused) | editor+ |
-| `POST /api/artifacts` (multipart upload, returns an artifact reference) | editor+ |
-| `POST /api/artifacts/link` (short-lived download link) | viewer+ |
-
-A service used by a workflow (draft or any version) cannot be deleted.
-
-Roles are **admin** (everything, including users), **editor** (creates services and workflows, and edits its own) and **viewer** (read-only).
-The first admin is created at start-up from `FLOWFORGE_ADMIN_EMAIL` / `FLOWFORGE_ADMIN_PASSWORD`.
-
-## Development
-
-```bash
-pip install -r backend/requirements-dev.txt -e sdk
-cd sdk && pytest -q           # SDK + demo services
-cd backend && pytest -q       # API (SQLite, in-process services, moto S3, local Temporal server)
-
-cd frontend && npm install
-npm run dev                   # http://localhost:5173, /api proxied to localhost:8000 (FLOWFORGE_API to change)
-npm test && npm run build     # unit tests, then type-check and production build
-```
-
-**Migrations** (Alembic, `backend/migrations`). The API runs `upgrade head` at start-up. A database
-created by step 1 (no `alembic_version` table) is stamped at the baseline revision first.
-After changing `app/models.py`: `cd backend && alembic revision --autogenerate -m "…"`.
-
-## Roadmap
-
-1. ✅ Foundations: auth, service contract, registry, native adapter, SDK, demo services
-2. ✅ React UI: service catalogue and test console, visual workflow editor (React Flow),
-   schema-aware JMESPath mapping between nodes, workflow versions. Alembic migrations.
-3. Execution on **Temporal**:
-   - 3a ✅ run published versions: DAG with parallel branches, retries, timeouts, cancellation,
-     crash recovery, run history and run page
-   - 3b ✅ instances: saved parameters, config overrides and encrypted secrets
-   - 3c ✅ live run view (events instead of polling), per-node logs streaming
-   - 3d ✅ conditions (`when`), loops (`for_each`, `item`, `index`), join after skipped branches
-4. ✅ Cron schedules on instances (Temporal schedules: time zone, overlap policy, pause, run now),
-   streaming between nodes (a loop over what a stream node emits, while it runs; carried by
-   Temporal signals and shown through the existing SSE stream, so no Redis or WebSocket).
-   Run history and per-node logs came with step 3.
-5. Adapters:
-   - 5a ✅ `rest`: import an OpenAPI 3 document (JSON or YAML), one service per operation:
-     parameters and body become inputs, the response the outputs (JSON, text, or a file stored
-     as an artifact); multipart uploads take files; API keys per service or per instance
-   - 5b ✅ `mcp`: import an MCP server (streamable HTTP), one service per tool; typed outputs
-     from the tools' `outputSchema` (`structuredContent`), text and parsed JSON otherwise; bearer token
-   - 5c `docker` and `python` (sandboxed container, no network by default)
-   - 5d `grpc` (server reflection)
-6. GenAI workflows (issue #8):
-   - 6a ✅ text templates for inputs (Jinja, checked like expressions), outputs typed per node
-     (`x-schema-from-config`), the `llm` service (Claude, streaming, structured output, files)
-   - 6b ✅ caching per node, model registry (declared, health-checked models; `gemma4` and
-     `embedgemma2` profiles on NVIDIA vLLM), Docling conversion, pgvector, `rag-ingest` and
-     `rag-search`, LLM node on declared chat models
-   - ✅ `extract`: a document's fields as JSON matching a schema set on the node (Docling, then a
-     declared chat model with constrained decoding, validated, retried with the errors); webhook
-     triggers on instances
-   - ✅ token and cost tracking: services report their model calls, the worker prices them
-     (declared models' prices, Claude list prices) and the run page, run lists and API show
-     tokens and cost per node and per run
-   - ✅ Overview page: configurable widgets (numbers with trend and change vs the previous
-     period, daily charts split by workflow, model, status or trigger, tables), from a catalogue
-     of platform metrics: runs, success rate, durations, tokens, cost, Claude-equivalent cost and
-     savings; one layout per user
-   - ✅ MCP in both directions: Flowforge is an MCP server too (`/api/mcp`): instances offered as
-     tools, files inline, personal API tokens; the `agent` node: Claude or a declared chat model
-     (gemma4) calling registered services as tools through the platform (REST and MCP ones
-     included), typed final answer, tools' tokens counted in the node's usage
-   - ✅ human approval: the built-in Approval node pauses a run (durable Temporal wait, no worker
-     held) until an approver decides in Approvals, on the run page or over MCP; expiry, reject
-     policy, editable data, webhook notification; per-tool approval of agent calls (the platform
-     holds the call until a person decides; edited arguments, refusals reach the model)
+Flowforge is released under the [MIT license](LICENSE).
