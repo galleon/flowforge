@@ -226,3 +226,23 @@ async def test_no_api_key(api, s3, claude, monkeypatch):
         await asyncio.sleep(0.05)
     assert st["status"] == "failed" and st["error"]["code"] == "no_api_key" and not claude.requests
 
+
+
+async def test_conversation_history(api, claude):
+    """Earlier turns go before the new message, cleaned up into alternating turns."""
+    h = await login(api)
+    (llm,) = await services(api, h, "llm")
+    r = await api.post(f"/api/services/{llm}/test", headers=h, json={
+        "inputs": {"prompt": "And in Spain?", "history": [
+            {"role": "assistant", "content": "Hi! Ask me anything."},  # (an opening greeting: dropped)
+            {"role": "user", "content": "Capital of France?"}, {"role": "assistant", "content": "Paris."}]},
+        "config": {"api_key": KEY, "effort": None}})
+    job = r.json()["job_id"]
+    for _ in range(100):
+        if (await api.get(f"/api/services/{llm}/jobs/{job}", headers=h)).json()["status"] == "succeeded":
+            break
+        await asyncio.sleep(0.05)
+    msgs = claude.requests[-1]["body"]["messages"]
+    assert [m["role"] for m in msgs] == ["user", "assistant", "user"]
+    assert msgs[0]["content"] == "Capital of France?" and msgs[1]["content"] == "Paris."
+    assert msgs[2]["content"][-1]["text"] == "And in Spain?"

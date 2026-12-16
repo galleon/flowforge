@@ -36,15 +36,18 @@ async def notify(session: AsyncSession, run_id: str) -> None:
 
 
 @contextlib.asynccontextmanager
-async def subscribe(run_id: str) -> AsyncIterator[asyncio.Event]:
+async def subscribe(*topics: str) -> AsyncIterator[asyncio.Event]:
+    """One event, set when any of the topics (run ids, or names like APPROVALS) changes."""
     ev = asyncio.Event()
-    _waiters[run_id].add(ev)
+    for t in topics:
+        _waiters[t].add(ev)
     try:
         yield ev
     finally:
-        _waiters[run_id].discard(ev)
-        if not _waiters[run_id]:
-            _waiters.pop(run_id, None)
+        for t in topics:
+            _waiters[t].discard(ev)
+            if not _waiters[t]:
+                _waiters.pop(t, None)
 
 
 async def listen(database_url: str) -> None:

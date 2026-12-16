@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { atLeast, useAuth } from "../auth";
 import { RunDialog } from "../components/RunDialog";
 import { Schedules } from "../components/Schedules";
+import { ChatAssistant } from "../components/ChatAssistant";
 import { McpTool } from "../components/McpTool";
 import { Webhook } from "../components/Webhook";
 import { JsonInput, SchemaForm } from "../components/SchemaForm";
@@ -193,6 +194,7 @@ export function InstanceView() {
         onChange={(i) => { setInst(i); }} />
 
       <McpTool inst={inst} editable={editable} onChange={setInst} />
+      <ChatAssistant inst={inst} editable={editable} onChange={setInst} />
 
       <section className="panel pad stack">
         <div className="stack tight">

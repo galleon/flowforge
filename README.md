@@ -37,6 +37,9 @@
 - **AI agents that use your services.** The agent node calls any registered service as a tool,
   on the model of your choice, hosted or local: any OpenAI-compatible provider (OpenRouter,
   NVIDIA NIM…) or your own vLLM or Ollama. It returns a typed answer.
+- **Chat assistants.** Any workflow that takes a message and gives a reply becomes an assistant:
+  a chat page for your team, and a public page and a widget for your website. It remembers the
+  conversation, and shows when it waits for an approval.
 - **A person in the loop.** Approval nodes pause a run until someone decides. Agent tool calls
   can require approval too, with arguments editable before they run. Requests arrive as
   notifications in the app, by webhook or over MCP.
@@ -68,7 +71,7 @@ are optional profiles: see the [administrator guide](docs/admin-guide.md).
   vendor checked, and a draft bill created in Odoo, or Finance alerted.
 - [**Customer service assistant on Odoo**](demos/customer-service/README.md): an agent answers
   customers in their language, creates returns, credit notes and new delivery dates once a
-  person approves, and sends the reviewed reply from Odoo.
+  person approves, and sends the reviewed reply from Odoo. Also as a chat for the website.
 
 ## Documentation
 

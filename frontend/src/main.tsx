@@ -9,6 +9,8 @@ import { ApprovalBell } from "./components/ApprovalBell";
 import { ApprovalsProvider } from "./lib/approvals";
 import { Account } from "./pages/Account";
 import { Approvals } from "./pages/Approvals";
+import { Chat } from "./pages/Chat";
+import { PublicChat } from "./pages/PublicChat";
 import { Login } from "./pages/Login";
 import { Models } from "./pages/Models";
 import { Overview } from "./pages/Overview";
@@ -36,6 +38,7 @@ function Shell() {
           <ApprovalBell />
         </div>
         <NavLink to="/overview" className="nav-link"><Icon name="grid" /> Overview</NavLink>
+        <NavLink to="/chat" className="nav-link"><Icon name="chat" /> Chat</NavLink>
         <NavLink to="/services" className="nav-link"><Icon name="services" /> Services</NavLink>
         <NavLink to="/workflows" className="nav-link"><Icon name="workflows" /> Workflows</NavLink>
         <NavLink to="/instances" className="nav-link"><Icon name="instances" /> Instances</NavLink>
@@ -63,6 +66,7 @@ function Shell() {
 
 const router = createBrowserRouter([
   { path: "/login", element: <Login /> },
+  { path: "/c/:key", element: <PublicChat /> },
   {
     element: <Shell />,
     children: [
@@ -70,6 +74,8 @@ const router = createBrowserRouter([
       { path: "/approvals", element: <Approvals /> },
       { path: "/approvals/:id", element: <Approvals /> },
       { path: "/overview", element: <Overview /> },
+      { path: "/chat", element: <Chat /> },
+      { path: "/chat/:id", element: <Chat /> },
       { path: "/services", element: <Services /> },
       { path: "/services/:id", element: <ServiceDetail /> },
       { path: "/workflows", element: <Workflows /> },

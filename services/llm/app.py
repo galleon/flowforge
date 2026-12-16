@@ -22,7 +22,7 @@ from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, Field, SecretStr
 
-from flowforge_sdk import Artifact, Context, Service, ServiceError, model_field
+from flowforge_sdk import HISTORY_HELP, Artifact, Context, Service, ServiceError, Turn, history_messages, model_field
 
 #: Test hooks: an httpx2 transport standing in for the Claude API, an httpx one for declared models.
 TRANSPORT = None
@@ -48,6 +48,7 @@ class Inputs(BaseModel):
     system: str | None = Field(None, description="System prompt: role, rules and style for the model")
     files: list[Artifact] = Field(default_factory=list,
                                   description="Files the model reads: images (PNG, JPEG, GIF, WebP), PDFs, text")
+    history: list[Turn] = Field(default_factory=list, description=HISTORY_HELP)
 
 
 class Usage(BaseModel):
@@ -198,7 +199,7 @@ async def _claude(inputs: Inputs, config: Config, schema: dict | None, ctx: Cont
     if schema is not None:
         output_config["format"] = {"type": "json_schema", "schema": api_schema(schema)}
     kwargs: dict = {"model": config.model, "max_tokens": config.max_tokens or 64000,
-                    "messages": [{"role": "user", "content": await _content(inputs, ctx)}]}
+                    "messages": history_messages(inputs.history) + [{"role": "user", "content": await _content(inputs, ctx)}]}
     if inputs.system:
         kwargs["system"] = inputs.system
     if output_config:
@@ -277,7 +278,7 @@ async def _declared_model(m: dict, inputs: Inputs, config: Config, schema: dict 
                           ctx: Context) -> tuple[str, str, str, Usage]:
     """An OpenAI-compatible chat completion (NIM, vLLM…), streamed."""
     messages = ([{"role": "system", "content": inputs.system}] if inputs.system else []) + \
-               [{"role": "user", "content": await _openai_content(inputs, ctx)}]
+               history_messages(inputs.history) + [{"role": "user", "content": await _openai_content(inputs, ctx)}]
     body: dict = {"model": m["model"], "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
     if config.max_tokens:
         body["max_tokens"] = config.max_tokens

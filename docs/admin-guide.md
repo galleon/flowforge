@@ -418,6 +418,22 @@ request expires, or the run is cancelled (the request is then withdrawn).
 - If the engine cannot be reached when someone decides, the decision is not recorded and they
   are asked to try again.
 
+### 6.6 Chat assistants open to visitors
+
+An instance opened to visitors (*Chat assistant* → *Open to visitors*) answers anyone with its
+page link or widget, without signing in, and its runs go as the instance owner: the model tokens
+are yours. Before you open one:
+
+- Gate the tools that write (returns, payments...) with *Tool approval*, and let the workflow
+  check who it talks to (the customer-service demo asks for the order number and its e-mail).
+- Limits per API process: 20 messages per 10 minutes in a conversation, 30 new conversations per
+  hour from one address, one message at a time. The address is the one the `ui` container's
+  nginx adds to `X-Forwarded-For`: if another proxy sits in front, have it pass the client's
+  address on, or all visitors count as one.
+- The widget loads `/widget.js` and the page `/c/<key>` from Flowforge into the website, so the
+  site's visitors must reach Flowforge's web address (HTTPS in production).
+- *Change link* stops the old page and widget at once; turning chat off closes everything.
+
 ## 7. Production checklist
 
 ### 7.1 Secrets

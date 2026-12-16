@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import chat as chat_mod
 from ..db import get_db
 from ..deps import can_edit, current_user, require
 from ..models import Instance, Role, Run, Schedule, User, WorkflowVersion
@@ -39,6 +40,12 @@ async def _issues(db: AsyncSession, inst: Instance) -> tuple[int | None, list]:
 
 async def _out(db: AsyncSession, inst: Instance, user: User) -> InstanceOut:
     version, issues = await _issues(db, inst)
+    chat_issues: list[str] = []
+    if inst.chat_enabled:
+        v = (await db.execute(select(WorkflowVersion).where(
+            WorkflowVersion.workflow_id == inst.workflow_id, WorkflowVersion.version == version))).scalar_one_or_none() \
+            if version else None
+        chat_issues = chat_mod.contract_issues(v.graph if v else None)
     return InstanceOut(
         id=inst.id, workflow_id=inst.workflow_id, workflow_name=inst.workflow.name, workflow_title=inst.workflow.title,
         name=inst.name, description=inst.description, version=inst.version, resolved_version=version,
@@ -48,7 +55,8 @@ async def _out(db: AsyncSession, inst: Instance, user: User) -> InstanceOut:
         can_edit=user.role != Role.viewer and can_edit(user, inst.owner_id),
         issues=[i.to_dict() for i in issues], webhook=inst.webhook_hash is not None,
         mcp_enabled=bool(inst.mcp_enabled), mcp_tool=mcp.tool_name(inst.workflow.name, inst.name),
-        webhook_created_at=inst.webhook_created_at, created_at=inst.created_at, updated_at=inst.updated_at)
+        chat_enabled=bool(inst.chat_enabled), chat_settings=inst.chat_settings or {}, chat_key=inst.chat_key,
+        chat_issues=chat_issues, webhook_created_at=inst.webhook_created_at, created_at=inst.created_at, updated_at=inst.updated_at)
 
 
 async def _get(db: AsyncSession, instance_id: uuid.UUID) -> Instance:
@@ -138,6 +146,10 @@ async def update_instance(instance_id: uuid.UUID, body: InstanceUpdate, db: Asyn
         inst.params = body.params
     if body.mcp_enabled is not None:
         inst.mcp_enabled = body.mcp_enabled
+    if body.chat_enabled is not None:
+        inst.chat_enabled = body.chat_enabled
+    if body.chat_settings is not None:
+        inst.chat_settings = body.chat_settings.model_dump()
     if body.config is not None:
         inst.config = _clean(body.config)
     if body.secrets is not None:
@@ -170,6 +182,26 @@ async def delete_instance(instance_id: uuid.UUID, db: AsyncSession = Depends(get
         await db.delete(sc)
     await db.delete(inst)
     await db.commit()
+
+
+@router.post("/instances/{instance_id}/chat-key", response_model=InstanceOut)
+async def create_chat_key(instance_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(require(Role.editor))):
+    """Open the assistant to anyone with its link or widget (or change its link: the old one stops working)."""
+    inst = await _get(db, instance_id)
+    _check_edit(user, inst)
+    inst.chat_key = chat_mod.new_key()
+    return await _save(db, inst, user)
+
+
+@router.delete("/instances/{instance_id}/chat-key", response_model=InstanceOut)
+async def delete_chat_key(instance_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(require(Role.editor))):
+    """Close the assistant to visitors (signed-in users keep it)."""
+    inst = await _get(db, instance_id)
+    _check_edit(user, inst)
+    inst.chat_key = None
+    return await _save(db, inst, user)
 
 
 @router.post("/instances/{instance_id}/webhook", response_model=WebhookOut, status_code=201)

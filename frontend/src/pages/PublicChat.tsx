@@ -1,0 +1,116 @@
+import { useEffect, useMemo, useState } from "react";
+import { useParams, useSearchParams } from "react-router";
+import { ApiError, type Assistant, type Conversation } from "../api";
+import { ChatView, useLiveConversation } from "../components/ChatView";
+import { Icon } from "../components/ui";
+
+/**
+ * An assistant's public page, for visitors (no sign-in): /c/<key>. With ?embed=1 it is the widget's
+ * panel (no page frame; its close button asks the host page to close it). The conversation and its
+ * token are kept in this browser, so a visitor finds it again on the next visit.
+ */
+export function PublicChat() {
+  const { key = "" } = useParams();
+  const [search] = useSearchParams();
+  const embed = search.get("embed") === "1";
+  const store = `ffchat:${key}`;
+  const [assistant, setAssistant] = useState<Assistant>();
+  const [unavailable, setUnavailable] = useState(false);
+  const [saved, setSaved] = useState<{ id: string; token: string } | null>(() => read(store));
+  const [conv, setConv] = useState<Conversation | null>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("embedded", embed);
+    call<Assistant>("GET", `/chat/${key}`).then((a) => {
+      setAssistant(a);
+      document.title = a.title;
+    }, () => setUnavailable(true));
+  }, [key, embed]);
+
+  useEffect(() => {
+    if (!saved) return setConv(null);
+    call<Conversation>("GET", `/chat/${key}/conversations/${saved.id}`, saved.token).then(setConv, (e) => {
+      if (e instanceof ApiError && e.status === 404) forget();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, saved?.id]);
+
+  const hdrs = useMemo(() => (saved ? { "X-Chat-Token": saved.token } : undefined), [saved]);
+  const [live] = useLiveConversation(conv, saved && conv ? `/chat/${key}/conversations/${saved.id}/events` : null, hdrs);
+
+  const forget = () => {
+    write(store, null);
+    setSaved(null);
+    setConv(null);
+  };
+
+  const send = async (text: string) => {
+    let s = saved;
+    if (!s) {
+      const started = await call<Conversation>("POST", `/chat/${key}/conversations`);
+      s = { id: started.id, token: started.token! };
+      write(store, s);
+    }
+    const updated = await call<Conversation>("POST", `/chat/${key}/conversations/${s.id}/messages`, s.token, { content: text });
+    setConv(updated);
+    if (s !== saved) setSaved(s);
+  };
+
+  const close = () => window.parent.postMessage({ type: "flowforge-chat:close" }, "*");
+
+  if (unavailable) {
+    return <div className="public-chat"><div className="public-chat-off muted">This assistant is not available.</div></div>;
+  }
+  if (!assistant) return <div className="public-chat" />;
+  return (
+    <div className={`public-chat${embed ? " embed" : ""}`}>
+      <ChatView
+        key={saved?.id ?? "new"}
+        assistant={assistant}
+        conversation={live}
+        onSend={send}
+        autoFocus={!embed}
+        header={
+          <div className="chat-head">
+            <strong className="ellipsis">{assistant.title}</strong>
+            <span className="spacer" />
+            {live && live.messages.length > 0 && (
+              <button className="ghost small" onClick={forget} title="Start a new conversation">New conversation</button>
+            )}
+            {embed && <button className="ghost icon" aria-label="Close" onClick={close}><Icon name="x" /></button>}
+          </div>
+        }
+      />
+    </div>
+  );
+}
+
+async function call<T>(method: string, path: string, token?: string, body?: unknown): Promise<T> {
+  const h: Record<string, string> = {};
+  if (token) h["X-Chat-Token"] = token;
+  if (body !== undefined) h["Content-Type"] = "application/json";
+  const res = await fetch(`/api${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await res.text();
+  let data: any;
+  try { data = text ? JSON.parse(text) : undefined; } catch { data = text; }
+  if (!res.ok) throw new ApiError(res.status, data?.detail ?? text);
+  return data as T;
+}
+
+function read(k: string): { id: string; token: string } | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(k) || "null");
+    return v && typeof v.id === "string" && typeof v.token === "string" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function write(k: string, v: { id: string; token: string } | null) {
+  try {
+    if (v) localStorage.setItem(k, JSON.stringify(v));
+    else localStorage.removeItem(k);
+  } catch {
+    /* storage blocked: the conversation lasts as long as the page */
+  }
+}

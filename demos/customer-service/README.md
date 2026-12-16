@@ -12,6 +12,9 @@ customer in Odoo by e-mail, and an **agent** reads their orders and the service 
 
 Unknown senders get a reply asking for their order number; nothing is looked up for them.
 
+The same assistant also works as a **chat** for the website (section 6): a widget where a
+customer asks about an order and gets the answer at once, with the same tools and approvals.
+
 ```
             ┌──────────── Flowforge (DGX) ───────────────────────────────────────────────────┐
  message ──▶│ webhook ─▶ lookup ─┬─▶ agent ─────────▶ review ─────────▶ send                   │
@@ -45,7 +48,7 @@ Unknown senders get a reply asking for their order number; nothing is looked up 
 | `data/policy.md` | The service policy the agent applies (return window, damaged items, deliveries, complaints) |
 | `data/messages.json` | 12 customer messages (EN, FR, AR; a prompt injection, an unknown sender) with the expected outcome |
 | `seed/seed_odoo.py` | Installs Sales and Inventory in the invoice demo's Odoo and creates the data; `--reset` undoes what the assistant did |
-| `flowforge/setup_flowforge.py` | Registers the tools, imports `odoo.post_message`, publishes the workflow, makes the webhook |
+| `flowforge/setup_flowforge.py` | Registers the tools, imports `odoo.post_message`, publishes the workflow, makes the webhook; publishes the chat assistant and opens it to visitors |
 | `flowforge/run_eval.py` | Runs the 12 messages and scores intent, order, tools and reply language |
 | `send_message.sh` | Sends a message to the webhook |
 
@@ -125,10 +128,33 @@ words ("delivered 44 days ago: return period over") rather than dates to compare
 **enforce the policy themselves** (the return window, quantities delivered or invoiced, deliveries
 already gone), so neither the model nor a hurried approver can push a wrong action through.
 
+## 6. As a chat
+
+`setup_flowforge.py` also publishes `customer-service-chat`: one agent node, with the visitor's
+message as its prompt and the conversation so far as its `history`, the five tools (the same three
+gated), and `reply` = the agent's text. Its instance `website` is a chat assistant open to visitors;
+the script prints its page link. In Flowforge, **Chat** talks to it as a signed-in user; the
+instance page gives the widget snippet for a website.
+
+```
+visitor: Bonjour, ma commande FL-2026-118 (hello@fablab-lyon.example) : pouvez-vous la livrer
+         une semaine plus tard ? Nous sommes fermés cette semaine-là.
+         … waiting for a colleague to approve   (the bell: cs.reschedule_delivery, new_date 2026-12-26)
+assistant: C'est entendu. J'ai bien décalé la livraison de votre commande S00002 (référence
+           FL-2026-118) du 19 décembre au 26 décembre 2026.
+visitor: Merci ! Et la date exacte maintenant ?
+assistant: Votre livraison est désormais programmée pour le 26 décembre 2026.
+```
+
+Without a reviewed reply, the chat answers at once: only the writes wait for a person. The agent
+asks for the order number and the e-mail address used to order, and discusses only an order of
+that customer.
+
 ## Notes and limits
 
-- Identity is the sender's e-mail address, as a mail gateway would give it. A customer-facing chat
-  needs a real check first (order number plus a one-time code): see issue #13 (chat channel).
+- Identity is the sender's e-mail address, as a mail gateway would give it. The chat asks for
+  the order number and its e-mail address, which anyone holding both passes: a real check (a
+  one-time code sent to that address) would be a tool of its own.
 - The tools take `customer_email` from the model; they refuse orders of other customers, and the
   approver sees it in the arguments. Per-call scoping by the platform would be stronger.
 - One approver list for all the gated tools. Different approvers per tool (refunds above an amount

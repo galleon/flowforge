@@ -266,6 +266,38 @@ answer (llm)  prompt: "Sources:{% for r in nodes.search.outputs %}{% for h in r.
                Question: {{ params.question }}"
 ```
 
+**Chat assistants.** Any instance can be an assistant people talk to (the *Chat assistant* panel
+of the instance page), if its workflow follows a small contract:
+
+| Workflow | |
+|---|---|
+| `message` parameter (string, required) | the new message |
+| `history` parameter (array, optional) | the conversation so far, oldest first: `[{role: user\|assistant, content}]`, the last 20 turns (at most 24,000 characters: `FLOWFORGE_CHAT_HISTORY_TURNS`, `…_CHARS`) |
+| `chat` parameter (object, optional) | `{conversation_id, channel: app\|web, user: {email, name} or null}` |
+| `reply` output (string) | the answer; the other outputs are kept with the message (signed-in users see them) |
+
+Each message starts a run of the instance, as its owner (trigger `chat`), so viewers can chat
+too. The `llm` and `agent` services take `history` as an input (map `params.history` to it) and
+put it before the prompt as earlier turns: map `params.message` to `prompt` and the agent's
+`text` to `reply`, and you have an assistant that remembers the conversation and uses your
+tools. While the run goes on, the person sees that the assistant is working, or waiting for an
+approval (a gated tool call, an approval node). A failed run, or no `reply`, gives a failed
+message (with the reason for signed-in users, a generic apology for visitors).
+
+Signed-in users chat in **Chat**. *Open to visitors* gives the assistant a public key: anyone with
+its page link (`/c/<key>`) chats without signing in, and the widget puts that page in a corner of
+any website:
+
+```html
+<script src="https://flowforge.example.com/widget.js" data-key="<key>" async></script>
+```
+
+(`data-color`, `data-label` and `data-position="left"` are optional.) A visitor's conversation
+is reached with a token their browser keeps; visitors see only the replies and whether the
+assistant is working or waiting, never the run. *Change link* makes a new key (the old page and
+widget stop working); *Close to visitors* removes it. Your own services can take a conversation
+too: `from flowforge_sdk import Turn, HISTORY_HELP, history_messages`.
+
 Secret config fields (`x-secret` / `format: password`, e.g. a pydantic `SecretStr`) can only be
 set on an instance, never in a workflow. They are encrypted in the database (Fernet, key derived
 from `FLOWFORGE_SECRET_KEY`), never returned by the API, and never handed to Temporal (whose
@@ -301,6 +333,12 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 | `GET /api/approvals/events` (SSE: `pending`, the requests you may decide, again on every change) | viewer+ |
 | `POST /api/approvals/{id}/decision` (`{approve, comment?, data?}`; the run goes on) | approvers: editor+ |
 | `GET /api/runs/{id}/events` (SSE: `snapshot`, then `run`, `node`, `logs` changes, `end`) | viewer+ |
+| `GET /api/assistants` (chat-enabled instances that can answer) | viewer+ |
+| `GET/POST /api/conversations` (`{instance_id}`), `GET/DELETE /api/conversations/{id}` | your own |
+| `POST /api/conversations/{id}/messages` (`{content}`: starts the run; the answer comes as a `pending` message) | your own |
+| `GET /api/conversations/{id}/events` (SSE: `snapshot`, then `message` on every change, with `progress`) | your own |
+| `POST`/`DELETE /api/instances/{id}/chat-key` (open the assistant to visitors, or close it) | instance owner, admin |
+| `GET /api/chat/{key}`, `POST /api/chat/{key}/conversations` (returns its `token`), then `GET …/{id}`, `POST …/{id}/messages`, `GET …/{id}/events` with `X-Chat-Token` | anyone with the key |
 | `POST /api/runs/{id}/cancel` | who started it, workflow owner, admin |
 | `GET /api/instances?workflow_id=`, `GET /api/instances/{id}` (secrets: names only) | viewer+ |
 | `POST /api/workflows/{id}/instances` | editor+ |

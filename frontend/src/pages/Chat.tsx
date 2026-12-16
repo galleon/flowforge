@@ -1,0 +1,113 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { api, type Assistant, type Conversation, type ConversationSummary } from "../api";
+import { ChatView, useLiveConversation } from "../components/ChatView";
+import { Empty, ErrorText, Icon, timeAgo } from "../components/ui";
+
+/** Chat with the assistants (chat-enabled instances): /chat?assistant=<instance id>, /chat/<conversation id>. */
+export function Chat() {
+  const { id } = useParams();
+  const [search] = useSearchParams();
+  const navigate = useNavigate();
+  const [assistants, setAssistants] = useState<Assistant[]>();
+  const [history, setHistory] = useState<ConversationSummary[]>([]);
+  const [conv, setConv] = useState<Conversation | null>(null);
+  const [error, setError] = useState<unknown>();
+
+  const loadHistory = useCallback(() => api.get<ConversationSummary[]>("/conversations").then(setHistory, () => {}), []);
+  useEffect(() => {
+    api.get<Assistant[]>("/assistants").then(setAssistants, setError);
+    loadHistory();
+  }, [loadHistory]);
+
+  useEffect(() => {
+    setError(undefined);
+    if (!id) return setConv(null);
+    api.get<Conversation>(`/conversations/${id}`).then(setConv, (e) => { setConv(null); setError(e); });
+  }, [id]);
+
+  const [live] = useLiveConversation(conv, conv ? `/conversations/${conv.id}/events` : null);
+  const lastStatus = live?.messages[live.messages.length - 1]?.status;
+  useEffect(() => { if (lastStatus === "done") loadHistory(); }, [lastStatus, loadHistory]);
+
+  const chosen = search.get("assistant");
+  const assistant: Assistant | undefined = live?.assistant
+    ?? assistants?.find((a) => a.instance_id === chosen) ?? (!id && !chosen ? assistants?.[0] : undefined);
+
+  const send = async (text: string) => {
+    let c = live;
+    if (!c) {
+      c = await api.post<Conversation>("/conversations", { instance_id: assistant!.instance_id });
+    }
+    const updated = await api.post<Conversation>(`/conversations/${c.id}/messages`, { content: text });
+    if (c.id !== id) navigate(`/chat/${c.id}`, { replace: !id });
+    setConv(updated);
+    loadHistory();
+  };
+
+  const remove = async (cid: string) => {
+    await api.del(`/conversations/${cid}`);
+    setHistory((h) => h.filter((x) => x.id !== cid));
+    if (cid === id) navigate(`/chat?assistant=${live?.assistant.instance_id ?? ""}`);
+  };
+
+  if (assistants && !assistants.length && !history.length) {
+    return (
+      <div className="page">
+        <div className="page-head"><div><h1>Chat</h1></div></div>
+        <Empty title="No assistant yet">
+          <span>Turn chat on for an instance whose workflow takes a <code>message</code> parameter and gives a{" "}
+            <code>reply</code> output: it becomes an assistant here.</span>
+          <Link to="/instances">Instances</Link>
+        </Empty>
+      </div>
+    );
+  }
+
+  return (
+    <div className="chat-page">
+      <aside className="chat-side" aria-label="Conversations">
+        <h1>Chat</h1>
+        <div className="chat-side-group">
+          <span className="chat-side-label">Assistants</span>
+          {(assistants ?? []).map((a) => (
+            <Link key={a.instance_id} to={`/chat?assistant=${a.instance_id}`}
+                  className={`chat-side-item${!id && assistant?.instance_id === a.instance_id ? " active" : ""}`}
+                  title={a.description || undefined}>
+              <Icon name="plus" /> <span className="ellipsis">{a.title}</span>
+            </Link>
+          ))}
+        </div>
+        {history.length > 0 && (
+          <div className="chat-side-group">
+            <span className="chat-side-label">Recent</span>
+            {history.map((c) => (
+              <div key={c.id} className={`chat-side-item conv${c.id === id ? " active" : ""}`}>
+                <Link to={`/chat/${c.id}`} className="chat-side-link">
+                  <span className="ellipsis">{c.title || "New conversation"}</span>
+                  <span className="chat-side-sub">{timeAgo(c.updated_at)} · {c.assistant}</span>
+                </Link>
+                <button className="ghost icon small" aria-label="Delete conversation" title="Delete"
+                        onClick={() => remove(c.id)}><Icon name="trash" /></button>
+              </div>
+            ))}
+          </div>
+        )}
+      </aside>
+      <section className="chat-main">
+        <ErrorText error={error} />
+        {assistant ? (
+          <ChatView
+            key={live?.id ?? `new-${assistant.instance_id}`}
+            assistant={assistant}
+            conversation={live}
+            onSend={send}
+            detailed
+            header={<div className="chat-head"><strong>{assistant.title}</strong>
+              {assistant.description && <span className="muted small-text ellipsis">{assistant.description}</span>}</div>}
+          />
+        ) : !error && assistants && <Empty title="Choose an assistant" />}
+      </section>
+    </div>
+  );
+}

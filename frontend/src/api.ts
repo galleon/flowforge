@@ -310,7 +310,67 @@ export interface Instance {
   /** Offered as a tool by Flowforge's MCP server. */
   mcp_enabled: boolean;
   mcp_tool: string | null;
+  /** A chat assistant: signed-in users talk to it in Chat. */
+  chat_enabled: boolean;
+  chat_settings: ChatSettings;
+  /** Public key: anyone with the link /c/<key> or the widget can chat (null: closed to visitors). */
+  chat_key: string | null;
+  /** What keeps it from answering in chat. */
+  chat_issues: string[];
   created_at: string;
+  updated_at: string;
+}
+
+export interface ChatSettings {
+  title?: string;
+  welcome?: string;
+  placeholder?: string;
+}
+
+export interface Assistant {
+  instance_id: string;
+  title: string;
+  description: string;
+  welcome: string;
+  placeholder: string;
+}
+
+export interface ChatProgress {
+  state: "working" | "waiting";
+  detail: string | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  status: "pending" | "done" | "failed";
+  created_at: string;
+  finished_at: string | null;
+  progress: ChatProgress | null;
+  /** Signed-in users only: */
+  run_id?: string | null;
+  data?: Record<string, unknown> | null;
+  error?: string | null;
+}
+
+export interface Conversation {
+  id: string;
+  assistant: Assistant;
+  channel: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  messages: ChatMessage[];
+  /** Visitors: returned once, when the conversation starts. */
+  token?: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  instance_id: string;
+  assistant: string;
+  title: string;
   updated_at: string;
 }
 
@@ -388,7 +448,7 @@ function formatDetail(detail: unknown): string {
   return String(detail);
 }
 
-function headers(json: boolean): HeadersInit {
+export function headers(json: boolean): HeadersInit {
   const h: Record<string, string> = {};
   const t = getToken();
   if (t) h.Authorization = `Bearer ${t}`;
@@ -437,8 +497,9 @@ export interface StreamEvent {
  * Read a Server-Sent Events stream with the bearer token (EventSource cannot send headers).
  * Resolves when the stream ends or the signal aborts.
  */
-export async function readEvents(path: string, onEvent: (e: StreamEvent) => void, signal: AbortSignal): Promise<void> {
-  const res = await fetch(`/api${path}`, { headers: headers(false), signal });
+export async function readEvents(path: string, onEvent: (e: StreamEvent) => void, signal: AbortSignal,
+                                 hdrs: HeadersInit = headers(false)): Promise<void> {
+  const res = await fetch(`/api${path}`, { headers: hdrs, signal });
   if (!res.ok || !res.body) {
     const text = await res.text();
     throw new ApiError(res.status, (safeJson(text) as any)?.detail ?? text);

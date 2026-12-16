@@ -23,7 +23,7 @@ from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, Field, SecretStr
 
-from flowforge_sdk import Context, Service, ServiceError, model_field
+from flowforge_sdk import HISTORY_HELP, Context, Service, ServiceError, Turn, history_messages, model_field
 
 #: Test hooks: the Claude API (httpx2), a declared model's server and the platform's tool endpoint (httpx).
 TRANSPORT = None
@@ -40,6 +40,7 @@ APPROVAL_POLL_FACTOR = 1.0  # (tests: shorter waits between asks while a call wa
 class Inputs(BaseModel):
     prompt: str = Field(min_length=1, description="The task (often filled from a template)")
     system: str | None = Field(None, description="System prompt: role, rules, what the tools are for")
+    history: list[Turn] = Field(default_factory=list, description=HISTORY_HELP)
 
 
 class Step(BaseModel):
@@ -250,7 +251,7 @@ async def _run_claude(inputs: Inputs, config: Config, box: Toolbox, ctx: Context
         kwargs["output_config"] = {"effort": config.effort}
     if not kwargs["tools"]:
         del kwargs["tools"]
-    messages: list = [{"role": "user", "content": inputs.prompt}]
+    messages: list = history_messages(inputs.history) + [{"role": "user", "content": inputs.prompt}]
     client = _client(config)
     total = Usage()
     nudged = False
@@ -311,7 +312,7 @@ async def _run_openai(m: dict, inputs: Inputs, config: Config, box: Toolbox, ctx
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                "parameters": t["input_schema"]}} for t in box.specs()]
     messages: list[dict] = ([{"role": "system", "content": inputs.system}] if inputs.system else []) + \
-                           [{"role": "user", "content": inputs.prompt}]
+                           history_messages(inputs.history) + [{"role": "user", "content": inputs.prompt}]
     headers = {"Authorization": f"Bearer {m['api_key']}"} if m.get("api_key") else {}
     url = f"{m['base_url'].rstrip('/')}/chat/completions"
     total, nudged = Usage(), False

@@ -351,6 +351,17 @@ class InstanceUpdate(BaseModel):
     secrets: dict[str, dict[str, str | None]] | None = Field(
         None, description="A string sets a secret, null removes it; fields not listed keep their value")
     mcp_enabled: bool | None = Field(None, description="Offer it as a tool of Flowforge's MCP server")
+    chat_enabled: bool | None = Field(None, description="Make it a chat assistant (signed-in users, in Chat)")
+    chat_settings: "ChatSettingsIn | None" = None
+
+
+class ChatSettingsIn(BaseModel):
+    title: str = Field("", max_length=100, description="Shown at the top of the chat (default: the workflow's title)")
+    welcome: str = Field("", max_length=2000, description="First message shown, from the assistant (not sent to it)")
+    placeholder: str = Field("", max_length=200, description="Hint in the message box")
+
+
+InstanceUpdate.model_rebuild()
 
 
 class InstanceOut(BaseModel):
@@ -371,6 +382,10 @@ class InstanceOut(BaseModel):
     webhook: bool = Field(False, description="A webhook URL starts runs of this instance")
     mcp_enabled: bool = Field(False, description="Offered as a tool by Flowforge's MCP server (/api/mcp)")
     mcp_tool: str | None = Field(None, description="Its tool name there")
+    chat_enabled: bool = Field(False, description="A chat assistant")
+    chat_settings: dict[str, Any] = Field(default_factory=dict, description="title, welcome, placeholder")
+    chat_key: str | None = Field(None, description="Public key: anyone can chat at /c/<key> and through the widget")
+    chat_issues: list[str] = Field(default_factory=list, description="What keeps it from answering in chat")
     webhook_created_at: datetime | None = None
     created_at: datetime
     updated_at: datetime

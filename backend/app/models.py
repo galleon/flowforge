@@ -136,6 +136,11 @@ class Instance(Base):
     webhook_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Offered as a tool by Flowforge's MCP server (/api/mcp), to signed-in editors.
     mcp_enabled: Mapped[bool] = mapped_column(default=False, server_default=sa_false())
+    # Chat assistant: signed-in users talk to it in Chat; with a public key, anyone with the link or
+    # the widget does (anonymous visitors). chat_settings: title, welcome, placeholder.
+    chat_enabled: Mapped[bool] = mapped_column(default=False, server_default=sa_false())
+    chat_key: Mapped[str | None] = mapped_column(String(64), unique=True)
+    chat_settings: Mapped[dict | None] = mapped_column(JSON, default=dict)
     owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     owner: Mapped[User | None] = relationship(lazy="joined")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -304,4 +309,40 @@ class NodeRun(Base):
     log_count: Mapped[int] = mapped_column(Integer, default=0)  # log lines ever written (logs keeps the last ones)
     cached: Mapped[bool] = mapped_column(default=False)  # outputs reused from the cache
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Conversation(Base):
+    """A chat with an assistant (a chat-enabled instance): a signed-in user's, or an anonymous visitor's
+    (who holds the conversation's secret token; only its hash is stored)."""
+
+    __tablename__ = "conversations"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    instance_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instances.id", ondelete="CASCADE"), index=True)
+    instance: Mapped[Instance] = relationship(lazy="joined")
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user: Mapped[User | None] = relationship(lazy="joined")
+    channel: Mapped[str] = mapped_column(String(20), default="app")  # app | web
+    token_hash: Mapped[str | None] = mapped_column(String(64), unique=True)  # visitors' conversations
+    title: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class ChatMessage(Base):
+    """One turn. An assistant message is `pending` while the run that answers it goes on; the worker writes
+    the reply (the run's `reply` output) when the run ends."""
+
+    __tablename__ = "chat_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(10))  # user | assistant
+    content: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(10), default="done")  # pending | done | failed
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), index=True)
+    data: Mapped[dict | None] = mapped_column(JSON)  # the run's other outputs (actions, sources...)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

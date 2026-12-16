@@ -19,7 +19,7 @@ from sqlalchemy import select, update
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from .. import agent_tools, approvals, db, events, invocation, model_registry, templates
+from .. import agent_tools, approvals, chat, db, events, invocation, model_registry, templates
 from .. import usage as usage_mod
 from ..models import AIModel
 from ..adapters import AdapterError
@@ -135,9 +135,12 @@ async def run_finished(run_id: str, result: dict, params: dict, output_exprs: di
         await events.notify(s, run_id)
         if withdrawn.rowcount:
             await events.notify(s, events.APPROVALS)
+        chat_topic = await chat.finish(s, run) if run.trigger == "chat" else None
         await s.commit()
     events.publish(run_id)
     events.publish(events.APPROVALS)
+    if chat_topic:
+        events.publish(chat_topic)
     return outputs
 
 

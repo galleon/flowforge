@@ -1,0 +1,358 @@
+"""Chat with assistants (chat-enabled instances): conversations, messages, live updates.
+
+Signed-in users (any role: the runs go as the instance's owner) use /assistants and /conversations.
+Anonymous visitors use /chat/{key}/…, the key being the assistant's public key (its page link,
+its widget): starting a conversation returns a secret token, sent back as `X-Chat-Token`. Visitors
+see the replies and whether the assistant is working or waiting for an approval, never the run,
+its nodes or its errors.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from collections import defaultdict, deque
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import chat
+from .. import db as database
+from .. import events
+from ..db import get_db
+from ..deps import current_user
+from ..models import ChatMessage, Conversation, Instance, Role, User, WorkflowVersion
+from .runs import launch
+
+router = APIRouter(tags=["chat"])
+
+RECHECK_S = 15
+PER_CONVERSATION = (20, 600)  # at most 20 messages per 10 minutes in one conversation
+PER_CLIENT = (30, 3600)  # at most 30 new visitor conversations per hour from one address
+_recent: dict[str, deque] = defaultdict(deque)
+
+
+def _limit(key: str, rule: tuple[int, int], what: str) -> None:
+    n, window = rule
+    q, t = _recent[key], time.monotonic()
+    while q and q[0] < t - window:
+        q.popleft()
+    if len(q) >= n:
+        raise HTTPException(429, f"too many {what}: try again later")
+    q.append(t)
+
+
+class ChatSettings(BaseModel):
+    title: str = Field("", max_length=100, description="Shown at the top of the chat (default: the workflow's title)")
+    welcome: str = Field("", max_length=2000, description="First message shown, from the assistant (not sent to it)")
+    placeholder: str = Field("", max_length=200, description="Hint in the message box")
+
+
+class AssistantOut(BaseModel):
+    instance_id: uuid.UUID
+    title: str
+    description: str = ""
+    welcome: str = ""
+    placeholder: str = ""
+
+
+class ConversationIn(BaseModel):
+    instance_id: uuid.UUID
+
+
+class MessageIn(BaseModel):
+    content: str = Field(min_length=1, max_length=chat.MAX_MESSAGE)
+
+
+# ------------------------------------------------------------------------------ helpers
+async def _graph(db: AsyncSession, inst: Instance) -> dict | None:
+    version = inst.version or inst.workflow.latest_version
+    if version is None:
+        return None
+    v = (await db.execute(select(WorkflowVersion).where(
+        WorkflowVersion.workflow_id == inst.workflow_id, WorkflowVersion.version == version))).scalar_one_or_none()
+    return v.graph if v else None
+
+
+def _ready(inst: Instance, graph: dict | None) -> list[str]:
+    """Why the assistant cannot answer now (empty: it can)."""
+    issues = [] if inst.chat_enabled else ["chat is turned off for this instance"]
+    owner = inst.owner
+    if owner is None or not owner.is_active or owner.role == Role.viewer:
+        issues.append("the instance owner can no longer run workflows")
+    return issues + chat.contract_issues(graph)
+
+
+def assistant_out(inst: Instance) -> AssistantOut:
+    st = inst.chat_settings or {}
+    return AssistantOut(instance_id=inst.id, title=st.get("title") or inst.workflow.title or inst.workflow.name,
+                        description=inst.description or inst.workflow.description or "",
+                        welcome=st.get("welcome") or "", placeholder=st.get("placeholder") or "")
+
+
+async def _conversation_out(db: AsyncSession, conv: Conversation, detailed: bool) -> dict:
+    msgs = (await db.execute(select(ChatMessage).where(ChatMessage.conversation_id == conv.id)
+                             .order_by(ChatMessage.created_at))).scalars().all()
+    return {"id": str(conv.id), "assistant": assistant_out(conv.instance).model_dump(mode="json"),
+            "channel": conv.channel, "title": conv.title, "created_at": conv.created_at.isoformat(),
+            "updated_at": conv.updated_at.isoformat(),
+            "messages": [chat.message_out(m, detailed, await chat.progress(db, m, detailed)) for m in msgs]}
+
+
+async def _send(db: AsyncSession, conv: Conversation, content: str, detailed: bool) -> dict:
+    """Record the user's message and start the run that answers it."""
+    content = content.strip()
+    if not content:
+        raise HTTPException(422, "the message is empty")
+    _limit(f"conv:{conv.id}", PER_CONVERSATION, "messages")
+    await chat.reconcile(db, conv.id)
+    busy = (await db.execute(select(ChatMessage.id).where(ChatMessage.conversation_id == conv.id,
+                                                          ChatMessage.status == "pending").limit(1))).scalar_one_or_none()
+    if busy:
+        raise HTTPException(409, "the assistant is still answering the previous message")
+    inst = conv.instance
+    graph = await _graph(db, inst)
+    issues = _ready(inst, graph)
+    if issues:
+        raise HTTPException(409, detail={"code": "assistant_unavailable",
+                                         "message": "; ".join(issues) if detailed else "this assistant is not available"})
+    hist = await chat.history(db, conv)
+    at = chat.now()
+    user_msg = ChatMessage(conversation_id=conv.id, role="user", content=content, status="done", created_at=at,
+                           finished_at=at)
+    answer = ChatMessage(conversation_id=conv.id, role="assistant", content="", status="pending",
+                         created_at=at.replace(microsecond=min(at.microsecond + 1, 999999)))
+    db.add_all([user_msg, answer])
+    if not conv.title:
+        conv.title = content[:80] + ("…" if len(content) > 80 else "")
+    conv.updated_at = at
+    await db.flush()
+    conv_id, answer_id = conv.id, answer.id
+    try:
+        run = await launch(db, inst.owner, inst.workflow, inst.version, chat.run_params(inst, graph, content, hist, conv),
+                           inst, trigger="chat")
+    except HTTPException as e:
+        answer = await db.get(ChatMessage, answer_id)
+        answer.status, answer.finished_at = "failed", chat.now()
+        answer.error = e.detail if isinstance(e.detail, str) else json.dumps(e.detail)
+    else:
+        answer = await db.get(ChatMessage, answer_id)
+        answer.run_id = run.id
+    await events.notify(db, chat.topic(conv_id))
+    await db.commit()
+    events.publish(chat.topic(conv_id))
+    conv = await db.get(Conversation, conv_id, populate_existing=True)
+    return await _conversation_out(db, conv, detailed)
+
+
+def _stream(conv_id: uuid.UUID, detailed: bool, request: Request, alive) -> StreamingResponse:
+    """`snapshot` (the conversation, as GET) first, then `message` for each message created or changed
+    (its progress included), and `gone` if the conversation is deleted."""
+
+    async def gen():
+        sent: dict[str, dict] = {}
+        first = True
+        topics: tuple[str, ...] = (chat.topic(conv_id),)
+        while True:
+            async with events.subscribe(*topics) as wake:
+                while True:
+                    wake.clear()
+                    async with database.SessionLocal() as s:
+                        if await chat.reconcile(s, conv_id):
+                            await s.commit()
+                        conv = await s.get(Conversation, conv_id)
+                        if conv is None or not await alive(s, conv):
+                            yield _sse("gone", {"id": str(conv_id)})
+                            return
+                        out = await _conversation_out(s, conv, detailed)
+                        pending = (await s.execute(select(ChatMessage.run_id).where(
+                            ChatMessage.conversation_id == conv_id, ChatMessage.status == "pending",
+                            ChatMessage.run_id.is_not(None)))).scalars().all()
+                    if first:
+                        yield _sse("snapshot", out)
+                        first = False
+                    else:
+                        for m in out["messages"]:
+                            if sent.get(m["id"]) != m:
+                                yield _sse("message", m)
+                    sent = {m["id"]: m for m in out["messages"]}
+                    wanted = (chat.topic(conv_id), *(str(r) for r in pending))
+                    if wanted != topics:  # (a run to follow, or none any more)
+                        topics = wanted
+                        break
+                    try:
+                        await asyncio.wait_for(wake.wait(), RECHECK_S)
+                        await asyncio.sleep(0.15)
+                    except TimeoutError:
+                        yield ": keep-alive\n\n"
+                    if await request.is_disconnected():
+                        return
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def _sse(event: str, data) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+# --------------------------------------------------------------------- signed-in users
+@router.get("/assistants", response_model=list[AssistantOut])
+async def list_assistants(db: AsyncSession = Depends(get_db), _: User = Depends(current_user)):
+    """The assistants one can chat with now."""
+    rows = (await db.execute(select(Instance).where(Instance.chat_enabled.is_(True)))).scalars().unique().all()
+    out = []
+    for inst in rows:
+        if not _ready(inst, await _graph(db, inst)):
+            out.append(assistant_out(inst))
+    return sorted(out, key=lambda a: a.title.lower())
+
+
+async def _mine(db: AsyncSession, conversation_id: uuid.UUID, user: User) -> Conversation:
+    conv = await db.get(Conversation, conversation_id)
+    if conv is None or conv.user_id != user.id:
+        raise HTTPException(404, "conversation not found")
+    return conv
+
+
+@router.get("/conversations")
+async def list_conversations(instance_id: uuid.UUID | None = None, limit: int = 50, db: AsyncSession = Depends(get_db),
+                             user: User = Depends(current_user)):
+    """The signed-in user's conversations, most recent first."""
+    stmt = select(Conversation).where(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()) \
+        .limit(min(max(limit, 1), 200))
+    if instance_id:
+        stmt = stmt.where(Conversation.instance_id == instance_id)
+    return [{"id": str(c.id), "instance_id": str(c.instance_id), "assistant": assistant_out(c.instance).title,
+             "title": c.title, "updated_at": c.updated_at.isoformat()} for c in (await db.execute(stmt)).scalars().unique()]
+
+
+@router.post("/conversations", status_code=201)
+async def start_conversation(body: ConversationIn, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    inst = await db.get(Instance, body.instance_id)
+    if inst is None or not inst.chat_enabled:
+        raise HTTPException(404, "assistant not found")
+    conv = Conversation(instance_id=inst.id, user_id=user.id, channel="app", title="")
+    db.add(conv)
+    await db.commit()
+    conv = await db.get(Conversation, conv.id, populate_existing=True)
+    return await _conversation_out(db, conv, True)
+
+
+@router.get("/conversations/{conversation_id}")
+async def read_conversation(conversation_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                            user: User = Depends(current_user)):
+    conv = await _mine(db, conversation_id, user)
+    if await chat.reconcile(db, conv.id):
+        await db.commit()
+    return await _conversation_out(db, conv, True)
+
+
+@router.delete("/conversations/{conversation_id}", status_code=204)
+async def delete_conversation(conversation_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                              user: User = Depends(current_user)):
+    conv = await _mine(db, conversation_id, user)
+    for m in (await db.execute(select(ChatMessage).where(ChatMessage.conversation_id == conv.id))).scalars():
+        await db.delete(m)  # (SQLite does not cascade)
+    await db.delete(conv)
+    await events.notify(db, chat.topic(conversation_id))
+    await db.commit()
+    events.publish(chat.topic(conversation_id))
+
+
+@router.post("/conversations/{conversation_id}/messages")
+async def post_message(conversation_id: uuid.UUID, body: MessageIn, db: AsyncSession = Depends(get_db),
+                       user: User = Depends(current_user)):
+    """Send a message: the assistant's answer comes as a pending message, settled when its run ends."""
+    return await _send(db, await _mine(db, conversation_id, user), body.content, True)
+
+
+@router.get("/conversations/{conversation_id}/events")
+async def conversation_events(conversation_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db),
+                              user: User = Depends(current_user)):
+    await _mine(db, conversation_id, user)
+    user_id = user.id
+    await db.close()
+
+    async def alive(s, conv):
+        return conv.user_id == user_id
+
+    return _stream(conversation_id, True, request, alive)
+
+
+# ----------------------------------------------------------------------- public visitors
+def _client(request: Request) -> str:
+    """The visitor's address: the one our proxy (nginx) appended to X-Forwarded-For, else the peer's."""
+    fwd = request.headers.get("x-forwarded-for")
+    if fwd:
+        return fwd.split(",")[-1].strip()
+    return request.client.host if request.client else "?"
+
+
+async def _public(db: AsyncSession, key: str) -> Instance:
+    inst = (await db.execute(select(Instance).where(Instance.chat_key == key))).scalar_one_or_none()
+    if inst is None or not inst.chat_enabled:
+        raise HTTPException(404, "assistant not found")
+    return inst
+
+
+async def _visitor(db: AsyncSession, key: str, conversation_id: uuid.UUID, token: str | None) -> Conversation:
+    inst = await _public(db, key)
+    conv = await db.get(Conversation, conversation_id)
+    if conv is None or conv.instance_id != inst.id or not token or conv.token_hash != chat.token_hash(token):
+        raise HTTPException(404, "conversation not found")
+    return conv
+
+
+@router.get("/chat/{key}", response_model=AssistantOut)
+async def public_assistant(key: str, db: AsyncSession = Depends(get_db)):
+    """What a chat page shows before the first message (no sign-in)."""
+    inst = await _public(db, key)
+    if _ready(inst, await _graph(db, inst)):
+        raise HTTPException(503, "this assistant is not available")
+    return assistant_out(inst)
+
+
+@router.post("/chat/{key}/conversations", status_code=201)
+async def public_start(key: str, request: Request, db: AsyncSession = Depends(get_db)):
+    """Start a visitor's conversation: the answer carries its token (keep it: it is the only access)."""
+    inst = await _public(db, key)
+    _limit(f"ip:{_client(request)}", PER_CLIENT, "conversations")
+    token, digest = chat.new_token()
+    conv = Conversation(instance_id=inst.id, user_id=None, channel="web", token_hash=digest, title="")
+    db.add(conv)
+    await db.commit()
+    conv = await db.get(Conversation, conv.id, populate_existing=True)
+    return {**await _conversation_out(db, conv, False), "token": token}
+
+
+@router.get("/chat/{key}/conversations/{conversation_id}")
+async def public_read(key: str, conversation_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                      x_chat_token: str | None = Header(None)):
+    conv = await _visitor(db, key, conversation_id, x_chat_token)
+    if await chat.reconcile(db, conv.id):
+        await db.commit()
+    return await _conversation_out(db, conv, False)
+
+
+@router.post("/chat/{key}/conversations/{conversation_id}/messages")
+async def public_message(key: str, conversation_id: uuid.UUID, body: MessageIn, db: AsyncSession = Depends(get_db),
+                         x_chat_token: str | None = Header(None)):
+    return await _send(db, await _visitor(db, key, conversation_id, x_chat_token), body.content, False)
+
+
+@router.get("/chat/{key}/conversations/{conversation_id}/events")
+async def public_events(key: str, conversation_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db),
+                        x_chat_token: str | None = Header(None)):
+    await _visitor(db, key, conversation_id, x_chat_token)
+    await db.close()
+
+    async def alive(s, conv):
+        inst = await s.get(Instance, conv.instance_id)
+        return inst is not None and inst.chat_enabled and inst.chat_key == key
+
+    return _stream(conversation_id, False, request, alive)
