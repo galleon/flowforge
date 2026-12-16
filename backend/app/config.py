@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     artifact_url_ttl_s: int = 3600
     # Largest file accepted by POST /api/artifacts and by service uploads.
     max_artifact_mb: int = 1024
+    # Node outputs larger than this go to the file store, the engine keeping a reference (its
+    # history takes at most ~2 MB per value, and the context of every later node carries them).
+    inline_value_kb: float = 64
 
     # Workflow execution (Temporal). Leave empty to run without the engine.
     temporal_address: str | None = None

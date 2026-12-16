@@ -3,6 +3,7 @@ from fastapi.concurrency import iterate_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from .. import values
 from ..contract import is_artifact_ref
 from ..deps import current_user, require
 from ..models import Role, User
@@ -49,12 +50,15 @@ async def upload(file: UploadFile, st: Storage = Depends(storage), _: User = Dep
 
 @router.post("/link", response_model=LinkOut)
 async def link(body: LinkIn, st: Storage = Depends(storage), _: User = Depends(current_user)):
-    """A short-lived URL to download (or display) an artifact in the browser."""
-    if not is_artifact_ref(body.ref):
-        raise HTTPException(422, "not an artifact reference")
+    """A short-lived URL to download (or display) an artifact, or a run's large value, in the browser."""
     try:
-        key = st.key_of(body.ref)
-    except StorageError as e:
+        if values.is_value_ref(body.ref):  # a large value of a run (see values.py)
+            key = values.key_of(body.ref)
+        elif is_artifact_ref(body.ref):
+            key = st.key_of(body.ref)
+        else:
+            raise HTTPException(422, "not an artifact reference")
+    except (StorageError, values.LargeValueError) as e:
         raise HTTPException(422, str(e))
     url, exp = st.browser_link(key)
     return LinkOut(url=url, expires_at=exp)

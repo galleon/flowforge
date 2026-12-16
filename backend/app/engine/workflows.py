@@ -11,11 +11,23 @@ with workflow.unsafe.imports_passed_through():
     import jmespath
 
     from ..workflow import MAX_ITEMS
-    from .activities import (approval_close, approval_open, loop_finished, loop_items, loop_started, node_state,
-                             prepare_scheduled_run, run_finished, run_node, run_started)
+    from .activities import (approval_close, approval_open, load_items, loop_finished, loop_items, loop_started,
+                             node_state, prepare_scheduled_run, run_finished, run_node, run_started)
     from .scheduler import NodeFailed, NodeSkipped, RunCancelled, error_message, execute, stream_source
 
 DEFAULT_NODE_TIMEOUT = timedelta(hours=24)
+# A loop's outputs, all items together, stay within this in the engine (each item gets a share;
+# the rest of a large item goes to the file store, see values.py).
+LOOP_INLINE_KB = 512
+
+
+def item_kb(count: int | None) -> float:
+    """The share of one loop item (a stream's count is not known in advance: the smallest share)."""
+    return max(1.0, LOOP_INLINE_KB / (count or MAX_ITEMS))
+
+
+def is_value_ref(v) -> bool:
+    return isinstance(v, dict) and isinstance(v.get("$value"), str)
 
 
 def truthy(value) -> bool:
@@ -134,12 +146,16 @@ class RunWorkflow:
                 ok, items = search(nid, "for each", node["for_each"], context)
                 if not ok:
                     await fail(nid, "invalid_loop", items)
+                if is_value_ref(items):  # a large list, moved to the file store
+                    items = await workflow.execute_activity(load_items, args=[run_id, items, item_kb(None)],
+                                                            activity_id=f"load-items-{nid}", **BOOKKEEPING)
                 if not isinstance(items, list):
                     await fail(nid, "invalid_loop", f"'for each' must give a list, it gave {type(items).__name__}")
                 if len(items) > MAX_ITEMS:
                     await fail(nid, "too_many_items", f"{len(items)} items: at most {MAX_ITEMS} per loop")
                 await workflow.execute_activity(loop_started, args=[run_id, nid, len(items)], **BOOKKEEPING)
 
+            node = {**node, "inline_kb": item_kb(None if src else len(items))}
             limit = asyncio.Semaphore(int(node.get("max_parallel") or 4))
             results: dict[int, object] = {}
             failures: list[tuple[int, str]] = []

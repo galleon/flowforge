@@ -189,6 +189,7 @@ Compose they both read `.env`.
 | `FLOWFORGE_S3_REGION` | `us-east-1` | Storage region (AWS S3). |
 | `FLOWFORGE_ARTIFACT_URL_TTL_S` | `3600` | How long the signed file URLs handed to services stay valid, in seconds. |
 | `FLOWFORGE_MAX_ARTIFACT_MB` | `1024` | Largest file accepted, from users and from services. The `ui` container's nginx also caps uploads at 1 GB (`client_max_body_size` in `frontend/nginx.conf`). |
+| `FLOWFORGE_INLINE_VALUE_KB` | `64` | Node outputs and run parameters larger than this go to the file store, the engine keeping a reference (its history takes at most ~2 MB per value). Needs file storage; without it, a run with a value over ~2 MB fails. |
 | `FLOWFORGE_TEMPORAL_ADDRESS` | none | Workflow engine (`host:port`). Set by `docker-compose.yml` to `temporal:7233`. Empty: workflows can be edited but not run. |
 | `FLOWFORGE_TEMPORAL_NAMESPACE` | `default` | Temporal namespace. |
 | `FLOWFORGE_TEMPORAL_TASK_QUEUE` | `flowforge` | Temporal task queue shared by `api` and `worker`. Give each Flowforge installation its own queue if several use one Temporal cluster. |

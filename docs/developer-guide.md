@@ -45,6 +45,17 @@ flowchart TB
   the service, follows its job and records state. Retryable failures are retried (per-node
   `retries`, `timeout_s`); a crashed worker's job is picked up by the next attempt instead of
   being started again; cancelling a run cancels the service jobs.
+- **Large values** (`backend/app/values.py`): Temporal keeps every activity's arguments and result
+  in the run's history, at most ~2 MB each, and each node gets the outputs of the nodes before it.
+  So when a node's outputs, or a run's parameters, are over `FLOWFORGE_INLINE_VALUE_KB` (64 KB),
+  their largest parts (strings first, then lists and objects) go to the file store as JSON, and the
+  engine keeps a reference, `{"$value": "s3://…/runs/<run>/values/<sha256>.json", "size", "type",
+  "preview"}`. The structure around it stays, so `when` and `for_each` still read the small fields;
+  activities load the references back before mapping inputs and rendering templates, so services
+  and templates always get the real values. A loop's items share 512 KB; a `for_each` over a list
+  that was moved loads it back. The node rows in the run view keep the references (with **Open**);
+  the run's own outputs and parameters are stored whole. Not covered yet: data a `stream` node
+  emits (each chunk goes through a signal, so it must stay under the limit).
 - **Live views**: the worker records run state in Postgres and announces each change with
   `NOTIFY`; the API's event stream for a run (`/api/runs/{id}/events`) wakes up and sends only
   what changed. Progress and logs are written at most every 0.5 s per node.

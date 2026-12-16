@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseBlock } from "../api";
-import { findArtifacts, compatible, nodeOutputSchema, defaultValue, exampleValue, referencedNodes, renameRefs, schemaPaths, typeLabel, uniqueId } from "./schema";
+import { findArtifacts, findValues, isValueRef, compatible, nodeOutputSchema, defaultValue, exampleValue, referencedNodes, renameRefs, schemaPaths, typeLabel, uniqueId } from "./schema";
 
 const out = {
   type: "object",
@@ -69,5 +69,14 @@ describe("schema helpers", () => {
     const typed = nodeOutputSchema(out, { output_schema: { type: "object", properties: { answer: { type: "string" } } } });
     expect(schemaPaths(typed, "o").map((p) => `${p.path}:${typeLabel(p.schema)}`)).toContain("o.data.answer:string");
     expect(nodeOutputSchema(out, {})).toBe(out);
+  });
+});
+
+describe("findValues", () => {
+  it("finds the large value references, not the files", () => {
+    const ref = { $value: "s3://b/runs/r/values/d.json", size: 3_000_002, type: "string", preview: "xxx" };
+    const found = findValues({ doc: { markdown: ref, file: { $artifact: "s3://b/x.pdf" } }, rows: [1, ref] });
+    expect(found.map((f) => f.path)).toEqual(["doc.markdown", "rows[1]"]);
+    expect(isValueRef(found[0].ref) && found[0].ref.size).toBe(3_000_002);
   });
 });
