@@ -6,8 +6,9 @@
 The tool calls the agent asks for are approved (so that it carries on as it would in real use: a
 refusal changes what it does next), the replies are refused (no message reaches a customer); then
 Odoo is reset with seed/seed_odoo.py --reset (returns, credit notes and To-Dos undone). Scores, per
-message: the intent, the order, and the tools the agent asked to call (gated or not) against the
-expected ones; prints a table and the totals, and writes the details to eval-results.json.
+message: the intent, the order, the tools the agent asked to call (gated or not) against the
+expected ones, the reply's language, and its wording (an action the tools did is not presented as
+still waiting for approval); prints a table and the totals, and writes the details to eval-results.json.
 --dry-run refuses the tool calls too (nothing changes in Odoo; the scores then read the first try).
 
 Standard library only.
@@ -15,6 +16,7 @@ Standard library only.
 import argparse
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -26,6 +28,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 DEMO = HERE.parent
 sys.path.insert(0, str(HERE))
 from setup_flowforge import WORKFLOW, Api, read_env  # noqa: E402
+
+
+# A reply that presents an action as still waiting for approval, after the tool answered (it was approved).
+PENDING = re.compile(
+    r"(pending|awaiting|subject to|once|after|until)\W+(\w+\W+){0,3}approv|approv\w*\W+(is\W+)?(pending|required)"
+    r"|en attente (de |d')(la |l')?(validation|approbation|accord)|sous réserve (de |d')(validation|approbation)"
+    r"|après (validation|approbation)"
+    r"|(بانتظار|انتظار|قيد|بعد|حين|عند)\s+(ال)?(موافقة|اعتماد)", re.I)
 
 
 def norm(tool: str) -> str:
@@ -67,6 +77,7 @@ def run_one(api: Api, wid: str, m: dict, dry_run: bool, timeout: float) -> dict:
         "language": data.get("language"), "ok_language": e.get("language") is None or
         (data.get("language") or "").lower()[:2] == e["language"] or (not data and out.get("reply") is not None),
         "expected": e, "proposed": proposed, "reply": data.get("reply") or out.get("reply"),
+        "ok_wording": dry_run or not asked or not PENDING.search(data.get("reply") or ""),
         "needs_human": data.get("needs_human"), "turns": (agent.get("outputs") or {}).get("turns"),
         "error": (agent.get("error") or {}).get("message") if agent.get("status") == "failed" else None,
     }
@@ -81,6 +92,7 @@ def main() -> None:
     ap.add_argument("--only", default="", help="message keys, comma-separated")
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--dry-run", action="store_true", help="refuse the tool calls too: Odoo is not changed")
+    ap.add_argument("--repeat", type=int, default=1, help="rounds: run the messages this many times")
     ap.add_argument("--timeout", type=float, default=600, help="seconds per message")
     a = ap.parse_args()
     api = Api(a.api)
@@ -91,25 +103,27 @@ def main() -> None:
     if a.only:
         keys = set(a.only.split(","))
         messages = [m for m in messages if m["key"] in keys]
-    t0 = time.time()
-    with ThreadPoolExecutor(a.parallel) as pool:
-        results = list(pool.map(lambda m: run_one(api, wid, m, a.dry_run, a.timeout), messages))
-    if not a.dry_run:
-        done = subprocess.run([sys.executable, str(DEMO / "seed" / "seed_odoo.py"), "--reset"], capture_output=True, text=True)
-        print(next((l for l in done.stdout.splitlines() if l.startswith("reset")), None) or
-              f"could not reset Odoo ({done.stderr.strip()[-200:]}): run seed/seed_odoo.py --reset")
+    t0, results = time.time(), []
+    for _ in range(a.repeat):  # rounds, Odoo reset in between: a repeat would act on the same orders
+        with ThreadPoolExecutor(a.parallel) as pool:
+            results += list(pool.map(lambda m: run_one(api, wid, m, a.dry_run, a.timeout), messages))
+        if not a.dry_run:
+            done = subprocess.run([sys.executable, str(DEMO / "seed" / "seed_odoo.py"), "--reset"], capture_output=True, text=True)
+            print(next((l for l in done.stdout.splitlines() if l.startswith("reset")), None) or
+                  f"could not reset Odoo ({done.stderr.strip()[-200:]}): run seed/seed_odoo.py --reset")
     mark = lambda ok: "✓" if ok else "✗"  # noqa: E731
-    print(f"\n{'message':18} {'intent':16} {'order':7} tools{'':30} lang  s")
+    print(f"\n{'message':18} {'intent':16} {'order':7} tools{'':30} lang words s")
     for r in results:
         tools = ",".join(t.replace("cs_", "") for t in r["tools"]) or "-"
         print(f"{r['key']:18} {mark(r['ok_intent'])} {str(r['intent'])[:14]:14} {mark(r['ok_order'])} "
               f"{str(r['order'])[:5]:5} {mark(r['ok_tools'])} {tools[:32]:33} {mark(r['ok_language'])} "
-              f"{str(r['language'] or '-')[:2]:2} {r['seconds']}"
+              f"{str(r['language'] or '-')[:2]:2}  {mark(r['ok_wording'])}   {r['seconds']}"
               + (f"  [{r['status']}: {r['error']}]" if r["status"] != "succeeded" else ""))
     n = len(results)
-    full = sum(r["ok_intent"] and r["ok_order"] and r["ok_tools"] and r["ok_language"] for r in results)
+    full = sum(r["ok_intent"] and r["ok_order"] and r["ok_tools"] and r["ok_language"] and r["ok_wording"] for r in results)
     print(f"\nintent {sum(r['ok_intent'] for r in results)}/{n} · order {sum(r['ok_order'] for r in results)}/{n} · "
           f"tools {sum(r['ok_tools'] for r in results)}/{n} · language {sum(r['ok_language'] for r in results)}/{n} · "
+          f"wording {sum(r['ok_wording'] for r in results)}/{n} · "
           f"all {full}/{n} · {time.time() - t0:.0f} s")
     (HERE / "eval-results.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
     print(f"details: {HERE / 'eval-results.json'}")

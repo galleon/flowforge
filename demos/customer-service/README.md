@@ -120,13 +120,22 @@ python3 flowforge/run_eval.py          # the 12 messages, 4 at a time, ~1 min; t
 
 It approves the tool calls the agent asks for (so it goes on as in real use), refuses the replies
 (no message reaches a customer), and scores each message: intent, order, the tools called (exactly
-the expected ones), and the reply's language. With gemma4: 12/12 on all four (December 2026).
-`--dry-run` refuses the tool calls too, leaving Odoo unchanged.
+the expected ones), the reply's language, and its wording (an action the tools did is not presented
+as still waiting for approval). With gemma4: 12/12 on all five (December 2026). `--dry-run` refuses
+the tool calls too, leaving Odoo unchanged; `--repeat N` runs the messages N times, resetting Odoo
+in between. Repeated, the messages that act in Odoo still vary: over 5 rounds, `broken-camera-ar`
+also logged a complaint 3 times out of 5.
 
 Two things got it there, worth reusing: the order lookup gives a **status line** per order in
 words ("delivered 44 days ago: return period over") rather than dates to compare, and the tools
 **enforce the policy themselves** (the return window, quantities delivered or invoiced, deliveries
 already gone), so neither the model nor a hurried approver can push a wrong action through.
+
+On the reply's wording: a reply once told the customer that an approved return and credit note
+were "pending approval" (rare: none in 20 replies of a measurement). The prompt now says what to
+write instead: what was done, then the customer's next step (send the goods back); 20 of 20 clean
+over 5 rounds. A first version that said "never say it is waiting for approval" made it worse
+(1 in 20): naming the word brought it into the reply.
 
 ## 6. As a chat
 
