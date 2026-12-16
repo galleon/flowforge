@@ -123,6 +123,26 @@ class Storage:
         return ObjectInfo(size=r["ContentLength"], content_type=r.get("ContentType"),
                           etag=(r.get("ETag") or "").strip('"') or None)
 
+    async def list(self, prefix: str, max_keys: int = 20_000) -> tuple[list[dict], bool]:
+        """Objects under `prefix`: [{key, size, modified}], and whether the listing stopped at max_keys."""
+        await self.ensure_bucket()
+
+        def run():
+            out, token = [], None
+            while True:
+                kw = {"Bucket": self.bucket, "Prefix": prefix, "MaxKeys": min(1000, max_keys - len(out))}
+                if token:
+                    kw["ContinuationToken"] = token
+                r = self.client.list_objects_v2(**kw)
+                out += [{"key": o["Key"], "size": o["Size"], "modified": o["LastModified"]} for o in r.get("Contents", [])]
+                token = r.get("NextContinuationToken")
+                if not r.get("IsTruncated") or not token:
+                    return out, False
+                if len(out) >= max_keys:
+                    return out, True
+
+        return await self._call(run)
+
     async def open(self, key: str):
         r = await self._call(self.client.get_object, Bucket=self.bucket, Key=key)
         return r["Body"], ObjectInfo(size=r["ContentLength"], content_type=r.get("ContentType"))

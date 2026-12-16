@@ -169,6 +169,16 @@ class Store(Protocol):
     async def search(self, info: CollectionInfo, vector: list[float], top_k: int,
                      documents: list[str] | None) -> list[Hit]: ...
     async def stats(self, collection: str) -> dict: ...
+    # Browsing (rag-collections, rag-documents)
+    async def list_collections(self) -> list[dict]: ...
+    async def list_documents(self, collection: str, name: str | None, offset: int, limit: int,
+                             doc_id: str | None = None) -> tuple[int, list[dict]]: ...
+    async def passages(self, collection: str, doc_id: str) -> list[str] | None: ...
+
+
+def _now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
 
 
 @dataclass
@@ -187,7 +197,8 @@ class MemoryStore:
         return doc_id in self.docs.get(collection, {})
 
     async def put_document(self, collection, doc_id, name, metadata, chunks, vectors):
-        self.docs[collection][doc_id] = {"name": name, "metadata": metadata, "chunks": list(zip(chunks, vectors))}
+        self.docs[collection][doc_id] = {"name": name, "metadata": metadata, "chunks": list(zip(chunks, vectors)),
+                                         "created_at": _now()}
 
     async def search(self, info, vector, top_k, documents):
         scored = []
@@ -203,6 +214,27 @@ class MemoryStore:
     async def stats(self, collection):
         docs = self.docs.get(collection, {})
         return {"documents": len(docs), "chunks": sum(len(d["chunks"]) for d in docs.values())}
+
+    async def list_collections(self):
+        out = []
+        for name, info in sorted(self.collections.items()):
+            docs = self.docs.get(name, {}).values()
+            out.append({"name": name, "embedding_model": info.embedder, "model": info.model, "dims": info.dims,
+                        **(await self.stats(name)), "created_at": None,
+                        "updated_at": max((d["created_at"] for d in docs), default=None)})
+        return out
+
+    async def list_documents(self, collection, name, offset, limit, doc_id=None):
+        docs = [{"doc_id": k, "name": d["name"], "metadata": d["metadata"], "chunks": len(d["chunks"]),
+                 "created_at": d["created_at"]}
+                for k, d in self.docs.get(collection, {}).items()
+                if (not name or name.lower() in d["name"].lower()) and (doc_id is None or k == doc_id)]
+        docs.sort(key=lambda d: d["name"])
+        return len(docs), docs[offset:offset + limit]
+
+    async def passages(self, collection, doc_id):
+        d = self.docs.get(collection, {}).get(doc_id)
+        return None if d is None else [t for t, _ in d["chunks"]]
 
 
 def _vec(v: list[float]) -> str:
@@ -297,6 +329,40 @@ class PgStore:
         r = await pool.fetchrow("SELECT count(*) AS documents, coalesce(sum(chunks), 0) AS chunks "
                                 "FROM rag.documents WHERE collection = $1", collection)
         return {"documents": r["documents"], "chunks": int(r["chunks"])}
+
+    async def list_collections(self):
+        pool = await self._pool()
+        rows = await pool.fetch(
+            """SELECT c.name, c.embedder, c.model, c.dims, c.created_at, count(d.doc_id) AS documents,
+                      coalesce(sum(d.chunks), 0) AS chunks, max(d.created_at) AS updated_at
+               FROM rag.collections c LEFT JOIN rag.documents d ON d.collection = c.name
+               GROUP BY c.name ORDER BY c.name""")
+        return [{"name": r["name"], "embedding_model": r["embedder"], "model": r["model"], "dims": r["dims"],
+                 "documents": r["documents"], "chunks": int(r["chunks"]), "created_at": _iso(r["created_at"]),
+                 "updated_at": _iso(r["updated_at"])} for r in rows]
+
+    async def list_documents(self, collection, name, offset, limit, doc_id=None):
+        pool = await self._pool()
+        like = f"%{name}%" if name else None
+        where = "collection = $1 AND ($2::text IS NULL OR name ILIKE $2) AND ($3::text IS NULL OR doc_id = $3)"
+        total = await pool.fetchval(f"SELECT count(*) FROM rag.documents WHERE {where}", collection, like, doc_id)
+        rows = await pool.fetch(f"SELECT doc_id, name, metadata, chunks, created_at FROM rag.documents WHERE {where} "
+                                "ORDER BY name, doc_id OFFSET $4 LIMIT $5", collection, like, doc_id, offset, limit)
+        return total, [{"doc_id": r["doc_id"], "name": r["name"], "chunks": r["chunks"], "created_at": _iso(r["created_at"]),
+                        "metadata": json.loads(r["metadata"]) if isinstance(r["metadata"], str) else r["metadata"]}
+                       for r in rows]
+
+    async def passages(self, collection, doc_id):
+        pool = await self._pool()
+        if not await self.has_document(collection, doc_id):
+            return None
+        rows = await pool.fetch("SELECT text FROM rag.chunks WHERE collection = $1 AND doc_id = $2 ORDER BY idx",
+                                collection, doc_id)
+        return [r["text"] for r in rows]
+
+
+def _iso(t) -> str | None:
+    return t.isoformat() if t is not None else None
 
 
 _store: Store | None = None

@@ -10,7 +10,7 @@ from . import approvals, db, events
 from .config import get_settings
 from .models import Role, User
 from . import model_registry
-from .routers import (approvals as approvals_router, artifacts, chat as chat_router, auth, hooks, instances, mcp, metrics, models, runs, schedules, services, tokens, tools,
+from .routers import (approvals as approvals_router, artifacts, chat as chat_router, auth, hooks, instances, mcp, metrics, models, runs, schedules, services, storage as storage_router, tokens, tools,
                       users, workflows)
 from .security import hash_password
 from .storage import StorageError, get_storage
@@ -69,7 +69,7 @@ def create_app() -> FastAPI:
     )
     for r in (auth.router, users.router, services.router, workflows.router, artifacts.router, runs.router, instances.router, schedules.router, models.router, metrics.router,
               mcp.router, tokens.router, tools.router, approvals_router.router,
-              chat_router.router, hooks.router):
+              chat_router.router, hooks.router, storage_router.router):
         app.include_router(r, prefix="/api")
 
     @app.get("/api/health", tags=["meta"])

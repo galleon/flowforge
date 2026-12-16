@@ -206,6 +206,18 @@ services:
     ports:
       - "8108:8000"
 
+  # Read-only: what the collections hold (the Storage page, or agents as tools).
+  rag-browse:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args: { SERVICE: rag, MODULE: browse }
+    environment: *rag-env
+    depends_on:
+      vectordb: { condition: service_healthy }
+    ports:
+      - "8112:8000"
+
   # ---------------------------------------------------------------- optional profiles
   # docker compose --profile docling up -d : document conversion (PDF, Office, images → Markdown)
   docling:
