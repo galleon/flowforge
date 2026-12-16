@@ -1,0 +1,36 @@
+{
+  "_comment": "Customer-service demo data. Northwind Robotics SAS (the invoice demo's company) sells robot kits and parts. days_ago: when the order was placed and delivered; delivery_in_days: a delivery still to come.",
+  "products": [
+    {"default_code": "NR-ARM-6", "name": "Robotic arm kit, 6 axes", "list_price": 890.0, "stock": 40},
+    {"default_code": "NR-GRIP-2", "name": "Parallel gripper", "list_price": 149.0, "stock": 60},
+    {"default_code": "NR-CAM-1", "name": "Vision camera module", "list_price": 210.0, "stock": 30},
+    {"default_code": "NR-CTRL-3", "name": "Motion controller board", "list_price": 320.0, "stock": 25},
+    {"default_code": "NR-PSU-24", "name": "24 V power supply", "list_price": 65.0, "stock": 80}
+  ],
+  "customers": [
+    {"key": "jverne", "name": "Lycée Jules Verne", "is_company": true, "email": "claire.martin@lycee-jverne.example",
+     "street": "12 rue des Écoles", "zip": "44000", "city": "Nantes", "phone": "+33 2 40 00 11 22"},
+    {"key": "fablab", "name": "FabLab Lyon", "is_company": true, "email": "hello@fablab-lyon.example",
+     "street": "8 quai Perrache", "zip": "69002", "city": "Lyon", "phone": "+33 4 78 00 33 44"},
+    {"key": "haddad", "name": "Samir Haddad", "is_company": false, "email": "samir.haddad@example.com",
+     "street": "3 avenue Jean Médecin", "zip": "06000", "city": "Nice", "phone": "+33 6 12 34 56 78"},
+    {"key": "moreau", "name": "Atelier Moreau", "is_company": true, "email": "j.moreau@atelier-moreau.example",
+     "street": "21 rue du Faubourg", "zip": "67000", "city": "Strasbourg", "phone": "+33 3 88 00 55 66"},
+    {"key": "alnoor", "name": "Al Noor Robotics Club", "is_company": true, "email": "info@alnoor-robotics.example",
+     "street": "5 rue de Marseille", "zip": "13001", "city": "Marseille", "phone": "+33 4 91 00 77 88"}
+  ],
+  "orders": [
+    {"key": "jverne-arms", "customer": "jverne", "ref": "PO-LJV-2611", "days_ago": 10, "state": "invoiced",
+     "lines": [["NR-ARM-6", 2], ["NR-GRIP-2", 2]]},
+    {"key": "fablab-ctrl", "customer": "fablab", "ref": "FL-2026-118", "days_ago": 2, "state": "confirmed",
+     "delivery_in_days": 3, "lines": [["NR-CTRL-3", 1], ["NR-PSU-24", 2]]},
+    {"key": "fablab-quote", "customer": "fablab", "ref": "FL-2026-131", "days_ago": 1, "state": "quotation",
+     "lines": [["NR-ARM-6", 4], ["NR-CAM-1", 4]]},
+    {"key": "haddad-cam", "customer": "haddad", "ref": null, "days_ago": 45, "state": "invoiced",
+     "lines": [["NR-CAM-1", 1]]},
+    {"key": "moreau-arm", "customer": "moreau", "ref": "AM-0907", "days_ago": 5, "state": "invoiced",
+     "lines": [["NR-ARM-6", 1], ["NR-PSU-24", 1]]},
+    {"key": "alnoor-kit", "customer": "alnoor", "ref": "ANR-55", "days_ago": 7, "state": "invoiced",
+     "lines": [["NR-ARM-6", 1], ["NR-GRIP-2", 1], ["NR-CAM-1", 1]]}
+  ]
+}

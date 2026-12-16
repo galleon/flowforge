@@ -17,6 +17,7 @@ export function ApprovalCard({ approval, onChange, showRun = true }: {
   const [error, setError] = useState<unknown>();
   const pending = a.status === "pending";
   const hasData = a.data !== null && a.data !== undefined;
+  const isText = typeof a.data === "string"; // (a draft message, say: edited as text, not as a JSON string)
 
   const decide = async (approve: boolean) => {
     setBusy(approve ? "approve" : "reject");
@@ -52,11 +53,18 @@ export function ApprovalCard({ approval, onChange, showRun = true }: {
         : <p className="approval-details">{a.details}</p>)}
       {hasData && (
         <div className="approval-data">
-          <div className="field-label small-text">{a.kind === "tool" ? "Arguments" : "Data"}
-            {pending && a.editable && a.can_decide ? " (you may edit them before approving)" : ""}</div>
+          <div className="field-label small-text">{a.kind === "tool" ? "Arguments" : isText ? "Text" : "Data"}
+            {pending && a.editable && a.can_decide ? ` (you may edit ${isText ? "it" : "them"} before approving)` : ""}</div>
           {pending && a.editable && a.can_decide
-            ? <JsonInput value={data} rows={6} onChange={(v) => { setData(v); setEdited(true); }} />
-            : <JsonView value={a.status === "approved" && a.editable ? a.result_data : a.data} />}
+            ? (isText
+              ? <textarea aria-label="Text" className="approval-text" value={data as string}
+                  rows={Math.min(18, Math.max(4, (data as string).split("\n").length + 1))}
+                  onChange={(e) => { setData(e.target.value); setEdited(true); }} disabled={!!busy} />
+              : <JsonInput value={data} rows={6} onChange={(v) => { setData(v); setEdited(true); }} />)
+            : (() => {
+              const shown = a.status === "approved" && a.editable ? a.result_data : a.data;
+              return typeof shown === "string" ? <div className="approval-text shown">{shown}</div> : <JsonView value={shown} />;
+            })()}
         </div>
       )}
 

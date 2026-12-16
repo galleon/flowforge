@@ -14,7 +14,7 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 > OpenAPI import (step 5a), the `mcp` adapter with MCP server import (step 5b), text templates and
 > an LLM node (Claude) with typed structured answers (step 6a, from issue #8), and the `extract`
 > service and webhook triggers. Other adapters come next (see Roadmap). Demos live in
-> [`demos/`](demos/): [supplier invoice to Odoo](demos/invoice-to-odoo/README.md).
+> [`demos/`](demos/): [supplier invoice to Odoo](demos/invoice-to-odoo/README.md), [customer service assistant on Odoo](demos/customer-service/README.md).
 
 ## Documentation
 
