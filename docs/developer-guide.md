@@ -195,12 +195,12 @@ app = svc.app        # uvicorn mymodule:app
    `create_record` but not `search_records`): each such call waits for a person, who sees the
    arguments, may edit them, approves or refuses; a refusal is the tool's answer to the model.
    Two more agent settings, for tools used on someone's behalf. **Bound arguments** (the input
-   `tool_arguments`, `{tool: {argument: value}}`, mapped like any input): the platform sets these
+   `tool_arguments`, `{service name: {argument: value}}`, mapped like any input): the platform sets these
    arguments on every call of that tool, removes them from what the model sees, and signs them
    into the call's token, so the model can neither read nor change them. In a chat assistant,
-   `{"hr_my_time_off": {"employee_email": params.chat.user.email}}` scopes the tool to the
+   `{"hr.my_time_off": {"employee_email": params.chat.user.email}}` scopes the tool to the
    signed-in person; they also override an approver's edits. **Tool config** (the config
-   `tool_config`, `{tool: config}`) sets a tool's own config, checked against its config schema
+   `tool_config`, `{service name: config}`) sets a tool's own config, checked against its config schema
    (a search tool's collection and embedding model, say), with its models resolved as for a node.
    A name that is not one of the node's tools fails the run.
 

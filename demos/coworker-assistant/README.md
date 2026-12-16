@@ -107,9 +107,9 @@ It publishes two workflows:
   (*Ask Northwind*). Two settings of the node make it safe for every employee:
 
   ```
-  inputs.tool_arguments  {"hr_my_profile":       {"employee_email": params.chat.user.email},
-                          "hr_my_time_off":      {"employee_email": params.chat.user.email},
-                          "hr_request_time_off": {"employee_email": params.chat.user.email}}
+  inputs.tool_arguments  {"hr.my_profile":       {"employee_email": params.chat.user.email},
+                          "hr.my_time_off":      {"employee_email": params.chat.user.email},
+                          "hr.request_time_off": {"employee_email": params.chat.user.email}}
   config.tool_config     {"rag-search": {"collection": "northwind-handbook",
                                          "embedding_model": "embedgemma2", "min_score": 0.3}}
   ```
