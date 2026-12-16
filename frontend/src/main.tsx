@@ -5,7 +5,8 @@ import "@xyflow/react/dist/style.css";
 import "./styles.css";
 import { AuthProvider, atLeast, useAuth } from "./auth";
 import { Icon, ToastProvider } from "./components/ui";
-import { usePendingCount } from "./lib/approvals";
+import { ApprovalBell } from "./components/ApprovalBell";
+import { ApprovalsProvider } from "./lib/approvals";
 import { Account } from "./pages/Account";
 import { Approvals } from "./pages/Approvals";
 import { Login } from "./pages/Login";
@@ -24,22 +25,21 @@ import { Workflows } from "./pages/Workflows";
 function Shell() {
   const { user, ready, logout } = useAuth();
   const location = useLocation();
-  const pending = usePendingCount(!!user && atLeast(user, "editor"));
   if (!ready) return null;
   if (!user) return <Navigate to="/login" state={{ from: location.pathname }} replace />;
   return (
+    <ApprovalsProvider>
     <div className="shell">
       <nav className="sidebar" aria-label="Main">
         <div className="brand">
           <span className="brand-mark">F</span> Flowforge
+          <ApprovalBell />
         </div>
         <NavLink to="/overview" className="nav-link"><Icon name="grid" /> Overview</NavLink>
         <NavLink to="/services" className="nav-link"><Icon name="services" /> Services</NavLink>
         <NavLink to="/workflows" className="nav-link"><Icon name="workflows" /> Workflows</NavLink>
         <NavLink to="/instances" className="nav-link"><Icon name="instances" /> Instances</NavLink>
         <NavLink to="/runs" className="nav-link"><Icon name="runs" /> Runs</NavLink>
-        <NavLink to="/approvals" className="nav-link"><Icon name="inbox" /> Approvals
-          {pending > 0 && <span className="nav-count" aria-label={`${pending} waiting for you`}>{pending}</span>}</NavLink>
         <NavLink to="/models" className="nav-link"><Icon name="sliders" /> Models</NavLink>
         {atLeast(user, "admin") && <NavLink to="/users" className="nav-link"><Icon name="users" /> Users</NavLink>}
         <div className="sidebar-foot">
@@ -57,6 +57,7 @@ function Shell() {
         <Outlet />
       </main>
     </div>
+    </ApprovalsProvider>
   );
 }
 

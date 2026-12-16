@@ -400,7 +400,9 @@ request expires, or the run is cancelled (the request is then withdrawn).
 
 - **Who decides**: the node's *approvers* (e-mail addresses of editors or admins), or any editor
   or admin when it lists none. Admins can always decide. Viewers see the requests.
-- **Notifications**: requests show in *Approvals*, with a count in the navigation. A node's
+- **Notifications**: approvers signed in to Flowforge are told at once (a toast, the bell and its
+  count, the count in the browser tab title); the bell's panel approves or rejects, and *All
+  approvals* lists every request. A node's
   *notify URL* (an instance secret: webhook URLs are credentials) receives
   `{"text": …, "approval": {…}}` when a request opens; Slack and Teams incoming webhooks show
   the text. Set `FLOWFORGE_PUBLIC_URL` so it carries a link to the request.

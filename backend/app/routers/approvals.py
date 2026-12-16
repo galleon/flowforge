@@ -1,17 +1,22 @@
 """Approvals: the requests approval nodes wait for, and the decisions on them."""
 from __future__ import annotations
 
+import asyncio
+import json
 import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.service import RPCError
 
 from .. import approvals as ap
+from .. import db as database
+from .. import events
 from ..db import get_db
 from ..deps import current_user
 from ..engine.client import EngineUnavailable, get_client, temporal_id
@@ -82,6 +87,44 @@ async def list_approvals(status: str | None = "pending", run_id: uuid.UUID | Non
     return [r for r in rows if r.can_decide] if mine else rows
 
 
+RECHECK_S = 20  # re-read anyway (a lost notification, a request that expired meanwhile)
+
+
+@router.get("/events")
+async def approval_events(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Live list of the requests the signed-in user may decide (Server-Sent Events, for notifications).
+
+    `pending` with the whole list (as GET /approvals?mine=true) first, then again whenever it changes.
+    """
+    user_id = user.id
+    await db.close()  # the stream reads with short sessions of its own
+
+    async def stream():
+        sent: list | None = None
+        async with events.subscribe(events.APPROVALS) as wake:
+            while True:
+                wake.clear()
+                async with database.SessionLocal() as s:
+                    me = await s.get(User, user_id)
+                    if me is None or not me.is_active:
+                        return
+                    rows = await list_approvals(status="pending", mine=True, db=s, user=me)
+                state = [r.model_dump(mode="json") for r in rows]
+                if state != sent:
+                    yield f"event: pending\ndata: {json.dumps(state)}\n\n"
+                    sent = state
+                try:
+                    await asyncio.wait_for(wake.wait(), RECHECK_S)
+                    await asyncio.sleep(0.2)
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                if await request.is_disconnected():
+                    return
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 @router.get("/{approval_id}", response_model=ApprovalOut)
 async def read_approval(approval_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
     return out(await _get(db, approval_id), user)
@@ -114,7 +157,9 @@ async def record_decision(db: AsyncSession, a: Approval, user: User, approve: bo
                            data_given=data is not _MISSING):
         await db.rollback()
         raise HTTPException(409, "this request was decided meanwhile")
+    await events.notify(db, events.APPROVALS)
     await db.commit()
+    events.publish(events.APPROVALS)
     run: Run = a.run
     try:  # the workflow reads the decision from the database when the signal reaches it
         await client.get_workflow_handle(run.engine_id or temporal_id(str(run.id))).signal("flowforge.decided", str(a.id))

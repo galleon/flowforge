@@ -1,5 +1,6 @@
 """Human approval: a built-in node that pauses the run until a person decides."""
 import asyncio
+import json
 
 from .conftest import login
 from .test_api import make_user
@@ -163,3 +164,58 @@ async def test_builtin_service_is_protected(api):
     assert (await api.delete(f"/api/services/{sid}", headers=h)).status_code == 409
     assert (await api.post(f"/api/services/{sid}/test", headers=h, json={"inputs": {"title": "x"}})).status_code == 409
     assert "builtin" not in [a["kind"] for a in (await api.get("/api/services/adapters", headers=h)).json()]
+
+
+class Stream:
+    """Reads an endless SSE response from the ASGI app, event by event (httpx would wait for its end)."""
+
+    def __init__(self, app, path, headers):
+        self.events: asyncio.Queue = asyncio.Queue()
+        self.done = asyncio.Event()
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+                 "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+                 "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+                 "client": ("test", 1), "server": ("test", 80)}
+        buf = {"text": ""}
+
+        async def receive():
+            await self.done.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(msg):
+            if msg["type"] == "http.response.body":
+                buf["text"] += msg.get("body", b"").decode()
+                while "\n\n" in buf["text"]:
+                    block, buf["text"] = buf["text"].split("\n\n", 1)
+                    lines = dict(x.split(": ", 1) for x in block.splitlines() if x and not x.startswith(":"))
+                    if "event" in lines:
+                        await self.events.put((lines["event"], json.loads(lines["data"])))
+
+        self.task = asyncio.create_task(app(scope, receive, send))
+
+    async def next(self, timeout=30):
+        return await asyncio.wait_for(self.events.get(), timeout)
+
+    async def close(self):
+        self.done.set()
+        self.task.cancel()
+        await asyncio.gather(self.task, return_exceptions=True)
+
+
+async def test_pending_requests_stream_to_their_approvers(api, engine):
+    h = await login(api)
+    approval = await approval_service(api, h)
+    wid = await publish(api, h, {"nodes": [{"id": "approve", "service_id": approval, "templates": {"title": "Ship it?"}}],
+                                 "edges": [], "outputs": {}})
+    s = Stream(api._transport.app, "/api/approvals/events", h)
+    try:
+        assert await s.next() == ("pending", [])
+        run_id = await start(api, h, wid)
+        ev, pending = await s.next()
+        assert ev == "pending" and [(a["title"], a["run_id"], a["can_decide"]) for a in pending] == [("Ship it?", run_id, True)]
+        r = await api.post(f"/api/approvals/{pending[0]['id']}/decision", headers=h, json={"approve": True})
+        assert r.status_code == 200
+        assert await s.next() == ("pending", [])
+        assert (await wait_run(api, h, run_id))["status"] == "succeeded"
+    finally:
+        await s.close()

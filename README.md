@@ -193,8 +193,10 @@ app = svc.app        # uvicorn mymodule:app
 
    **Human approval**: the built-in *Approval* node pauses the run until a person decides. Give
    it a title (a template, say `Pay {{ params.vendor }}?`), details and data to review; its
-   outputs are `approved`, `decision`, `by`, `comment` and `data`. Requests wait in
-   **Approvals** (with a count in the navigation) and on the run page; MCP clients see them as
+   outputs are `approved`, `decision`, `by`, `comment` and `data`. Approvers are notified in
+   the app as requests arrive (a toast, the **bell** with its count and a panel to approve or
+   reject at once, the count in the tab title); requests also wait in **Approvals** (the bell's
+   *All approvals*) and on the run page; MCP clients see them as
    `list_approvals` and `decide_approval`. Settings: who may decide (e-mails; empty: any editor
    or admin), expiry (72 h; then *on expiry*: reject or approve), *on reject* (skip what
    follows, continue with `approved` false, or fail the run), editable data, and a notify URL
@@ -305,6 +307,7 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 | `POST /api/mcp` (MCP server: instances offered as tools, plus `get_run`) | editor+ to call |
 | `POST /api/tools/call` (agent nodes call their tools; tool token from `context.tools`) | tool token |
 | `GET /api/approvals` (`?status=pending\|decided\|all`, `run_id`, `mine`), `GET /api/approvals/{id}` | viewer+ |
+| `GET /api/approvals/events` (SSE: `pending`, the requests you may decide, again on every change) | viewer+ |
 | `POST /api/approvals/{id}/decision` (`{approve, comment?, data?}`; the run goes on) | approvers: editor+ |
 | `GET /api/runs/{id}/events` (SSE: `snapshot`, then `run`, `node`, `logs` changes, `end`) | viewer+ |
 | `POST /api/runs/{id}/cancel` | who started it, workflow owner, admin |

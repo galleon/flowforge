@@ -130,11 +130,14 @@ async def run_finished(run_id: str, result: dict, params: dict, output_exprs: di
                 nr.finished_at = nr.finished_at or now()
         run.usage = usage_mod.summarize(e for nr in rows for e in (nr.usage or []))
         # Requests nobody answered before the run ended (cancelled, or another branch failed).
-        await s.execute(update(Approval).where(Approval.run_id == run.id, Approval.status == "pending").values(
-            status="cancelled", decided_at=now()))
+        withdrawn = await s.execute(update(Approval).where(
+            Approval.run_id == run.id, Approval.status == "pending").values(status="cancelled", decided_at=now()))
         await events.notify(s, run_id)
+        if withdrawn.rowcount:
+            await events.notify(s, events.APPROVALS)
         await s.commit()
     events.publish(run_id)
+    events.publish(events.APPROVALS)
     return outputs
 
 
@@ -642,6 +645,7 @@ async def approval_open(run_id: str, node: dict, context: dict, item: int | None
             status="waiting", attempt=activity.info().attempt, inputs=invocation.strip_urls(inputs),
             started_at=now(), message=f"waiting for approval ({who})"))
         await events.notify(s, run_id)
+        await events.notify(s, events.APPROVALS)
         await s.commit()
         await s.refresh(a)
         exp = a.expires_at
@@ -651,6 +655,7 @@ async def approval_open(run_id: str, node: dict, context: dict, item: int | None
                "wait_s": max((exp - now()).total_seconds(), 0.0) if exp else None}
         note = _notification(a, run_id) if created and cfg.get("notify_url") else None
     events.publish(run_id)
+    events.publish(events.APPROVALS)
     if note:
         await _notify(cfg["notify_url"], note)
     return out
@@ -707,8 +712,10 @@ async def approval_close(run_id: str, node_id: str, item: int | None, approval_i
         await s.execute(update(NodeRun).where(*_row(run_id, node_id, key)).values(
             status=outcome, outputs=outputs, message=message, progress=1.0, error=error, finished_at=now()))
         await events.notify(s, run_id)
+        await events.notify(s, events.APPROVALS)  # (an expiry closes a request too)
         await s.commit()
     events.publish(run_id)
+    events.publish(events.APPROVALS)
     return {"outputs": outputs, "outcome": outcome, "message": message}
 
 

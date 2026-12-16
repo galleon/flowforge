@@ -126,28 +126,45 @@ export function Dialog(props: {
 }
 
 // ------------------------------------------------------------------------- toasts
-interface Toast {
+export interface ToastOptions {
+  /** A button in the toast (it closes the toast too). */
+  action?: { label: string; onClick: () => void };
+  /** How long it stays, in ms (default: 3 s, errors 7 s). */
+  ms?: number;
+  /** A heading above the text. */
+  title?: string;
+}
+interface Toast extends ToastOptions {
   id: number;
   text: string;
   kind: "info" | "error";
 }
-const ToastCtx = createContext<(text: string, kind?: Toast["kind"]) => void>(() => {});
+type Push = (text: string, kind?: Toast["kind"], options?: ToastOptions) => void;
+const ToastCtx = createContext<Push>(() => {});
 export const useToast = () => useContext(ToastCtx);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const push = useCallback((text: string, kind: Toast["kind"] = "info") => {
+  const close = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
+  const push = useCallback<Push>((text, kind = "info", options = {}) => {
     const id = Math.random();
-    setToasts((t) => [...t, { id, text, kind }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === "error" ? 7000 : 3000);
-  }, []);
+    setToasts((t) => [...t, { id, text, kind, ...options }]);
+    setTimeout(() => close(id), options.ms ?? (kind === "error" ? 7000 : 3000));
+  }, [close]);
   return (
     <ToastCtx.Provider value={push}>
       {children}
       <div className="toast-wrap" role="status">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`}>
-            {t.text}
+          <div key={t.id} className={`toast ${t.kind} ${t.action || t.title ? "rich" : ""}`}>
+            {t.title && <strong className="toast-title">{t.title}</strong>}
+            <span>{t.text}</span>
+            {t.action && (
+              <div className="toast-actions">
+                <button className="small" onClick={() => { close(t.id); t.action!.onClick(); }}>{t.action.label}</button>
+                <button className="small ghost" onClick={() => close(t.id)}>Dismiss</button>
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -174,6 +191,7 @@ const PATHS: Record<string, string> = {
   history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2",
   check: "M5 12l5 5 9-10",
   inbox: "M4 13h4l2 3h4l2-3h4M4 13l2.5-8h11l2.5 8v6H4z",
+  bell: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 20.5a2 2 0 0 0 4 0",
   alert: "M12 8v5M12 16.5h.01M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6A2 2 0 0 0 22 18L13.7 3.9a2 2 0 0 0-3.4 0z",
   link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
   eye: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",

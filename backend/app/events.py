@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 CHANNEL = "flowforge_runs"
+APPROVALS = "approvals"  # topic: an approval request opened or closed (wakes the approval streams)
 log = logging.getLogger("flowforge.events")
 _waiters: dict[str, set[asyncio.Event]] = defaultdict(set)
 
