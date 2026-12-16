@@ -240,6 +240,33 @@ class Run(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class Approval(Base):
+    """A person's decision an approval node waits for (one per node, or per loop item)."""
+
+    __tablename__ = "approvals"
+    __table_args__ = (UniqueConstraint("run_id", "node_id", "item", name="uq_approval_node"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), index=True)
+    run: Mapped[Run] = relationship(lazy="joined")
+    node_id: Mapped[str] = mapped_column(String(64))
+    item: Mapped[int] = mapped_column(Integer, default=-1)
+    # pending, then approved | rejected | expired | cancelled (the run ended first)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    title: Mapped[str] = mapped_column(Text)
+    details: Mapped[str | None] = mapped_column(Text)
+    data: Mapped[dict | list | str | int | float | bool | None] = mapped_column(JSON)  # what the reviewer sees
+    editable: Mapped[bool] = mapped_column(default=False)  # the reviewer may change `data`
+    approvers: Mapped[list] = mapped_column(JSON, default=list)  # e-mails; empty: any editor or admin
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    decided_by: Mapped[str | None] = mapped_column(String(320))  # e-mail at the time, or "expiry"
+    comment: Mapped[str | None] = mapped_column(Text)
+    result_data: Mapped[dict | list | str | int | float | bool | None] = mapped_column(JSON)  # data as approved
+
+
 class NodeRun(Base):
     """The state of one node within a run (latest attempt).
 

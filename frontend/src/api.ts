@@ -154,7 +154,34 @@ export interface Version extends VersionSummary {
 }
 
 export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
-export type NodeStatus = "pending" | "running" | "retrying" | "succeeded" | "failed" | "skipped" | "cancelled";
+export type NodeStatus = "pending" | "running" | "retrying" | "waiting" | "succeeded" | "failed" | "skipped" | "cancelled";
+
+/** A request an approval node waits for. */
+export interface Approval {
+  id: string;
+  run_id: string;
+  workflow_id: string;
+  workflow_name: string;
+  workflow_title: string;
+  instance_name: string | null;
+  node_id: string;
+  item: number | null;
+  status: "pending" | "approved" | "rejected" | "expired" | "cancelled";
+  title: string;
+  details: string | null;
+  data: unknown;
+  editable: boolean;
+  /** Who may decide; empty: any editor or admin. */
+  approvers: string[];
+  can_decide: boolean;
+  requested_by: string | null;
+  created_at: string;
+  expires_at: string | null;
+  decided_at: string | null;
+  decided_by: string | null;
+  comment: string | null;
+  result_data: unknown;
+}
 
 /** Tokens and cost of model calls (a node or a run). */
 export interface UsageTotals {

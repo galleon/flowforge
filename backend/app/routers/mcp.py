@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import db as dbm
 from ..db import get_db
 from ..deps import ROLE_RANK, current_user
-from ..models import Instance, Role, Run, RunStatus, TERMINAL_RUN, User, WorkflowVersion
+from ..models import Approval, Instance, Role, Run, RunStatus, TERMINAL_RUN, User, WorkflowVersion
 from ..storage import StorageError, get_storage, safe_filename
 from .runs import launch, run_out
 
@@ -59,6 +59,28 @@ GET_RUN = {
     "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string", "description": "The run id"}},
                     "required": ["run_id"]},
     "annotations": {"readOnlyHint": True, "openWorldHint": False},
+}
+
+
+LIST_APPROVALS = {
+    "name": "list_approvals",
+    "title": "Flowforge approvals waiting for you",
+    "description": "Approval requests from Flowforge runs that are waiting for a decision you may take: what to "
+                   "approve, details, the data, and until when. Decide with decide_approval.",
+    "inputSchema": {"type": "object", "properties": {}},
+    "annotations": {"readOnlyHint": True, "openWorldHint": False},
+}
+DECIDE_APPROVAL = {
+    "name": "decide_approval",
+    "title": "Approve or reject a Flowforge request",
+    "description": "Approve or reject an approval request (from list_approvals); the run waiting for it goes on. "
+                   "Only decide what the person you work for asked you to decide.",
+    "inputSchema": {"type": "object", "required": ["approval_id", "approve"], "properties": {
+        "approval_id": {"type": "string"},
+        "approve": {"type": "boolean", "description": "true: approve; false: reject"},
+        "comment": {"type": "string", "description": "Why, for the run's record"},
+        "data": {"description": "Only for requests marked editable: the data as approved, edited"}}},
+    "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
 }
 
 
@@ -204,7 +226,37 @@ async def _wait(run_id: uuid.UUID, base_url: str, wait: float) -> dict:
         await asyncio.sleep(0.5)
 
 
+async def _approvals_tool(db: AsyncSession, user: User, name: str, args: dict, base_url: str) -> dict:
+    from .approvals import _MISSING, list_approvals, out, record_decision
+
+    if name == "list_approvals":
+        rows = await list_approvals(status="pending", mine=True, db=db, user=user)
+        items = [{"approval_id": str(a.id), "title": a.title, "details": a.details, "data": a.data,
+                  "editable": a.editable, "workflow": a.workflow_title, "node": a.node_id,
+                  "requested_by": a.requested_by, "expires_at": a.expires_at.isoformat() if a.expires_at else None,
+                  "run_url": f"{base_url}/runs/{a.run_id}"} for a in rows]
+        return _result({"approvals": items, "count": len(items)})
+    try:
+        aid = uuid.UUID(str(args.get("approval_id")))
+    except ValueError:
+        raise RpcError(-32602, "approval_id is not an approval id") from None
+    if not isinstance(args.get("approve"), bool):
+        raise RpcError(-32602, "approve must be true or false")
+    a = await db.get(Approval, aid)
+    if a is None:
+        raise RpcError(-32602, "approval request not found")
+    try:
+        a = await record_decision(db, a, user, args["approve"], args.get("comment"),
+                                  args["data"] if "data" in args else _MISSING)
+    except HTTPException as e:
+        return _result({"status": "refused", "error": str(e.detail)}, True)
+    o = out(a, user)
+    return _result({"approval_id": str(o.id), "status": o.status, "run_url": f"{base_url}/runs/{o.run_id}"})
+
+
 async def call_tool(db: AsyncSession, user: User, name: str, args: dict, base_url: str) -> dict:
+    if name in ("list_approvals", "decide_approval"):
+        return await _approvals_tool(db, user, name, args, base_url)
     if name == "get_run":
         try:
             run_id = uuid.UUID(str(args.get("run_id")))
@@ -243,7 +295,7 @@ async def handle(db: AsyncSession, user: User, msg: dict, base_url: str) -> dict
             result = {}
         elif method == "tools/list":
             tools = [describe(n, i, g) for n, i, g in await _offered(db)] if _can_run(user) else []
-            result = {"tools": tools + [GET_RUN]}
+            result = {"tools": tools + [GET_RUN] + ([LIST_APPROVALS, DECIDE_APPROVAL] if _can_run(user) else [])}
         elif method == "tools/call":
             if not _can_run(user):
                 raise RpcError(-32600, "only editors and admins can run workflows")

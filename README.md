@@ -191,6 +191,15 @@ app = svc.app        # uvicorn mymodule:app
    lines appear as they happen. Click a node for its resolved inputs, outputs, logs and errors.
    **Runs** lists every run; a running one can be cancelled.
 
+   **Human approval**: the built-in *Approval* node pauses the run until a person decides. Give
+   it a title (a template, say `Pay {{ params.vendor }}?`), details and data to review; its
+   outputs are `approved`, `decision`, `by`, `comment` and `data`. Requests wait in
+   **Approvals** (with a count in the navigation) and on the run page; MCP clients see them as
+   `list_approvals` and `decide_approval`. Settings: who may decide (e-mails; empty: any editor
+   or admin), expiry (72 h; then *on expiry*: reject or approve), *on reject* (skip what
+   follows, continue with `approved` false, or fail the run), editable data, and a notify URL
+   (Slack or Teams incoming webhook, set as an instance secret).
+
 6. **Instances** keep the settings of a workflow you run often: a version (pinned, or always the
    latest), parameter values, per-node config overrides and **secrets**. The instance page lists
    what is missing (a required secret, say) and runs only once nothing is. Runs started from an
@@ -295,6 +304,8 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 | `GET/POST /api/me/tokens`, `DELETE /api/me/tokens/{id}` (personal API tokens `ffk_…`, usable as `Bearer` everywhere) | viewer+ |
 | `POST /api/mcp` (MCP server: instances offered as tools, plus `get_run`) | editor+ to call |
 | `POST /api/tools/call` (agent nodes call their tools; tool token from `context.tools`) | tool token |
+| `GET /api/approvals` (`?status=pending\|decided\|all`, `run_id`, `mine`), `GET /api/approvals/{id}` | viewer+ |
+| `POST /api/approvals/{id}/decision` (`{approve, comment?, data?}`; the run goes on) | approvers: editor+ |
 | `GET /api/runs/{id}/events` (SSE: `snapshot`, then `run`, `node`, `logs` changes, `end`) | viewer+ |
 | `POST /api/runs/{id}/cancel` | who started it, workflow owner, admin |
 | `GET /api/instances?workflow_id=`, `GET /api/instances/{id}` (secrets: names only) | viewer+ |
@@ -372,4 +383,6 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
      tools, files inline, personal API tokens; the `agent` node: Claude or a declared chat model
      (gemma4) calling registered services as tools through the platform (REST and MCP ones
      included), typed final answer, tools' tokens counted in the node's usage
-   - human approval
+   - ✅ human approval: the built-in Approval node pauses a run (durable Temporal wait, no worker
+     held) until an approver decides in Approvals, on the run page or over MCP; expiry, reject
+     policy, editable data, webhook notification

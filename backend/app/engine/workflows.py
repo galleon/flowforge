@@ -11,8 +11,8 @@ with workflow.unsafe.imports_passed_through():
     import jmespath
 
     from ..workflow import MAX_ITEMS
-    from .activities import (loop_finished, loop_items, loop_started, node_state, prepare_scheduled_run, run_finished,
-                             run_node, run_started)
+    from .activities import (approval_close, approval_open, loop_finished, loop_items, loop_started, node_state,
+                             prepare_scheduled_run, run_finished, run_node, run_started)
     from .scheduler import NodeFailed, NodeSkipped, RunCancelled, error_message, execute, stream_source
 
 DEFAULT_NODE_TIMEOUT = timedelta(hours=24)
@@ -32,6 +32,7 @@ class RunWorkflow:
         self.streams: dict[str, list] = {}  # stream node -> what it emitted so far
         self.seen: dict[str, set] = {}
         self.stream_end: dict[str, str] = {}  # stream node -> how it ended
+        self.decided: set[str] = set()  # approval requests someone decided
 
     @workflow.signal(name="flowforge.emitted")
     def emitted(self, node_id: str, batch: list[dict]) -> None:
@@ -43,6 +44,11 @@ class RunWorkflow:
                 continue
             seen.add(key)
             out.append(e.get("data"))
+
+    @workflow.signal(name="flowforge.decided")
+    def decision(self, approval_id: str) -> None:
+        """Someone approved or rejected this request (recorded in the database before the signal)."""
+        self.decided.add(approval_id)
 
     @workflow.run
     async def run(self, req: dict) -> dict:
@@ -56,7 +62,30 @@ class RunWorkflow:
         node_ids = {n["id"] for n in graph.get("nodes", [])}
         sources = {src for n in graph.get("nodes", []) if (src := stream_source(n.get("for_each"))) in node_ids}
 
+        async def approval(node: dict, context: dict, item: int | None):
+            """Wait for a person's decision (or the expiry), then record it. Returns the node's outputs."""
+            suffix = "" if item is None else f"-{item}"
+            req = await workflow.execute_activity(approval_open, args=[run_id, node, context, item],
+                                                  activity_id=f"approval-open-{node['id']}{suffix}", **BOOKKEEPING)
+            reason = "decided"
+            if req["status"] == "pending":
+                try:
+                    timeout = timedelta(seconds=req["wait_s"]) if req["wait_s"] is not None else None
+                    await workflow.wait_condition(lambda: req["id"] in self.decided, timeout=timeout)
+                except asyncio.TimeoutError:
+                    reason = "expired"
+            res = await workflow.execute_activity(
+                approval_close, args=[run_id, node["id"], item, req["id"], reason, req["on_expiry"], req["on_reject"]],
+                activity_id=f"approval-close-{node['id']}{suffix}", **BOOKKEEPING)
+            if res["outcome"] == "skipped":
+                raise NodeSkipped()
+            if res["outcome"] == "failed":
+                raise NodeFailed(res["message"])
+            return res["outputs"]
+
         async def call(node: dict, context: dict, item: int | None = None):
+            if node.get("builtin") == "approval":
+                return await approval(node, context, item)
             emit = item is None and node["id"] in sources
             attempts = int(node.get("retries", 2)) + 1
             timeout = node.get("timeout_s")

@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     temporal_namespace: str = "default"
     temporal_task_queue: str = "flowforge"
 
+    # Where people open Flowforge (e.g. https://flowforge.example.com): links in approval notifications.
+    public_url: str = ""
     # The API as services reach it, to call back (agent nodes calling their tools).
     internal_api_url: str = "http://api:8000"
     # How long an agent node may call its tools, in seconds (the lifetime of its tool token).

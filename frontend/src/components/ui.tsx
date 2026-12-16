@@ -7,7 +7,8 @@ export function ModeBadge({ mode }: { mode: Mode }) {
 }
 
 const STATUS_CLASS: Record<string, string> = {
-  succeeded: "ok", failed: "err", cancelled: "warn", retrying: "warn", running: "accent", queued: "", pending: "", skipped: "",
+  succeeded: "ok", failed: "err", cancelled: "warn", retrying: "warn", running: "accent", waiting: "warn", queued: "",
+  approved: "ok", rejected: "err", expired: "warn", pending: "", skipped: "",
 };
 
 export function StatusBadge({ status, attempt }: { status: string; attempt?: number }) {
@@ -172,6 +173,7 @@ const PATHS: Record<string, string> = {
   upload: "M12 16V4M7 9l5-5 5 5M5 20h14",
   history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2",
   check: "M5 12l5 5 9-10",
+  inbox: "M4 13h4l2 3h4l2-3h4M4 13l2.5-8h11l2.5 8v6H4z",
   alert: "M12 8v5M12 16.5h.01M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6A2 2 0 0 0 22 18L13.7 3.9a2 2 0 0 0-3.4 0z",
   link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
   eye: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",

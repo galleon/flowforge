@@ -220,6 +220,7 @@ platform side.
 | `mcp` ✅ | `url` (streamable HTTP), `tool`, `prefix`, `structured`, fixed `headers`, bearer token | `describe` built from the tool's `inputSchema` (and `outputSchema`); `invoke` → `tools/call`. Always `sync`. Usually imported from the server (below). |
 | `grpc` | target, proto / reflection, method | Unary → `sync`, server-streaming → `stream`. |
 | `python` | code written in the UI, requirements | Runs as a `docker` service in an ephemeral sandbox, **network disabled by default**. |
+| `builtin` ✅ | none (platform-owned) | Nodes the engine runs itself, registered at start-up: `approval` (a person approves or rejects; the run waits for the decision). Cannot be registered, edited or removed. |
 
 ### `rest`: importing an OpenAPI document
 

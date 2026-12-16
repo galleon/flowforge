@@ -5,7 +5,9 @@ import "@xyflow/react/dist/style.css";
 import "./styles.css";
 import { AuthProvider, atLeast, useAuth } from "./auth";
 import { Icon, ToastProvider } from "./components/ui";
+import { usePendingCount } from "./lib/approvals";
 import { Account } from "./pages/Account";
+import { Approvals } from "./pages/Approvals";
 import { Login } from "./pages/Login";
 import { Models } from "./pages/Models";
 import { Overview } from "./pages/Overview";
@@ -22,6 +24,7 @@ import { Workflows } from "./pages/Workflows";
 function Shell() {
   const { user, ready, logout } = useAuth();
   const location = useLocation();
+  const pending = usePendingCount(!!user && atLeast(user, "editor"));
   if (!ready) return null;
   if (!user) return <Navigate to="/login" state={{ from: location.pathname }} replace />;
   return (
@@ -35,6 +38,8 @@ function Shell() {
         <NavLink to="/workflows" className="nav-link"><Icon name="workflows" /> Workflows</NavLink>
         <NavLink to="/instances" className="nav-link"><Icon name="instances" /> Instances</NavLink>
         <NavLink to="/runs" className="nav-link"><Icon name="runs" /> Runs</NavLink>
+        <NavLink to="/approvals" className="nav-link"><Icon name="inbox" /> Approvals
+          {pending > 0 && <span className="nav-count" aria-label={`${pending} waiting for you`}>{pending}</span>}</NavLink>
         <NavLink to="/models" className="nav-link"><Icon name="sliders" /> Models</NavLink>
         {atLeast(user, "admin") && <NavLink to="/users" className="nav-link"><Icon name="users" /> Users</NavLink>}
         <div className="sidebar-foot">
@@ -60,7 +65,9 @@ const router = createBrowserRouter([
   {
     element: <Shell />,
     children: [
-      { index: true, element: <Navigate to="/services" replace /> },
+      { index: true, element: <Navigate to="/overview" replace /> },
+      { path: "/approvals", element: <Approvals /> },
+      { path: "/approvals/:id", element: <Approvals /> },
       { path: "/overview", element: <Overview /> },
       { path: "/services", element: <Services /> },
       { path: "/services/:id", element: <ServiceDetail /> },

@@ -44,7 +44,7 @@ async def test_instances_as_mcp_tools(api, engine, s3):
         "Authorization": f"Bearer {tok['token']}"})).status_code == 200  # the whole API takes it
 
     async with mcp_session(api, tok["token"]) as s:
-        assert [t.name for t in (await s.list_tools()).tools] == ["get_run"]  # nothing offered yet
+        assert [t.name for t in (await s.list_tools()).tools] == ["get_run", "list_approvals", "decide_approval"]  # no run tool yet
     r = await api.put(f"/api/instances/{inst['id']}", headers=h, json={"mcp_enabled": True})
     assert r.json()["mcp_enabled"] and r.json()["mcp_tool"] == "counter__prod"
 

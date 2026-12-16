@@ -193,6 +193,7 @@ Compose they both read `.env`.
 | `FLOWFORGE_TEMPORAL_NAMESPACE` | `default` | Temporal namespace. |
 | `FLOWFORGE_TEMPORAL_TASK_QUEUE` | `flowforge` | Temporal task queue shared by `api` and `worker`. Give each Flowforge installation its own queue if several use one Temporal cluster. |
 | `FLOWFORGE_MODEL_CHECK_INTERVAL_S` | `60` | How often the API checks the declared models, in seconds. |
+| `FLOWFORGE_PUBLIC_URL` | empty | Where people open Flowforge (`https://flowforge.example.com`): links in approval notifications. Read by the worker. |
 | `FLOWFORGE_INTERNAL_API_URL` | `http://api:8000` | The API as service containers reach it: agent nodes call their tools back there. |
 | `FLOWFORGE_AGENT_TOOLS_TTL_S` | `3600` | How long an agent node may call its tools (lifetime of its tool token), in seconds. |
 | `FLOWFORGE_MCP_WAIT_S` | `240` | How long an MCP tool call waits for its run before answering with the run id (`get_run` then gives the state). |
@@ -389,6 +390,22 @@ Costs are worked out by the worker when it records a call, with the prices of th
 
 A total shown with a `+` includes unpriced calls: it is a lower bound. Changing a price applies to
 the calls recorded afterwards; earlier runs keep their cost.
+
+### 6.5 Approvals
+
+The *Approval* node is built in: it is registered at start-up (adapter `builtin`, owned by the
+platform: it cannot be edited or removed). A run that reaches one waits in Temporal (a durable
+timer and a signal: no worker is held, restarts do not matter) until someone decides, the
+request expires, or the run is cancelled (the request is then withdrawn).
+
+- **Who decides**: the node's *approvers* (e-mail addresses of editors or admins), or any editor
+  or admin when it lists none. Admins can always decide. Viewers see the requests.
+- **Notifications**: requests show in *Approvals*, with a count in the navigation. A node's
+  *notify URL* (an instance secret: webhook URLs are credentials) receives
+  `{"text": …, "approval": {…}}` when a request opens; Slack and Teams incoming webhooks show
+  the text. Set `FLOWFORGE_PUBLIC_URL` so it carries a link to the request.
+- If the engine cannot be reached when someone decides, the decision is not recorded and they
+  are asked to try again.
 
 ## 7. Production checklist
 

@@ -1,8 +1,9 @@
 import { Background, Controls, MarkerType, ReactFlow, ReactFlowProvider, type Edge } from "@xyflow/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
-import { api, ApiError, readEvents, TERMINAL, type NodeRun, type Run, type Service, type StreamEvent, type Usage } from "../api";
+import { api, ApiError, readEvents, TERMINAL, type Approval, type NodeRun, type Run, type Service, type StreamEvent, type Usage } from "../api";
 import { atLeast, useAuth } from "../auth";
+import { ApprovalCard } from "../components/ApprovalCard";
 import { EditorContext } from "../components/editor/context";
 import { FlowNode, type FFNode } from "../components/editor/FlowNode";
 import { OutputFiles } from "../components/Files";
@@ -24,7 +25,7 @@ function patchUnit(nodes: NodeRun[], nodeId: string, item: number, f: (n: NodeRu
     return { ...n, items };
   });
 }
-const ORDER = ["failed", "running", "retrying", "cancelled", "succeeded", "pending", "skipped"];
+const ORDER = ["failed", "waiting", "running", "retrying", "cancelled", "succeeded", "pending", "skipped"];
 
 export function RunView() {
   return (
@@ -174,6 +175,7 @@ function RunPage() {
           <aside className="run-side" aria-label="Run details">
             {node ? <NodeDetails node={node} onBack={() => setSelected(null)} /> : (
               <>
+                <RunApprovals runId={run.id} waiting={run.nodes.filter((n) => n.status === "waiting").length} />
                 <section>
                   <h3>Nodes</h3>
                   <div className="node-list">
@@ -225,6 +227,30 @@ function RunPage() {
         </div>
       </div>
     </EditorContext.Provider>
+  );
+}
+
+/** The requests this run waits for, decidable right here. */
+function RunApprovals({ runId, waiting }: { runId: string; waiting: number }) {
+  const [list, setList] = useState<Approval[]>([]);
+  useEffect(() => {
+    if (!waiting) {
+      setList([]);
+      return;
+    }
+    let live = true;
+    api.get<Approval[]>(`/approvals?run_id=${runId}`).then((a) => live && setList(a)).catch(() => {});
+    return () => { live = false; };
+  }, [runId, waiting]);
+  if (!list.length) return null;
+  return (
+    <section className="run-approvals">
+      <h3>Waiting for approval</h3>
+      <div className="stack">
+        {list.map((a) => <ApprovalCard key={a.id} approval={a} showRun={false}
+          onChange={(x) => setList((l) => l.map((y) => (y.id === x.id ? x : y)))} />)}
+      </div>
+    </section>
   );
 }
 

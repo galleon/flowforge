@@ -81,6 +81,8 @@ async def get_service(db: AsyncSession, service_id: uuid.UUID) -> Service:
 
 
 def check_edit(user: User, s: Service) -> None:
+    if s.adapter == "builtin":
+        raise HTTPException(409, "built-in services come with the platform: they cannot be changed or removed")
     if not can_edit(user, s.owner_id):
         raise HTTPException(403, "only the owner or an admin can modify this service")
 
@@ -102,7 +104,7 @@ async def workflows_using(db: AsyncSession, service_id: uuid.UUID) -> list[str]:
 @router.get("/adapters")
 async def list_adapters(_: User = Depends(current_user)):
     """Available adapter kinds with the JSON Schema of their settings (drives the UI form)."""
-    return [{"kind": k, "config_schema": adapter_config_schema(k)} for k in adapter_kinds()]
+    return [{"kind": k, "config_schema": adapter_config_schema(k)} for k in adapter_kinds() if k != "builtin"]
 
 
 @router.get("", response_model=list[ServiceSummary])
@@ -130,6 +132,8 @@ async def read_service(service_id: uuid.UUID, db: AsyncSession = Depends(get_db)
 # ------------------------------------------------------------------------- registration
 @router.post("", response_model=ServiceOut, status_code=201)
 async def create_service(body: ServiceCreate, db: AsyncSession = Depends(get_db), user: User = Depends(require(Role.editor))):
+    if body.adapter == "builtin":
+        raise HTTPException(422, "built-in services come with the platform")
     adapter = make_adapter(body.adapter, body.adapter_config, body.manifest.model_dump() if body.manifest else None, body.auth_token)
     if body.manifest is not None:
         manifest = body.manifest
@@ -369,6 +373,8 @@ async def test_invoke(service_id: uuid.UUID, body: TestInvokeIn, db: AsyncSessio
                       user: User = Depends(require(Role.editor))):
     """Call a service once with the given inputs/config (validated against its schemas)."""
     s = await get_service(db, service_id)
+    if s.adapter == "builtin":
+        raise HTTPException(409, f"{s.title} is a built-in node: it runs inside a workflow only")
     errors = validate_instance(s.manifest.get("input_schema"), body.inputs)
     errors += [f"config.{e}" for e in validate_instance(s.manifest.get("config_schema"), body.config)]
     if errors:

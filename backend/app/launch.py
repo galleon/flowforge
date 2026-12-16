@@ -1,12 +1,13 @@
 """Turning "run this workflow with these settings" into a recorded run, for the API and for schedules."""
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import Instance, NodeRun, Run, RunStatus, Workflow, WorkflowVersion
+from .models import Instance, NodeRun, Run, RunStatus, Service, Workflow, WorkflowVersion
 from .settings_check import check_settings, merged_graph
 from .workflow import Graph
 
@@ -49,7 +50,15 @@ async def prepare(db: AsyncSession, w: Workflow, version: int | None, params: di
         raise RunRefused(422, {"code": code, "errors": [i.message for i in issues], "issues": [i.to_dict() for i in issues]})
     node_ids = [n.id for n in graph.nodes]
     used = {k: c for k, c in config.items() if k in node_ids and c}
-    return Prepared(version, merged_graph(graph, used).model_dump(mode="json"), used, node_ids)
+    engine_graph = merged_graph(graph, used).model_dump(mode="json")
+    # Built-in nodes (approval) are run by the engine itself: tell it which ones.
+    ids = {n.service_id for n in graph.nodes}
+    builtin = dict((await db.execute(select(Service.id, Service.name).where(
+        Service.id.in_(ids), Service.adapter == "builtin"))).all()) if ids else {}
+    for n in engine_graph["nodes"]:
+        if (name := builtin.get(uuid.UUID(str(n["service_id"])))):
+            n["builtin"] = name
+    return Prepared(version, engine_graph, used, node_ids)
 
 
 async def record(db: AsyncSession, w: Workflow, p: Prepared, params: dict, *, instance: Instance | None = None,

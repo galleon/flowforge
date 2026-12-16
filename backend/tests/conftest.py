@@ -31,6 +31,10 @@ async def api(tmp_path):
     db.configure(f"sqlite+aiosqlite:///{tmp_path}/test.db")
     await db.create_all()
     await bootstrap_admin()
+    from app.approvals import ensure_builtin_services
+
+    async with db.SessionLocal() as session:
+        await ensure_builtin_services(session)
 
     # Demo services served in-process; the native adapter reaches them through these mounts.
     adapter_http.MOUNTS.clear()

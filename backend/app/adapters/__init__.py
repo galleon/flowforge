@@ -1,4 +1,4 @@
-from . import mcp, native, rest  # noqa: F401  (registers the adapters)
+from . import builtin, mcp, native, rest  # noqa: F401  (registers the adapters)
 from .base import (
     Adapter,
     AdapterError,

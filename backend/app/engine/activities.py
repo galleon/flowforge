@@ -19,12 +19,14 @@ from sqlalchemy import select, update
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from .. import agent_tools, db, events, invocation, model_registry, templates
+from .. import agent_tools, approvals, db, events, invocation, model_registry, templates
 from .. import usage as usage_mod
 from ..models import AIModel
 from ..adapters import AdapterError
 from ..contract import node_output_schema, validate_instance
-from ..models import Instance, NodeCache, NodeRun, Run, RunStatus, Schedule, Service
+from ..models import Approval, Instance, NodeCache, NodeRun, Run, RunStatus, Schedule, Service
+from ..adapters.http import make_client
+from ..config import get_settings
 from ..security import decrypt_secret
 from ..routers.services import adapter_for
 from .scheduler import full_context, resolve_outputs
@@ -118,7 +120,7 @@ async def run_finished(run_id: str, result: dict, params: dict, output_exprs: di
         final = result.get("nodes") or {}
         rows = (await s.execute(select(NodeRun).where(NodeRun.run_id == run.id))).scalars().all()
         for nr in rows:
-            if nr.status not in ("pending", "running", "retrying"):
+            if nr.status not in ("pending", "running", "retrying", "waiting"):
                 continue
             state = final.get(nr.node_id)
             if nr.item >= 0:  # loop items that never ran or never finished
@@ -127,6 +129,9 @@ async def run_finished(run_id: str, result: dict, params: dict, output_exprs: di
                 nr.status = state
                 nr.finished_at = nr.finished_at or now()
         run.usage = usage_mod.summarize(e for nr in rows for e in (nr.usage or []))
+        # Requests nobody answered before the run ended (cancelled, or another branch failed).
+        await s.execute(update(Approval).where(Approval.run_id == run.id, Approval.status == "pending").values(
+            status="cancelled", decided_at=now()))
         await events.notify(s, run_id)
         await s.commit()
     events.publish(run_id)
@@ -602,4 +607,110 @@ async def _record_failure(run_id: str, node_id: str, err: ApplicationError, atte
                     error={**details, "attempt": attempt, "final": final}, finished_at=now() if final else None)
 
 
-ALL = [prepare_scheduled_run, run_started, run_finished, run_node, node_state, loop_started, loop_items, loop_finished]
+# ---------------------------------------------------------------------------- approvals
+@activity.defn(name="flowforge.approval_open")
+async def approval_open(run_id: str, node: dict, context: dict, item: int | None = None) -> dict:
+    """An approval node starts: record the request (once, even on a retry) and say how long to wait.
+
+    Returns {id, wait_s (None: no expiry), status, on_reject, on_expiry}; `status` is not "pending" when
+    the request was already decided (a retry after the decision)."""
+    node_id, key = node["id"], -1 if item is None else item
+    secrets = await _secrets(run_id, node_id)
+    cfg = approvals.settings({**(node.get("config") or {}), **secrets})
+    inputs = resolve_inputs(node, context)
+    errors = validate_instance(approvals.MANIFEST["input_schema"], inputs)
+    if errors:
+        message = "invalid inputs: " + "; ".join(errors)
+        await _set_node(run_id, node_id, key, inputs=invocation.strip_urls(inputs), status="failed", finished_at=now(),
+                        error={"code": "invalid_inputs", "message": message, "final": True})
+        raise _fail(message, "invalid_inputs", False)
+    created = False
+    async with db.SessionLocal() as s:
+        a = (await s.execute(select(Approval).where(Approval.run_id == uuid.UUID(run_id), Approval.node_id == node_id,
+                                                    Approval.item == key))).scalar_one_or_none()
+        if a is None:
+            hours = float(cfg["expires_after_h"] or 0)
+            a = Approval(run_id=uuid.UUID(run_id), node_id=node_id, item=key, status="pending",
+                         title=str(inputs.get("title") or "")[:2000], details=inputs.get("details"),
+                         data=invocation.strip_urls(inputs.get("data")), editable=bool(cfg["editable"]),
+                         approvers=cfg["approvers"], created_at=now(),
+                         expires_at=now() + timedelta(hours=hours) if hours > 0 else None)
+            s.add(a)
+            created = True
+        who = ", ".join(a.approvers) if a.approvers else "any editor or admin"
+        await s.execute(update(NodeRun).where(*_row(run_id, node_id, key)).values(
+            status="waiting", attempt=activity.info().attempt, inputs=invocation.strip_urls(inputs),
+            started_at=now(), message=f"waiting for approval ({who})"))
+        await events.notify(s, run_id)
+        await s.commit()
+        await s.refresh(a)
+        exp = a.expires_at
+        if exp is not None and exp.tzinfo is None:  # (SQLite gives naive datetimes back)
+            exp = exp.replace(tzinfo=timezone.utc)
+        out = {"id": str(a.id), "status": a.status, "on_reject": cfg["on_reject"], "on_expiry": cfg["on_expiry"],
+               "wait_s": max((exp - now()).total_seconds(), 0.0) if exp else None}
+        note = _notification(a, run_id) if created and cfg.get("notify_url") else None
+    events.publish(run_id)
+    if note:
+        await _notify(cfg["notify_url"], note)
+    return out
+
+
+def _notification(a: Approval, run_id: str) -> dict:
+    base = get_settings().public_url.rstrip("/")
+    link = f"{base}/approvals/{a.id}" if base else None
+    text = f"Approval needed: {a.title}" + (f"\n{link}" if link else "")
+    return {"text": text, "approval": {"id": str(a.id), "run_id": run_id, "node_id": a.node_id, "title": a.title,
+                                       "details": a.details, "approvers": a.approvers, "url": link,
+                                       "expires_at": a.expires_at.isoformat() if a.expires_at else None}}
+
+
+async def _notify(url: str, body: dict) -> None:
+    """Best effort: a notification that cannot be sent does not stop the request (it shows in Approvals)."""
+    try:
+        async with make_client("", timeout=10) as c:
+            r = await c.post(url, json=body)
+            if r.status_code >= 400:  # (the URL itself may be a secret: not logged)
+                activity.logger.warning("approval notification: the notify URL answered %s", r.status_code)
+    except Exception as e:  # noqa: BLE001
+        activity.logger.warning("approval notification failed: %s", type(e).__name__)
+
+
+@activity.defn(name="flowforge.approval_close")
+async def approval_close(run_id: str, node_id: str, item: int | None, approval_id: str, reason: str,
+                         on_expiry: str, on_reject: str) -> dict:
+    """Record the outcome on the node. `reason`: "decided" (a signal came) or "expired" (the timer ran out).
+
+    Returns {outputs, outcome: succeeded | skipped | failed, message}. A rejection skips the node (and so the
+    nodes after it), lets it succeed with approved false, or fails it, as on_reject says; a loop item is
+    never skipped on its own (skip counts as continue)."""
+    key = -1 if item is None else item
+    async with db.SessionLocal() as s:
+        if reason == "expired":
+            await approvals.expire(s, uuid.UUID(approval_id), on_expiry)
+            await s.commit()
+        a = await s.get(Approval, uuid.UUID(approval_id), populate_existing=True)
+        if a is None:
+            raise _fail("approval request not found", "approval_missing", False)
+        if a.status == "pending":  # the signal came before the decision was committed: try again shortly
+            raise ApplicationError("decision not recorded yet", type="approval_pending")
+        outputs = approvals.outputs(a, on_expiry)
+        message = {"approved": f"approved by {a.decided_by}", "rejected": f"rejected by {a.decided_by}",
+                   "expired": "expired: counted as " + ("approved" if outputs["approved"] else "rejected"),
+                   "cancelled": "cancelled"}.get(a.status, a.status)
+        if a.comment and a.status in ("approved", "rejected"):
+            message += f": {a.comment}"
+        outcome = "succeeded"
+        if not outputs["approved"]:
+            outcome = {"fail": "failed", "skip": "skipped" if key < 0 else "succeeded"}.get(on_reject, "succeeded")
+        error = {"code": "rejected", "message": message, "final": True} if outcome == "failed" else None
+        await s.execute(update(NodeRun).where(*_row(run_id, node_id, key)).values(
+            status=outcome, outputs=outputs, message=message, progress=1.0, error=error, finished_at=now()))
+        await events.notify(s, run_id)
+        await s.commit()
+    events.publish(run_id)
+    return {"outputs": outputs, "outcome": outcome, "message": message}
+
+
+ALL = [prepare_scheduled_run, run_started, run_finished, run_node, node_state, loop_started, loop_items, loop_finished,
+       approval_open, approval_close]
