@@ -66,13 +66,18 @@ async def test_a_finished_run_sends_a_snapshot_and_ends(api, engine):
 
 
 async def test_changes_are_pushed_as_they_happen(api):
-    """Writes made the way the worker makes them reach an open stream, logs included."""
+    """Writes made the way the worker makes them reach an open stream, logs included.
+
+    Each write waits for its events before the next one: a stream coalesces changes made close
+    together (by design), so writing on a timer would make what is sent depend on the machine."""
     import uuid
 
     from app import db
     from app.engine.activities import _set_node
     from app.events import publish as wake_streams
     from app.models import NodeRun, Run
+
+    from .test_approvals import Stream
 
     h = await login(api)
     (stats,) = await services(api, h, "text-stats")
@@ -82,29 +87,46 @@ async def test_changes_are_pushed_as_they_happen(api):
         s.add(Run(id=rid, workflow_id=uuid.UUID(wid), version=1, params={}, status="running"))
         s.add(NodeRun(run_id=rid, node_id="n", status="pending", attempt=0, warnings=[], logs=[]))
         await s.commit()
-    reader = asyncio.ensure_future(collect(api, h, rid))
-    await asyncio.sleep(0.3)
     r = str(rid)
-    await _set_node(r, "n", status="running", attempt=1, progress=0.25)
-    await asyncio.sleep(0.3)
-    await _set_node(r, "n", progress=0.5, logs=[{"level": "info", "message": "one"}], log_count=1)
-    await asyncio.sleep(0.3)
-    lines = [{"level": "info", "message": m} for m in ("one", "two", "three")]
-    await _set_node(r, "n", logs=lines, log_count=3)
-    await asyncio.sleep(0.3)
-    await _set_node(r, "n", logs=[{"level": "info", "message": "x"}], log_count=999)  # more than kept: gap
-    await asyncio.sleep(0.3)
-    async with db.SessionLocal() as s:
-        run = await s.get(Run, rid)
-        run.status, run.outputs = "succeeded", {"ok": True}
-        await s.commit()
-    wake_streams(r)
-    await _set_node(r, "n", status="succeeded", progress=1.0)
-    evs = await asyncio.wait_for(reader, 10)
+    stream = Stream(api._transport.app, f"/api/runs/{r}/events", h)
 
-    nodes = [(d["status"], d["progress"]) for e, d in evs if e == "node"]
-    assert nodes[:2] == [("running", 0.25), ("running", 0.5)] and nodes[-1] == ("succeeded", 1.0)
-    logs = [(d["reset"], [x["message"] for x in d["entries"]]) for e, d in evs if e == "logs"]
-    assert logs == [(False, ["one"]), (False, ["two", "three"]), (True, ["x"])]
-    assert evs[-1] == ("end", {"status": "succeeded"})
-    assert [d["outputs"] for e, d in evs if e == "run"][-1] == {"ok": True}
+    async def until(kind: str) -> list[tuple[str, dict]]:
+        """The events up to the first of this kind."""
+        got = []
+        while not got or got[-1][0] != kind:
+            got.append(await stream.next(10))
+        return got
+
+    def node(evs):
+        return [(d["status"], d["progress"]) for e, d in evs if e == "node"]
+
+    def logs(evs):
+        return [(d["reset"], [x["message"] for x in d["entries"]]) for e, d in evs if e == "logs"]
+
+    try:
+        assert (await stream.next(10))[0] == "snapshot"
+        await _set_node(r, "n", status="running", attempt=1, progress=0.25)
+        assert node(await until("node")) == [("running", 0.25)]
+        await _set_node(r, "n", progress=0.5, logs=[{"level": "info", "message": "one"}], log_count=1)
+        evs = await until("node")
+        assert logs(evs) == [(False, ["one"])] and node(evs) == [("running", 0.5)]
+        lines = [{"level": "info", "message": m} for m in ("one", "two", "three")]
+        await _set_node(r, "n", logs=lines, log_count=3)  # (the node's state has its log count: a node event too)
+        evs = await until("node")
+        assert logs(evs) == [(False, ["two", "three"])] and node(evs) == [("running", 0.5)]
+        await _set_node(r, "n", logs=[{"level": "info", "message": "x"}], log_count=999)  # more than kept: gap
+        evs = await until("node")
+        assert logs(evs) == [(True, ["x"])] and node(evs) == [("running", 0.5)]
+        # as the worker does: the node's last state, then the run's
+        await _set_node(r, "n", status="succeeded", progress=1.0)
+        async with db.SessionLocal() as s:
+            run = await s.get(Run, rid)
+            run.status, run.outputs = "succeeded", {"ok": True}
+            await s.commit()
+        wake_streams(r)
+        evs = await until("end")
+        assert node(evs) == [("succeeded", 1.0)]
+        assert [d["outputs"] for e, d in evs if e == "run"][-1] == {"ok": True}
+        assert evs[-1] == ("end", {"status": "succeeded"})
+    finally:
+        await stream.close()
