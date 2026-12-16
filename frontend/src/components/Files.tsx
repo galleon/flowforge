@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { artifactLink, uploadFile, type ArtifactRef, type JSONSchema } from "../api";
-import { contentType, findArtifacts } from "../lib/schema";
+import { contentType, findArtifacts, findValues, type ValueRef } from "../lib/schema";
 import { Icon } from "./ui";
 
 export function formatSize(n: number | undefined): string {
@@ -105,17 +105,51 @@ export function FileInput({ schema, value, onChange, disabled }: { schema: JSONS
   );
 }
 
-/** Every file inside a service's outputs, with previews. */
+/** A large value kept in the file store: its size, the start of it, and a link to all of it (JSON). */
+export function ValueChip({ value }: { value: ValueRef }) {
+  const [error, setError] = useState<string | null>(null);
+  const open = async () => {
+    setError(null);
+    try {
+      window.open(await artifactLink(value), "_blank", "noopener");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <div className="file-chip">
+      <div className="file-row">
+        <Icon name="file" />
+        <div className="file-meta">
+          <span className="file-name" title={value.preview}>{value.preview || value.type}</span>
+          <span className="faint small-text">{[value.type, formatSize(value.size)].filter(Boolean).join(" · ")}</span>
+        </div>
+        <button className="ghost small" onClick={open} title="Open the whole value (JSON)"><Icon name="download" size={14} /> Open</button>
+      </div>
+      {error && <span className="error-text small-text">{error}</span>}
+    </div>
+  );
+}
+
+/** Every file inside a service's outputs, with previews; and the large values kept apart. */
 export function OutputFiles({ outputs }: { outputs: unknown }) {
   const files = findArtifacts(outputs);
-  if (!files.length) return null;
+  const large = findValues(outputs);
+  if (!files.length && !large.length) return null;
   return (
     <div className="stack tight">
-      <strong className="small-text">Files</strong>
+      {files.length > 0 && <strong className="small-text">Files</strong>}
       {files.map(({ path, ref }) => (
         <div key={path} className="stack tight" style={{ gap: 3 }}>
           <code className="faint small-text">{path}</code>
           <ArtifactChip value={ref} preview />
+        </div>
+      ))}
+      {large.length > 0 && <strong className="small-text" title="Too large to keep in the run's engine: kept in the file store">Large values</strong>}
+      {large.map(({ path, ref }) => (
+        <div key={path} className="stack tight" style={{ gap: 3 }}>
+          <code className="faint small-text">{path}</code>
+          <ValueChip value={ref} />
         </div>
       ))}
     </div>

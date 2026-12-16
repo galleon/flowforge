@@ -18,6 +18,22 @@ export function isArtifactRef(v: unknown): v is { $artifact: string; filename?: 
   return !!v && typeof v === "object" && typeof (v as any).$artifact === "string";
 }
 
+/** A large value of a run, kept in the file store (see backend values.py): the run view shows this instead. */
+export interface ValueRef { $value: string; size?: number; type?: "string" | "array" | "object"; preview?: string }
+
+export function isValueRef(v: unknown): v is ValueRef {
+  return !!v && typeof v === "object" && typeof (v as any).$value === "string";
+}
+
+/** Every large value reference inside a value. */
+export function findValues(v: unknown, path = ""): { path: string; ref: ValueRef }[] {
+  if (isValueRef(v)) return [{ path, ref: v }];
+  if (isArtifactRef(v)) return [];
+  if (Array.isArray(v)) return v.flatMap((x, i) => findValues(x, `${path}[${i}]`));
+  if (v && typeof v === "object") return Object.entries(v).flatMap(([k, x]) => findValues(x, path ? `${path}.${k}` : k));
+  return [];
+}
+
 /** Every artifact reference inside a value. */
 export function findArtifacts(v: unknown, path = ""): { path: string; ref: any }[] {
   if (isArtifactRef(v)) return [{ path, ref: v }];

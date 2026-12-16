@@ -11,7 +11,7 @@ from temporalio.service import RPCError
 
 from ..config import get_settings
 from .. import db as database
-from .. import events
+from .. import events, values
 from .. import launch as launching
 from ..db import get_db
 from ..deps import current_user, require
@@ -90,10 +90,17 @@ async def launch(db: AsyncSession, user: User, w, version: int | None, params: d
         raise HTTPException(503, detail={"code": "engine_unavailable", "message": str(e)})
     run = await launching.record(db, w, prepared, params, instance=instance, created_by_id=user.id, trigger=trigger)
     try:
+        # The run keeps its parameters whole; the engine gets them within its limits (see values.py).
+        engine_params = await values.spill(params, str(run.id))
+    except values.LargeValueError as e:
+        run.status, run.error, run.finished_at = RunStatus.failed.value, {"message": str(e)}, datetime.now(timezone.utc)
+        await db.commit()
+        raise HTTPException(502, detail={"code": "storage_error", "message": str(e)})
+    try:
         # Secrets stay out of the engine (its history is readable): the worker fetches them itself.
         await client.start_workflow(
             "flowforge.run",
-            {"run_id": str(run.id), "graph": prepared.graph, "params": params},
+            {"run_id": str(run.id), "graph": prepared.graph, "params": engine_params},
             id=temporal_id(str(run.id)),
             task_queue=get_settings().temporal_task_queue,
         )

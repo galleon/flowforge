@@ -19,7 +19,7 @@ from sqlalchemy import select, update
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from .. import agent_tools, approvals, chat, db, events, invocation, model_registry, templates
+from .. import agent_tools, approvals, chat, db, events, invocation, model_registry, templates, values
 from .. import usage as usage_mod
 from ..models import AIModel
 from ..adapters import AdapterError
@@ -32,6 +32,27 @@ from ..routers.services import adapter_for
 from .scheduler import full_context, resolve_outputs
 
 MAX_LOGS = 200
+
+
+def _budget(node: dict) -> int:
+    """How large a node's outputs may stay in the engine (a loop item gets a share: the workflow says)."""
+    own = values.budget_bytes()
+    return min(own, values.budget_bytes(node["inline_kb"])) if node.get("inline_kb") else own
+
+
+async def _loaded(context: dict) -> dict:
+    """The context with the large values loaded back (activities work on real values)."""
+    try:
+        return await values.resolve_if_needed(context)
+    except values.LargeValueError as e:
+        raise _fail(str(e), "large_value", True) from e
+
+
+async def _spilled(data: Any, run_id: str, budget: int | None = None) -> Any:
+    try:
+        return await values.spill(data, run_id, budget)
+    except values.LargeValueError as e:
+        raise _fail(str(e), "large_value", True) from e
 FLUSH_EVERY_S = 0.5  # progress and logs reach live views at most this late
 
 
@@ -85,7 +106,7 @@ async def prepare_scheduled_run(schedule_id: str, engine_id: str) -> dict:
             return {"error": str(e)}
         run = existing or await launch.record(s, w, prepared, params, instance=inst, created_by_id=sched.owner_id,
                                               schedule_id=sched.id, engine_id=engine_id)
-        return {"run_id": str(run.id), "graph": prepared.graph, "params": params}
+        return {"run_id": str(run.id), "graph": prepared.graph, "params": await _spilled(params, str(run.id))}
 
 
 # ----------------------------------------------------------------------- run state
@@ -102,7 +123,8 @@ async def run_started(run_id: str) -> None:
 @activity.defn(name="flowforge.run_finished")
 async def run_finished(run_id: str, result: dict, params: dict, output_exprs: dict[str, str]) -> dict:
     """Record the final state; evaluate the workflow outputs. Returns them."""
-    outputs, out_errors = resolve_outputs(output_exprs, full_context(params, result.get("outputs") or {}), jmespath.search)
+    context = await _loaded(full_context(params, result.get("outputs") or {}))
+    outputs, out_errors = resolve_outputs(output_exprs, context, jmespath.search)
     status = result["status"]
     error = None
     if result.get("errors") or out_errors:
@@ -110,7 +132,7 @@ async def run_finished(run_id: str, result: dict, params: dict, output_exprs: di
     async with db.SessionLocal() as s:
         run = await s.get(Run, uuid.UUID(run_id))
         if run is None:
-            return outputs
+            return await _spilled(outputs, run_id)
         run.status = status
         run.outputs = invocation.strip_urls(outputs) if status == "succeeded" else (invocation.strip_urls(outputs) or None)
         run.error = error
@@ -141,7 +163,8 @@ async def run_finished(run_id: str, result: dict, params: dict, output_exprs: di
     events.publish(events.APPROVALS)
     if chat_topic:
         events.publish(chat_topic)
-    return outputs
+    # The run keeps its outputs whole (API, webhooks, chat); the engine gets them within its limits.
+    return await _spilled(outputs, run_id)
 
 
 # ------------------------------------------------------------------------ secrets
@@ -491,7 +514,8 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
             service_id, service_ref = service.id, f"{service.name}@{service.version}"
         secrets = await _secrets(run_id, node_id)
         models = await model_registry.resolve(manifest.get("config_schema"), {**(node.get("config") or {}), **secrets})
-        inputs = resolve_inputs(node, context)
+        inputs = resolve_inputs(node, await _loaded(context))
+        recorded = await _spilled(invocation.strip_urls(inputs), run_id)  # what the run view shows
         try:
             async with db.SessionLocal() as s:
                 tools = await agent_tools.for_call(s, manifest.get("config_schema"), {**(node.get("config") or {}), **secrets},
@@ -506,14 +530,15 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
 
         errors = validate_instance(manifest.get("input_schema"), inputs)
         if errors:
-            await _set_node(run_id, node_id, key, inputs=invocation.strip_urls(inputs))
+            await _set_node(run_id, node_id, key, inputs=recorded)
             raise _fail("invalid inputs: " + "; ".join(errors), "invalid_inputs", False)
         cache_key = None
         if node.get("cache"):
             cache_key = await _cache_key(service_ref, inputs, node.get("config") or {}, secrets, models)
             hit = await _cache_get(cache_key)
             if hit is not None:
-                await _set_node(run_id, node_id, key, status="succeeded", attempt=info.attempt, inputs=inputs,
+                hit = await _spilled(hit, run_id, _budget(node))
+                await _set_node(run_id, node_id, key, status="succeeded", attempt=info.attempt, inputs=recorded,
                                 outputs=hit, cached=True, warnings=[], error=None, progress=1.0,
                                 message="from cache", started_at=now(), finished_at=now())
                 return hit
@@ -522,7 +547,7 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
         except invocation.InvalidArtifact as e:
             raise _fail(str(e), "invalid_artifact", False) from e
 
-        await _set_node(run_id, node_id, key, status="running", attempt=info.attempt, inputs=inputs, error=None,
+        await _set_node(run_id, node_id, key, status="running", attempt=info.attempt, inputs=recorded, error=None,
                         started_at=now(), finished_at=None, progress=None, message=None)
         config = {**(node.get("config") or {}), **secrets}
         call_ctx = {"run_id": run_id, "node_id": node_id, "attempt": info.attempt, "artifacts": artifacts}
@@ -554,6 +579,7 @@ async def run_node(run_id: str, node: dict, context: dict, max_attempts: int, it
         warnings = validate_instance(node_output_schema(manifest.get("output_schema"), config), outputs)
         warnings += await invocation.check_outputs(outputs, inputs, artifacts.get("prefix"))
         await progress.flush(force=True)
+        outputs = await _spilled(outputs, run_id, _budget(node))
         if cache_key:
             await _cache_put(cache_key, service_id, outputs, node.get("cache_ttl_s"))
         await _set_node(run_id, node_id, key, status="succeeded", outputs=outputs, warnings=warnings, cached=False,
@@ -624,11 +650,11 @@ async def approval_open(run_id: str, node: dict, context: dict, item: int | None
     node_id, key = node["id"], -1 if item is None else item
     secrets = await _secrets(run_id, node_id)
     cfg = approvals.settings({**(node.get("config") or {}), **secrets})
-    inputs = resolve_inputs(node, context)
+    inputs = resolve_inputs(node, await _loaded(context))
     errors = validate_instance(approvals.MANIFEST["input_schema"], inputs)
     if errors:
         message = "invalid inputs: " + "; ".join(errors)
-        await _set_node(run_id, node_id, key, inputs=invocation.strip_urls(inputs), status="failed", finished_at=now(),
+        await _set_node(run_id, node_id, key, inputs=await _spilled(invocation.strip_urls(inputs), run_id), status="failed", finished_at=now(),
                         error={"code": "invalid_inputs", "message": message, "final": True})
         raise _fail(message, "invalid_inputs", False)
     created = False
@@ -646,7 +672,7 @@ async def approval_open(run_id: str, node: dict, context: dict, item: int | None
             created = True
         who = ", ".join(a.approvers) if a.approvers else "any editor or admin"
         await s.execute(update(NodeRun).where(*_row(run_id, node_id, key)).values(
-            status="waiting", attempt=activity.info().attempt, inputs=invocation.strip_urls(inputs),
+            status="waiting", attempt=activity.info().attempt, inputs=await _spilled(invocation.strip_urls(inputs), run_id),
             started_at=now(), message=f"waiting for approval ({who})"))
         await events.notify(s, run_id)
         await events.notify(s, events.APPROVALS)
@@ -703,7 +729,7 @@ async def approval_close(run_id: str, node_id: str, item: int | None, approval_i
             raise _fail("approval request not found", "approval_missing", False)
         if a.status == "pending":  # the signal came before the decision was committed: try again shortly
             raise ApplicationError("decision not recorded yet", type="approval_pending")
-        outputs = approvals.outputs(a, on_expiry)
+        outputs = await _spilled(approvals.outputs(a, on_expiry), run_id)
         message = {"approved": f"approved by {a.decided_by}", "rejected": f"rejected by {a.decided_by}",
                    "expired": "expired: counted as " + ("approved" if outputs["approved"] else "rejected"),
                    "cancelled": "cancelled"}.get(a.status, a.status)
@@ -723,5 +749,15 @@ async def approval_close(run_id: str, node_id: str, item: int | None, approval_i
     return {"outputs": outputs, "outcome": outcome, "message": message}
 
 
-ALL = [prepare_scheduled_run, run_started, run_finished, run_node, node_state, loop_started, loop_items, loop_finished,
+@activity.defn(name="flowforge.load_items")
+async def load_items(run_id: str, ref: dict, budget_kb: float) -> Any:
+    """A loop over a list that was moved to the file store: the list, each item within the budget."""
+    items = await _loaded(ref)
+    if not isinstance(items, list):
+        return items
+    budget = values.budget_bytes(budget_kb)
+    return [await _spilled(x, run_id, budget) for x in items]
+
+
+ALL = [load_items, prepare_scheduled_run, run_started, run_finished, run_node, node_state, loop_started, loop_items, loop_finished,
        approval_open, approval_close]

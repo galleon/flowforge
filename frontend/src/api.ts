@@ -573,8 +573,8 @@ export function uploadFile(file: File, onProgress?: (fraction: number) => void, 
   });
 }
 
-/** A short-lived URL to show or download an artifact. */
-export async function artifactLink(ref: ArtifactRef): Promise<string> {
+/** A short-lived URL to show or download an artifact (or a run's large value, as JSON). */
+export async function artifactLink(ref: ArtifactRef | { $value: string }): Promise<string> {
   return (await api.post<{ url: string }>("/artifacts/link", { ref })).url;
 }
 
