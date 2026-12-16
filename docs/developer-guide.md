@@ -12,19 +12,19 @@ so that any kind of service (REST API, container, MCP tool, gRPC, Python code) p
 
 ## Architecture
 
-```
-            ┌──────────────── React UI ─────────────────┐
-            │  service catalogue · workflow editor · runs │
-            └───────────────────────┬────────────────────┘
-                                    │ REST + SSE
-┌───────────────────────────────────▼───────────────────────────────────┐
-│ Flowforge API (FastAPI)                                               │
-│  auth (JWT, roles) · service registry · workflows · instances · runs  │
-│  adapters: native ✅ · rest ✅ · mcp ✅ · docker · grpc · python (sandbox)│
-└──────┬───────────────────────────────┬────────────────────────────────┘
-       │ SQLAlchemy                     │ Temporal
-   PostgreSQL                     workers ─ call services via adapters ─▶ remote services
-                                                                         S3 API: SeaweedFS (files)
+```mermaid
+flowchart TB
+  ui["<b>React UI</b><br/>service catalogue · workflow editor · runs"]
+  api["<b>Flowforge API</b> (FastAPI)<br/>auth (JWT, roles) · service registry · workflows · instances · runs<br/>adapters: native, rest, mcp (done) · docker, grpc, python sandbox (planned)"]
+  db[("PostgreSQL")]
+  workers["<b>Temporal workers</b><br/>call services through the adapters"]
+  remote["remote services"]
+  s3[("SeaweedFS<br/>S3 API: files")]
+  ui -- "REST + SSE" --> api
+  api -- SQLAlchemy --> db
+  api -- Temporal --> workers
+  workers --> remote
+  api & workers -- files --> s3
 ```
 
 - **Service contract**: [`docs/service-contract.md`](service-contract.md). It covers the manifest

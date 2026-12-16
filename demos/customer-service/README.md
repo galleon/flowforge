@@ -15,19 +15,25 @@ Unknown senders get a reply asking for their order number; nothing is looked up 
 The same assistant also works as a **chat** for the website (section 6): a widget where a
 customer asks about an order and gets the answer at once, with the same tools and approvals.
 
-```
-            ┌──────────── Flowforge (DGX) ───────────────────────────────────────────────────┐
- message ──▶│ webhook ─▶ lookup ─┬─▶ agent ─────────▶ review ─────────▶ send                   │
- (JSON)     │           (orders  │   (gemma4; tools:  (a person edits   (odoo.post_message:    │
-            │            by      │    return, credit   and approves     the reply, e-mailed    │
-            │            e-mail) │    note, reschedule  the reply)      to the customer)       │
-            │                    │    wait for approval)                                       │
-            │                    └─▶ unknown (llm: who are you?)                               │
-            └───────┬────────────────────────────────────────────────┬──────────────────────────┘
-                    │ REST (bearer token)                             │ MCP (bearer token)
-        ┌───────────▼── DGX ─────────┐                 ┌──────────────▼── laptop ──────────────┐
-        │ cs-tools (this demo) ──────┼── XML-RPC ─────▶│ Odoo 19 (Sales, Inventory, Invoicing) │
-        └────────────────────────────┘                 └───────────────────────────────────────┘
+```mermaid
+flowchart LR
+  msg(["Customer message<br/>JSON on a webhook"])
+  subgraph FF["Flowforge (DGX)"]
+    lookup["<b>lookup</b><br/>orders by e-mail"]
+    agent["<b>agent</b> · gemma4<br/>return, credit note, reschedule:<br/>each waits for approval"]
+    review["<b>review</b><br/>a person edits<br/>and approves the reply"]
+    send["<b>send</b><br/>odoo.post_message"]
+    unknown["<b>unknown</b><br/>llm: who are you?"]
+  end
+  tools["<b>cs-tools</b><br/>this demo, on the DGX"]
+  odoo[("Odoo 19, laptop<br/>Sales, Inventory, Invoicing")]
+  msg --> lookup
+  lookup -- known --> agent --> review --> send
+  lookup -- unknown sender --> unknown
+  lookup -. "REST, bearer token" .-> tools
+  agent -.-> tools
+  tools -- "XML-RPC" --> odoo
+  send -. "MCP, bearer token" .-> odoo
 ```
 
 | Piece | What | Generic Flowforge feature |
