@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import access
 from .. import metrics as mx
 from ..db import get_db
 from ..deps import current_user
@@ -36,14 +37,17 @@ class MetricsQuery(BaseModel):
 
 
 @router.post("/metrics/query")
-async def run_query(q: MetricsQuery, db: AsyncSession = Depends(get_db), _: User = Depends(current_user)) -> dict:
+async def run_query(q: MetricsQuery, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    """Over the runs this user sees (access.py): every run for admins ("scope": "all"), else their own ("mine")."""
     if why := mx.check_group(q.metrics, q.group_by):
         raise HTTPException(422, why)
     try:
         window = mx.make_window(q.start, q.end, q.tz)
-        return await mx.query(db, metrics=q.metrics, group_by=q.group_by, by_day=q.by_day, window=window,
-                                   workflow_id=q.workflow_id, reference=q.reference_model, limit=q.limit,
-                                   compare=q.compare)
+        everyone = access.sees_all(user)
+        out = await mx.query(db, metrics=q.metrics, group_by=q.group_by, by_day=q.by_day, window=window,
+                             workflow_id=q.workflow_id, reference=q.reference_model, limit=q.limit,
+                             compare=q.compare, visible=None if everyone else await access.run_clause(db, user))
+        return {**out, "scope": "all" if everyone else "mine"}
     except ValueError as e:
         raise HTTPException(422, str(e)) from None
 

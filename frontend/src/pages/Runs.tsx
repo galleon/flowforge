@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, TERMINAL, type RunSummary, type WorkflowSummary } from "../api";
+import { atLeast, useAuth } from "../auth";
 import { duration, Empty, ErrorText, Icon, StatusBadge, timeAgo, UsageText, useLoad } from "../components/ui";
 
 export function Runs() {
@@ -8,10 +9,13 @@ export function Runs() {
   const [search, setSearch] = useSearchParams();
   const workflow = search.get("workflow") ?? "";
   const status = search.get("status") ?? "";
+  const { user } = useAuth();
+  const admin = atLeast(user, "admin");
+  const mine = admin && search.get("by") === "me";
   const workflows = useLoad(() => api.get<WorkflowSummary[]>("/workflows"), []);
   const { data, error, loading, reload } = useLoad(
-    () => api.get<RunSummary[]>(`/runs?${new URLSearchParams({ ...(workflow && { workflow_id: workflow }), ...(status && { status }), limit: "100" })}`),
-    [workflow, status],
+    () => api.get<RunSummary[]>(`/runs?${new URLSearchParams({ ...(workflow && { workflow_id: workflow }), ...(status && { status }), ...(mine && { mine: "true" }), limit: "100" })}`),
+    [workflow, status, mine],
   );
 
   // Refresh while something is still running.
@@ -34,7 +38,8 @@ export function Runs() {
       <div className="page-head">
         <div>
           <h1>Runs</h1>
-          <p>Executions of published workflow versions. Start one from a workflow's editor.</p>
+          <p>Executions of published workflow versions. Start one from a workflow's editor.{" "}
+            {admin ? "As an admin, you see every run." : "You see the runs you started, the runs of your instances and the ones you are asked to approve."}</p>
         </div>
       </div>
       <div className="toolbar">
@@ -46,6 +51,12 @@ export function Runs() {
           <option value="">Any status</option>
           {["queued", "running", "succeeded", "failed", "cancelled"].map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
+        {admin && (
+          <select value={mine ? "me" : ""} onChange={(e) => set("by", e.target.value)} aria-label="Started by">
+            <option value="">Started by anyone</option>
+            <option value="me">Started by me</option>
+          </select>
+        )}
       </div>
       <ErrorText error={error} />
       {!loading && data?.length === 0 ? (

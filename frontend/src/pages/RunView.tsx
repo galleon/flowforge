@@ -7,7 +7,7 @@ import { ApprovalCard } from "../components/ApprovalCard";
 import { EditorContext } from "../components/editor/context";
 import { FlowNode, type FFNode } from "../components/editor/FlowNode";
 import { OutputFiles } from "../components/Files";
-import { cost, duration, ErrorText, Icon, JsonView, StatusBadge, timeAgo, tokens, UsageText, useToast } from "../components/ui";
+import { cost, duration, Empty, ErrorText, Icon, JsonView, StatusBadge, timeAgo, tokens, UsageText, useToast } from "../components/ui";
 
 const nodeTypes = { service: FlowNode };
 
@@ -111,6 +111,15 @@ function RunPage() {
     };
   }), [run?.graph, state]);
 
+  if (error instanceof ApiError && error.status === 404) {
+    return (
+      <div className="page">
+        <Empty title="Run not found">
+          <span>It doesn't exist, or it isn't yours: you see the runs you started, the runs of your instances and the ones you are asked to approve. <Link to="/runs">All your runs</Link></span>
+        </Empty>
+      </div>
+    );
+  }
   if (error) return <div className="page"><ErrorText error={error} /></div>;
   if (!run) return null;
 

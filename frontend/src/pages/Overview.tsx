@@ -3,6 +3,7 @@ import {
   api, type Dashboard, type GroupKey, type MetricInfo, type MetricsCatalog, type MetricsQuery, type MetricsResult,
   type Widget, type WorkflowSummary,
 } from "../api";
+import { atLeast, useAuth } from "../auth";
 import { ChartTable, formatValue, Sparkline, TimeChart, type Series } from "../components/charts";
 import { Dialog, ErrorText, Icon, useLoad, useToast } from "../components/ui";
 
@@ -56,6 +57,7 @@ interface Scope {
 
 export function Overview() {
   const toast = useToast();
+  const { user } = useAuth();
   const { data: catalog, error: catError } = useLoad(() => api.get<MetricsCatalog>("/metrics/catalog"), []);
   const { data: workflows } = useLoad(() => api.get<WorkflowSummary[]>("/workflows"), []);
   const [dash, setDash] = useState<Dashboard>();
@@ -101,7 +103,7 @@ export function Overview() {
       <div className="page-head">
         <div>
           <h1>Overview</h1>
-          <p>Runs, tokens and costs across the platform{dash.is_default ? "" : " · your layout"}.</p>
+          <p>Runs, tokens and costs {atLeast(user, "admin") ? "across the platform" : "of your runs (yours, your instances' and the ones you approve)"}{dash.is_default ? "" : " · your layout"}.</p>
         </div>
         <div className="row">
           {editing && <button onClick={reset} disabled={dash.is_default}>Reset to default</button>}

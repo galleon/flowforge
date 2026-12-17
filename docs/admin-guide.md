@@ -269,9 +269,19 @@ The web app (`ui`) has no variables: it calls the API on its own origin, under `
 
 | Role | Can |
 |---|---|
-| `viewer` | Read services, workflows, instances and runs. |
+| `viewer` | Read services, workflows and instances, and the runs they can see (below). |
 | `editor` | Everything a viewer can, plus: register services, create workflows, instances and schedules, edit **their own**, and start runs. |
 | `admin` | Everything, on everyone's objects, plus: manage users and declare models. |
+
+**Runs and files are private.** A user sees a run when they started it (or own the schedule
+that did), own its instance (webhook runs, visitors' chat runs), may decide one of its pending
+approval requests, or decided one; a signed-in user's chat runs are theirs. Admins see every run. A run's files
+and large values follow the run; an upload is seen by whoever uploaded it and by whoever sees a
+run that was given it; a service test's files by whoever ran the test. Anyone else gets "not
+found". Inputs that name someone else's file are refused, so a file can't be shared by passing
+its reference along. The **Overview** counts the runs you see; on **Runs** and **Storage** an
+admin can switch between their own and everyone's. Uploads made before this was recorded show
+no owner and only admins see them.
 
 There is no self sign-up and no email: administrators create every account and give people
 their password. Passwords have at least 8 characters.

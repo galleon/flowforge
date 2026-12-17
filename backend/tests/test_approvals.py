@@ -59,8 +59,9 @@ async def test_approve_with_edited_data_by_a_named_approver(api, engine):
     mine = (await api.get("/api/approvals?mine=true", headers=editor)).json()
     assert [a["id"] for a in mine] == [req["id"]]
     assert (await api.get("/api/approvals?mine=true", headers=other)).json() == []
-    seen = (await api.get(f"/api/approvals/{req['id']}", headers=viewer)).json()
-    assert seen["can_decide"] is False
+    # a viewer neither decides nor sees the run: the request is not found for them (see access.py)
+    assert (await api.get(f"/api/approvals/{req['id']}", headers=viewer)).status_code == 404
+    assert (await api.get(f"/api/approvals/{req['id']}", headers=editor)).json()["can_decide"] is True
     url = f"/api/approvals/{req['id']}/decision"
     assert (await api.post(url, headers=viewer, json={"approve": True})).status_code == 403
     assert (await api.post(url, headers=other, json={"approve": True})).status_code == 403

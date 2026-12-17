@@ -68,6 +68,11 @@ flowchart TB
   with `for_each: nodes.<id>.stream` starts as soon as `<id>` starts and runs one item per chunk
   as chunks arrive; it finishes when `<id>` has finished and every item is done. No extra
   broker: the history of the run holds the chunks (at most 1000 per run and consumer).
+- **Who sees what** (`backend/app/access.py`): runs and their files are their owner's (who
+  started the run, the instance's owner, who must decide or decided one of its requests; admins
+  see all). Every endpoint that reads runs, approvals, metrics or files goes through it, and inputs naming a file
+  the caller may not open are refused (`invalid_artifact`). Uploads are recorded in `uploads`;
+  a service test's files live under `runs/test-<user>-…`.
 - **Storage page** (`backend/app/routers/storage.py`, editors): what the file store holds, by
   area (uploads, files runs made, large values) and by run, with **Open**; and the vector
   collections, through the `rag-collections`, `rag-documents` and `rag-search` services when

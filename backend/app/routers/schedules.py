@@ -14,6 +14,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import can_edit, current_user, require
 from ..engine.client import EngineUnavailable, get_client
+from .. import access
 from ..models import Instance, Role, Run, Schedule, User
 from ..schemas import RunSummary, ScheduleIn, ScheduleOut, ScheduleUpdate
 from .runs import summary
@@ -66,7 +67,8 @@ async def _out(db: AsyncSession, s: Schedule, user: User, with_engine: bool = Tr
             next_runs = [] if s.paused else list(desc.info.next_action_times[:5])
         except (EngineUnavailable, RPCError) as e:
             engine_error = str(e)
-    last = (await db.execute(select(Run).where(Run.schedule_id == s.id).order_by(Run.created_at.desc()).limit(1))).scalar_one_or_none()
+    last = (await db.execute(select(Run).where(Run.schedule_id == s.id, await access.run_clause(db, user))
+                             .order_by(Run.created_at.desc()).limit(1))).scalar_one_or_none()
     inst = s.instance
     return ScheduleOut(
         id=s.id, instance_id=inst.id, instance_name=inst.name, workflow_id=inst.workflow_id,

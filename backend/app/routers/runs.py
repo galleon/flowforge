@@ -11,7 +11,7 @@ from temporalio.service import RPCError
 
 from ..config import get_settings
 from .. import db as database
-from .. import events, values
+from .. import access, events, values
 from .. import launch as launching
 from ..db import get_db
 from ..deps import current_user, require
@@ -116,14 +116,18 @@ async def launch(db: AsyncSession, user: User, w, version: int | None, params: d
 async def start_run(workflow_id: uuid.UUID, body: RunCreate, db: AsyncSession = Depends(get_db),
                     user: User = Depends(require(Role.editor))):
     """Run a published version of a workflow with the given parameters (no instance settings)."""
+    await access.check_files(db, user, body.params)
     return await launch(db, user, await get_workflow(db, workflow_id), body.version, body.params)
 
 
 @router.get("/runs", response_model=list[RunSummary])
 async def list_runs(workflow_id: uuid.UUID | None = None, status: str | None = None,
-                    instance_id: uuid.UUID | None = None, limit: int = 50,
-                    db: AsyncSession = Depends(get_db), _: User = Depends(current_user)):
-    stmt = select(Run).order_by(Run.created_at.desc()).limit(min(max(limit, 1), 200))
+                    instance_id: uuid.UUID | None = None, limit: int = 50, mine: bool = False,
+                    db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """The runs this user sees (see access.py), newest first. mine: only the ones they started."""
+    stmt = select(Run).where(await access.run_clause(db, user)).order_by(Run.created_at.desc()).limit(min(max(limit, 1), 200))
+    if mine:
+        stmt = stmt.where(Run.created_by_id == user.id)
     if workflow_id:
         stmt = stmt.where(Run.workflow_id == workflow_id)
     if status:
@@ -134,14 +138,14 @@ async def list_runs(workflow_id: uuid.UUID | None = None, status: str | None = N
 
 
 @router.get("/runs/{run_id}", response_model=RunOut)
-async def read_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db), _: User = Depends(current_user)):
-    return await run_out(db, await get_run(db, run_id))
+async def read_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    return await run_out(db, await access.visible_run(db, user, run_id))
 
 
 @router.post("/runs/{run_id}/cancel", response_model=RunSummary)
 async def cancel_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require(Role.editor))):
     """Ask the engine to cancel a run: running service jobs are cancelled too."""
-    r = await get_run(db, run_id)
+    r = await access.visible_run(db, user, run_id)
     if user.role != Role.admin and r.created_by_id != user.id and r.workflow.owner_id != user.id:
         raise HTTPException(403, "only who started the run, the workflow owner or an admin can cancel it")
     if RunStatus(r.status) in TERMINAL_RUN:
@@ -165,7 +169,7 @@ def _sse(event: str, data) -> str:
 
 @router.get("/runs/{run_id}/events")
 async def run_events(run_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db),
-                     _: User = Depends(current_user)):
+                     user: User = Depends(current_user)):
     """Live view of a run (Server-Sent Events).
 
     `snapshot` (the whole run, as GET /runs/{id}) first, then only changes: `run` (run status,
@@ -174,7 +178,7 @@ async def run_events(run_id: uuid.UUID, request: Request, db: AsyncSession = Dep
     "replace", e.g. after the server dropped old lines).
     `end` once the run is over, then the stream closes. Reconnecting starts with a new snapshot.
     """
-    await get_run(db, run_id)
+    await access.visible_run(db, user, run_id)
     await db.close()  # the stream reads with short sessions of its own
 
     async def stream():

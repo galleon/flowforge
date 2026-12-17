@@ -133,7 +133,8 @@ async def _send(db: AsyncSession, conv: Conversation, content: str, detailed: bo
     await db.flush()
     conv_id, answer_id = conv.id, answer.id
     try:
-        run = await launch(db, inst.owner, inst.workflow, inst.version, chat.run_params(inst, graph, content, hist, conv),
+        # a signed-in user's runs are theirs; a visitor's belong to the instance's owner
+        run = await launch(db, conv.user or inst.owner, inst.workflow, inst.version, chat.run_params(inst, graph, content, hist, conv),
                            inst, trigger="chat")
     except HTTPException as e:
         answer = await db.get(ChatMessage, answer_id)

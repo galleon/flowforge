@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import access
 from .. import chat as chat_mod
 from ..db import get_db
 from ..deps import can_edit, current_user, require
@@ -80,6 +81,11 @@ def _clean(d: dict) -> dict:
 
 
 async def _save(db: AsyncSession, inst: Instance, user: User) -> InstanceOut:
+    try:
+        await access.check_files(db, user, inst.params)  # files in its settings: the editor's own
+    except HTTPException:
+        await db.rollback()
+        raise
     _, issues = await _issues(db, inst)
     hard = [i for i in issues if i.hard]
     if hard:
@@ -230,4 +236,5 @@ async def run_instance(instance_id: uuid.UUID, body: InstanceRunIn, db: AsyncSes
                        user: User = Depends(require(Role.editor))):
     """Run with the instance's settings; `params` given here override the saved ones."""
     inst = await _get(db, instance_id)
+    await access.check_files(db, user, body.params)
     return await launch(db, user, inst.workflow, inst.version, {**(inst.params or {}), **body.params}, inst)
