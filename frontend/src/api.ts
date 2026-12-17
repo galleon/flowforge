@@ -333,6 +333,11 @@ export interface Assistant {
   description: string;
   welcome: string;
   placeholder: string;
+  /** Files can be attached (the workflow declares `attachments`). */
+  accepts_files?: boolean;
+  /** MIME types, image/*, or .ext */
+  file_types?: string[];
+  max_file_mb?: number;
 }
 
 export interface ChatProgress {
@@ -348,6 +353,8 @@ export interface ChatMessage {
   created_at: string;
   finished_at: string | null;
   progress: ChatProgress | null;
+  /** User messages: the files sent with it. */
+  attachments?: ArtifactRef[];
   /** Signed-in users only: */
   run_id?: string | null;
   data?: Record<string, unknown> | null;
@@ -550,13 +557,16 @@ export interface ArtifactRef {
   size?: number;
 }
 
-/** Upload a file through the API (XHR for progress). Resolves to its artifact reference. */
-export function uploadFile(file: File, onProgress?: (fraction: number) => void, signal?: AbortSignal): Promise<ArtifactRef> {
+/** Upload a file through the API (XHR for progress). Resolves to its artifact reference. `path`: another
+ * upload endpoint (a conversation's files), with its own headers (a visitor's chat token). */
+export function uploadFile(file: File, onProgress?: (fraction: number) => void, signal?: AbortSignal,
+                           path = "/artifacts", extra?: Record<string, string>): Promise<ArtifactRef> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/artifacts");
+    xhr.open("POST", `/api${path}`);
     const t = getToken();
-    if (t) xhr.setRequestHeader("Authorization", `Bearer ${t}`);
+    if (t && !extra) xhr.setRequestHeader("Authorization", `Bearer ${t}`);
+    for (const [k, v] of Object.entries(extra ?? {})) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
     xhr.onload = () => {
       const data = safeJson(xhr.responseText) as any;

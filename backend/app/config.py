@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     # history takes at most ~2 MB per value, and the context of every later node carries them).
     inline_value_kb: float = 64
 
+    # Files people attach in a chat (assistants whose workflow declares `attachments`): largest file,
+    # and the types accepted (MIME types, `image/*`, or extensions).
+    chat_max_file_mb: int = 20
+    chat_file_types: list[str] = ["image/*", "application/pdf", "text/plain", "text/csv", "text/markdown",
+                                  ".docx", ".xlsx", ".pptx"]
+
     # How long files and runs are kept (app/retention.py); 0 = forever. Days may be fractional.
     # Runs: deleted this long after they ended, with their files and large values.
     run_retention_days: float = 90

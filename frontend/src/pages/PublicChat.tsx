@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
-import { ApiError, type Assistant, type Conversation } from "../api";
-import { ChatView, useLiveConversation } from "../components/ChatView";
+import { ApiError, uploadFile, type ArtifactRef, type Assistant, type Conversation } from "../api";
+import { ChatView, useLiveConversation, type ChatFiles } from "../components/ChatView";
 import { Icon } from "../components/ui";
 
 /**
@@ -39,22 +39,44 @@ export function PublicChat() {
   const [live] = useLiveConversation(conv, saved && conv ? `/chat/${key}/conversations/${saved.id}/events` : null, hdrs);
 
   const forget = () => {
+    starting.current = null;
     write(store, null);
     setSaved(null);
     setConv(null);
   };
 
-  const send = async (text: string) => {
-    let s = saved;
-    if (!s) {
-      const started = await call<Conversation>("POST", `/chat/${key}/conversations`);
-      s = { id: started.id, token: started.token! };
+  // A new conversation is made on the first message or file (kept here until sent, so the view stays).
+  const starting = useRef<Promise<{ id: string; token: string }> | null>(null);
+  const ensure = async () => {
+    if (saved) return saved;
+    starting.current ??= call<Conversation>("POST", `/chat/${key}/conversations`).then((c) => {
+      const s = { id: c.id, token: c.token! };
       write(store, s);
-    }
-    const updated = await call<Conversation>("POST", `/chat/${key}/conversations/${s.id}/messages`, s.token, { content: text });
+      return s;
+    });
+    return starting.current;
+  };
+  const ensureRef = useRef(ensure);
+  ensureRef.current = ensure;
+
+  const send = async (text: string, attachments: ArtifactRef[]) => {
+    const s = await ensure();
+    const updated = await call<Conversation>("POST", `/chat/${key}/conversations/${s.id}/messages`, s.token, { content: text, attachments });
+    starting.current = null;
     setConv(updated);
     if (s !== saved) setSaved(s);
   };
+
+  const files = useMemo<ChatFiles>(() => ({
+    upload: async (file, onProgress) => {
+      const s = await ensureRef.current();
+      return uploadFile(file, onProgress, undefined, `/chat/${key}/conversations/${s.id}/files`, { "X-Chat-Token": s.token });
+    },
+    link: async (ref) => {
+      const s = await ensureRef.current();
+      return (await call<{ url: string }>("POST", `/chat/${key}/conversations/${s.id}/link`, s.token, { ref })).url;
+    },
+  }), [key]);
 
   const close = () => window.parent.postMessage({ type: "flowforge-chat:close" }, "*");
 
@@ -69,6 +91,7 @@ export function PublicChat() {
         assistant={assistant}
         conversation={live}
         onSend={send}
+        files={files}
         autoFocus={!embed}
         header={
           <div className="chat-head">

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { api, type Assistant, type Conversation, type ConversationSummary } from "../api";
-import { ChatView, useLiveConversation } from "../components/ChatView";
+import { api, uploadFile, type ArtifactRef, type Assistant, type Conversation, type ConversationSummary } from "../api";
+import { ChatView, useLiveConversation, type ChatFiles } from "../components/ChatView";
 import { Empty, ErrorText, Icon, timeAgo } from "../components/ui";
 import { atLeast, useAuth } from "../auth";
 
@@ -36,16 +36,35 @@ export function Chat() {
   const assistant: Assistant | undefined = live?.assistant
     ?? assistants?.find((a) => a.instance_id === chosen) ?? (!id && !chosen ? assistants?.[0] : undefined);
 
-  const send = async (text: string) => {
-    let c = live;
-    if (!c) {
-      c = await api.post<Conversation>("/conversations", { instance_id: assistant!.instance_id });
+  // A new conversation is made on the first message, or on the first file attached (kept here until sent).
+  const started = useRef<{ assistant: string; conv: Promise<Conversation> } | null>(null);
+  const current = useRef<string | null>(null);
+  current.current = live?.id ?? null;
+  const ensure = useCallback(async (): Promise<Conversation> => {
+    if (live) return live;
+    const aid = assistant!.instance_id;
+    if (started.current?.assistant !== aid) {
+      started.current = { assistant: aid, conv: api.post<Conversation>("/conversations", { instance_id: aid }) };
     }
-    const updated = await api.post<Conversation>(`/conversations/${c.id}/messages`, { content: text });
+    return started.current.conv;
+  }, [live, assistant]);
+
+  const send = async (text: string, attachments: ArtifactRef[]) => {
+    const c = await ensure();
+    const updated = await api.post<Conversation>(`/conversations/${c.id}/messages`, { content: text, attachments });
+    started.current = null;
     if (c.id !== id) navigate(`/chat/${c.id}`, { replace: !id });
     setConv(updated);
     loadHistory();
   };
+
+  const files = useMemo<ChatFiles>(() => ({
+    upload: async (file, onProgress) => uploadFile(file, onProgress, undefined, `/conversations/${(await ensure()).id}/files`),
+    link: async (ref) => {
+      const cid = current.current ?? (started.current && (await started.current.conv).id);
+      return (await api.post<{ url: string }>(`/conversations/${cid}/link`, { ref })).url;
+    },
+  }), [ensure]);
 
   const remove = async (cid: string) => {
     await api.del(`/conversations/${cid}`);
@@ -104,6 +123,7 @@ export function Chat() {
             assistant={assistant}
             conversation={live}
             onSend={send}
+            files={files}
             detailed
             runLinks={!!user && atLeast(user, "editor")}
             header={<div className="chat-head"><strong>{assistant.title}</strong>
