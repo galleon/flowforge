@@ -3,6 +3,7 @@
   python -m app.cli create-user EMAIL --role admin [--name "Full Name"] [--password …]
   python -m app.cli set-password EMAIL [--password …]
   python -m app.cli list-users
+  python -m app.cli clean-up [--dry-run] [--list]   (what the worker does on FLOWFORGE_CLEANUP_CRON)
 
 Without --password, the password is asked on the terminal (or read from FLOWFORGE_CLI_PASSWORD).
 These commands work even when no admin can sign in (forgotten password, last admin disabled).
@@ -62,6 +63,17 @@ async def list_users() -> str:
     return "\n".join(f"{u.email:40} {u.role.value:7} {'active' if u.is_active else 'disabled'}" for u in users)
 
 
+async def clean_up(dry_run: bool, listing: bool) -> str:
+    from . import retention
+
+    async with db.SessionLocal() as s:
+        rep = await retention.clean(s, dry_run=dry_run)
+    lines = [rep.summary()]
+    if listing:
+        lines += [f"  run {r}" for r in rep.runs] + [f"  {k}" for k in rep.uploads + rep.folders]
+    return "\n".join(lines + [f"  error: {e}" for e in rep.errors])
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="python -m app.cli", description="Flowforge administration")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -75,11 +87,16 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--password")
     sp.add_argument("--activate", action="store_true")
     sub.add_parser("list-users")
+    cu = sub.add_parser("clean-up", help="delete the runs and files past their time (see the admin guide)")
+    cu.add_argument("--dry-run", action="store_true", help="only say what would be removed")
+    cu.add_argument("--list", action="store_true", help="name each run and file")
     a = p.parse_args(argv)
     if a.cmd == "create-user":
         out = create_user(a.email, a.role, a.name, a.password)
     elif a.cmd == "set-password":
         out = set_password(a.email, a.password, a.activate)
+    elif a.cmd == "clean-up":
+        out = clean_up(a.dry_run, a.list)
     else:
         out = list_users()
 

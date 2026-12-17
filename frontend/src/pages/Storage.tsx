@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router";
 import { api, ApiError, artifactLink } from "../api";
 import { atLeast, useAuth } from "../auth";
 import { formatSize } from "../components/Files";
-import { Empty, ErrorText, Icon, StatusBadge, timeAgo, useLoad } from "../components/ui";
+import { Empty, ErrorText, Icon, StatusBadge, timeAgo, useLoad, useToast } from "../components/ui";
 
 // ------------------------------------------------------------------------------ types
 interface StoredFile {
@@ -17,6 +17,8 @@ interface StoredFile {
   modified: string;
   owner_email?: string | null;
   sources?: { name: string; kind: "upload" | "output"; ref: any }[];
+  removal?: string | null;
+  kept?: string | null;
 }
 interface RunFiles {
   run_id: string;
@@ -30,6 +32,8 @@ interface RunFiles {
   values: number;
   bytes: number;
   modified: string;
+  removal: string | null;
+  kept: string | null;
 }
 interface FilesOut {
   areas: Record<"uploads" | "outputs" | "values", { files: number; bytes: number }>;
@@ -37,6 +41,7 @@ interface FilesOut {
   uploads: StoredFile[];
   runs: RunFiles[];
   scope: "mine" | "all";
+  retention: { runs_days: number | null; uploads_days: number | null; tests_days: number | null; keep_collections: boolean };
 }
 interface Collection {
   name: string;
@@ -53,6 +58,39 @@ interface DocsOut { collection: string; total: number; documents: Doc[]; passage
 interface Hit { text: string; score: number; document: string; doc_id: string; chunk: number }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+const days = (d: number | null) => d === null ? "for good" : d < 1 ? plural(Math.round(d * 24), "hour") : plural(Math.round(d), "day");
+
+/** When the clean-up removes it: "in 12 days", or why it is kept. */
+function Removal({ removal, kept }: { removal?: string | null; kept?: string | null }) {
+  if (kept && (!removal || kept.startsWith("while"))) return <span className="faint small-text">{kept[0].toUpperCase() + kept.slice(1)}</span>;
+  if (!removal) return <span className="faint">—</span>;
+  const left = new Date(removal).getTime() - Date.now();
+  const text = left <= 0 ? "at the next clean-up" : left < 36e5 * 36 ? `in ${plural(Math.max(1, Math.round(left / 36e5)), "hour")}` : `in ${plural(Math.round(left / 864e5), "day")}`;
+  return <span className="muted small-text" title={new Date(removal).toLocaleString()}>{text}</span>;
+}
+
+/** Delete, after asking; reports in a toast. */
+function DeleteButton({ what, path, done }: { what: string; path: string; done: () => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button className="ghost small danger" disabled={busy} title={`Delete ${what}`} onClick={async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Delete ${what}? This cannot be undone.`)) return;
+      setBusy(true);
+      try {
+        const out = await api.del(path) as unknown as { bytes?: number; uploads?: string[] } | undefined;
+        const extra = out?.uploads?.length ? ` and ${plural(out.uploads.length, "upload")} only it used` : "";
+        toast(`Deleted ${what}${extra}${out?.bytes ? ` (${formatSize(out.bytes)})` : ""}`);
+        done();
+      } catch (err) {
+        toast((err as Error).message, "error");
+      } finally {
+        setBusy(false);
+      }
+    }}><Icon name="trash" size={14} /></button>
+  );
+}
 
 // ------------------------------------------------------------------------------- page
 export function Storage() {
@@ -123,6 +161,13 @@ function FilesTab() {
           <Area title="Large values" hint="Node values too large for the engine" a={data.areas.values} />
         </div>
       )}
+      {data && (
+        <p className="muted small-text">
+          Runs are kept {data.retention.runs_days === null ? "for good" : `${days(data.retention.runs_days)} after they end`}, with their files
+          {data.retention.keep_collections && " (longer while a collection they built exists)"}; uploads nothing uses, {days(data.retention.uploads_days)};
+          service test files, {days(data.retention.tests_days)}. Deleting a run deletes its files and the uploads only it used.
+        </p>
+      )}
       {data?.truncated && <p className="muted small-text">The store holds more objects than one listing reads: totals are partial.</p>}
       <div className="toolbar" style={{ marginBottom: 0 }}>
         {admin && (
@@ -142,7 +187,7 @@ function FilesTab() {
           <p className="panel-body muted">No run left files{f && " matching the filter"}.</p>
         ) : (
           <table>
-            <thead><tr><th>Workflow</th>{all && <th>Owner</th>}<th>Status</th><th>Started</th><th>Files</th><th>Large values</th><th>Size</th></tr></thead>
+            <thead><tr><th>Workflow</th>{all && <th>Owner</th>}<th>Status</th><th>Started</th><th>Files</th><th>Large values</th><th>Size</th><th>Removed</th><th /></tr></thead>
             <tbody>
               {runs.map((r) => (
                 <Fragment key={r.run_id}>
@@ -159,8 +204,17 @@ function FilesTab() {
                     <td>{r.files || <span className="faint">—</span>}</td>
                     <td>{r.values || <span className="faint">—</span>}</td>
                     <td className="muted">{formatSize(r.bytes)}</td>
+                    <td><Removal removal={r.removal} kept={r.kept} /></td>
+                    <td style={{ textAlign: "right" }}>
+                      {r.workflow_title ? (
+                        r.status && ["succeeded", "failed", "cancelled"].includes(r.status) &&
+                          <DeleteButton what={`this run of ${r.workflow_title}`} path={`/runs/${r.run_id}`} done={reload} />
+                      ) : (r.run_id.startsWith("test-") || admin) &&
+                        <DeleteButton what={r.run_id.startsWith("test-") ? "these service test files" : "the files of this deleted run"}
+                          path={`/storage/files?key=${encodeURIComponent(`runs/${r.run_id}/`)}`} done={reload} />}
+                    </td>
                   </tr>
-                  {open === r.run_id && <tr className="sub-row"><td colSpan={all ? 7 : 6}><RunFileList runId={r.run_id} /></td></tr>}
+                  {open === r.run_id && <tr className="sub-row"><td colSpan={all ? 9 : 8}><RunFileList runId={r.run_id} /></td></tr>}
                 </Fragment>
               ))}
             </tbody>
@@ -174,7 +228,7 @@ function FilesTab() {
           <p className="panel-body muted">No uploads{f && " matching the filter"}.</p>
         ) : (
           <table>
-            <thead><tr><th>File</th>{all && <th>Owner</th>}<th>Type</th><th>Size</th><th>Uploaded</th><th /></tr></thead>
+            <thead><tr><th>File</th>{all && <th>Owner</th>}<th>Type</th><th>Size</th><th>Uploaded</th><th>Removed</th><th /></tr></thead>
             <tbody>
               {uploads.map((u) => (
                 <tr key={u.key}>
@@ -183,7 +237,13 @@ function FilesTab() {
                   <td className="muted small-text"><span className="ellipsis" style={{ display: "inline-block", maxWidth: 180 }} title={u.content_type ?? ""}>{u.content_type ?? "—"}</span></td>
                   <td className="muted">{formatSize(u.size)}</td>
                   <td className="muted" title={u.modified}>{timeAgo(u.modified)}</td>
-                  <td style={{ textAlign: "right" }}><OpenButton value={u.ref} /></td>
+                  <td><Removal removal={u.removal} kept={u.kept} /></td>
+                  <td style={{ textAlign: "right" }}>
+                    <span className="row tight" style={{ justifyContent: "flex-end" }}>
+                      <OpenButton value={u.ref} />
+                      {!u.kept?.startsWith("used by") && <DeleteButton what={u.name} path={`/storage/files?key=${encodeURIComponent(u.key)}`} done={reload} />}
+                    </span>
+                  </td>
                 </tr>
               ))}
             </tbody>

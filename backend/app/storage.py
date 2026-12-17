@@ -143,6 +143,19 @@ class Storage:
 
         return await self._call(run)
 
+    async def delete(self, keys: list[str]) -> None:
+        """Delete objects (missing ones are fine)."""
+        def run():
+            for i in range(0, len(keys), 1000):
+                r = self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": [{"Key": k} for k in keys[i:i + 1000]],
+                                                                         "Quiet": True})
+                if r.get("Errors"):
+                    e = r["Errors"][0]
+                    raise StorageError(f"could not delete {e.get('Key')}: {e.get('Message')}")
+
+        if keys:
+            await self._call(run)
+
     async def open(self, key: str):
         r = await self._call(self.client.get_object, Bucket=self.bucket, Key=key)
         return r["Body"], ObjectInfo(size=r["ContentLength"], content_type=r.get("ContentType"))

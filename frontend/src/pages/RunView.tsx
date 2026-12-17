@@ -1,6 +1,6 @@
 import { Background, Controls, MarkerType, ReactFlow, ReactFlowProvider, type Edge } from "@xyflow/react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { api, ApiError, readEvents, TERMINAL, type Approval, type NodeRun, type Run, type Service, type StreamEvent, type Usage } from "../api";
 import { atLeast, useAuth } from "../auth";
 import { ApprovalCard } from "../components/ApprovalCard";
@@ -44,6 +44,7 @@ function RunPage() {
   const [services, setServices] = useState<Map<string, Service>>(new Map());
   const [selected, setSelected] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const navigate = useNavigate();
 
   // Live updates: a snapshot, then changes as they happen. If the stream cannot be opened (an old
   // proxy, say), poll instead; if it drops before the run is over, reconnect (new snapshot).
@@ -138,6 +139,17 @@ function RunPage() {
     }
   };
 
+  const remove = async () => {
+    if (!confirm("Delete this run, its files and large values, and the uploads only it used? This cannot be undone.")) return;
+    try {
+      const out = await api.del(`/runs/${run.id}`) as unknown as { uploads: string[] };
+      toast(`Run deleted${out?.uploads?.length ? `, with ${out.uploads.length} upload${out.uploads.length === 1 ? "" : "s"} only it used` : ""}`);
+      navigate("/runs");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
+  };
+
   return (
     <EditorContext.Provider value={{ services, issuesByNode: new Map(), readOnly: true, runState: state }}>
       <div className="editor">
@@ -159,6 +171,9 @@ function RunPage() {
           <span className="row small-text muted">{counts.map(([s, c]) => <span key={s}>{c} {s}</span>)}</span>
           {!done && atLeast(user, "editor") && (
             <button className="danger" onClick={cancel} disabled={cancelling}><Icon name="stop" /> {cancelling ? "Cancelling…" : "Cancel run"}</button>
+          )}
+          {done && atLeast(user, "editor") && (
+            <button className="ghost danger" onClick={remove} title="Delete the run and its files"><Icon name="trash" /> Delete</button>
           )}
         </div>
 

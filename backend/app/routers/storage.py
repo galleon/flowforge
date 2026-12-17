@@ -1,5 +1,5 @@
-"""What Flowforge keeps: the files in the file store, and the vector collections (through the
-RAG browsing services, when registered). Read-only, for editors."""
+"""What Flowforge keeps: the files in the file store (when each goes, deleting them: see
+app/retention.py), and the vector collections (through the RAG browsing services, when registered)."""
 import mimetypes
 import uuid
 from collections import defaultdict
@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import access, model_registry
+from .. import access, model_registry, retention
 from ..adapters import AdapterError
 from ..db import get_db
 from ..deps import require
@@ -53,6 +53,8 @@ class FileOut(BaseModel):
     owner_email: str | None = Field(None, description="Uploads: who gave it (unknown before it was recorded)")
     sources: list[Source] = Field(default_factory=list,
                                   description="The files its node (or loop item) was given: what it was made from")
+    removal: datetime | None = Field(None, description="Uploads: when the clean-up removes it (None: see `kept`)")
+    kept: str | None = Field(None, description="Why it has no removal date (used by a run, kept for good…)")
 
 
 class RunFiles(BaseModel):
@@ -67,6 +69,8 @@ class RunFiles(BaseModel):
     values: int = 0
     bytes: int = 0
     modified: datetime
+    removal: datetime | None = Field(None, description="When the clean-up removes the run and its files")
+    kept: str | None = Field(None, description="Why it has no removal date (running, a collection, kept for good)")
 
 
 class FilesOut(BaseModel):
@@ -75,6 +79,7 @@ class FilesOut(BaseModel):
     uploads: list[FileOut]
     runs: list[RunFiles]
     scope: str = Field(description="mine (the files of this user's runs and uploads) or all (admins)")
+    retention: dict = Field(description="The settings: runs, uploads and tests (days; None: forever), collections")
 
 
 def _file(st: Storage, o: dict) -> FileOut:
@@ -111,6 +116,8 @@ async def list_files(everyone: bool = False, st: Storage = Depends(storage), db:
     except StorageError as e:
         raise HTTPException(502, detail={"code": "storage_error", "message": str(e)})
 
+    pol = retention.Policy.current()
+    used = await retention.used_uploads(db, st)
     owners = {u.key: u.owner for u in (await db.scalars(select(Upload))).unique()}
     if not everyone:
         uploads = [o for o in uploads if (owner := owners.get(o["key"])) is not None and owner.id == user.id]
@@ -138,6 +145,13 @@ async def list_files(everyone: bool = False, st: Storage = Depends(storage), db:
         r.workflow_id, r.workflow_title, r.version = run.workflow_id, run.workflow.title, run.version
         r.status, r.created_at = run.status, run.created_at
         r.owner_email = run.created_by.email if run.created_by else None
+        r.removal = pol.run_removal(run)
+        if r.removal is None:
+            r.kept = "kept for good" if pol.runs is None else "running"
+    for rid, cols in (await retention.collection_kept(db, [u for k, r in by_run.items() if r.removal
+                                                           and (u := _run_uuid(k))])).items():
+        r = by_run[str(rid)]  # kept past its time while the collection exists
+        r.kept = f"while collection {', '.join(sorted(cols))} exists"
     for r in by_run.values():
         if (owner := access.test_owner(r.run_id)) is not None:
             if owner == user.id.hex:
@@ -146,6 +160,10 @@ async def list_files(everyone: bool = False, st: Storage = Depends(storage), db:
             elif everyone:
                 tester = await db.get(User, uuid.UUID(owner))
                 r.owner_email = tester.email if tester else None
+        if r.run_id.startswith("test-"):
+            r.removal, r.kept = (r.modified + pol.tests, None) if pol.tests else (None, "kept for good")
+        elif r.workflow_id is None and everyone and _run_uuid(r.run_id) and not r.status:
+            r.removal = r.modified + retention.ORPHAN_GRACE  # its run was deleted: at the next clean-up
     shown = [r for r in by_run.values() if everyone or r.run_id in known]
 
     areas = {"uploads": Area(files=len(uploads), bytes=sum(o["size"] for o in uploads)), "outputs": Area(), "values": Area()}
@@ -162,9 +180,18 @@ async def list_files(everyone: bool = False, st: Storage = Depends(storage), db:
         f = _file(st, o)
         owner = owners.get(o["key"])
         f.owner_email = owner.email if owner else None
+        if o["key"] in used:
+            f.kept = f"used by {used[o['key']]}"
+        elif pol.uploads:
+            f.removal = o["modified"] + pol.uploads
+        else:
+            f.kept = "kept for good"
         files.append(f)
+    days = lambda d: d.total_seconds() / 86400 if d else None  # noqa: E731
     return FilesOut(areas=areas, truncated=t1 or t2, uploads=files, scope="all" if everyone else "mine",
-                    runs=sorted(shown, key=lambda r: r.modified, reverse=True))
+                    runs=sorted(shown, key=lambda r: r.modified, reverse=True),
+                    retention={"runs_days": days(pol.runs), "uploads_days": days(pol.uploads),
+                               "tests_days": days(pol.tests), "keep_collections": pol.keep_collections})
 
 
 def _artifacts(v) -> list[dict]:
@@ -218,6 +245,49 @@ async def run_files(run_id: str, st: Storage = Depends(storage), db: AsyncSessio
             if f.node:
                 f.sources = sources.get(f.node, [])
     return sorted(files, key=lambda f: (f.kind == "value", f.node or "", f.name))
+
+
+class FileDeleted(BaseModel):
+    bytes: int
+
+
+@router.delete("/files", response_model=FileDeleted)
+async def delete_file(key: str = Query(..., description="An upload's key, or a service test's folder (runs/test-…/)"),
+                      st: Storage = Depends(storage), db: AsyncSession = Depends(get_db),
+                      user: User = Depends(require(Role.editor))):
+    """Delete an upload nothing uses (its owner or an admin), or a service test's files (the tester or
+    an admin). A run's files go with the run (DELETE /api/runs/{id})."""
+    parts = key.strip("/").split("/")
+    if ".." in parts or len(parts) < 2:
+        raise HTTPException(422, "not a file of the file store")
+    gone = HTTPException(404, "no such file, or not yours")
+    try:
+        if parts[0] == "uploads":
+            owner = await db.scalar(select(Upload.owner_id).where(Upload.key == key))
+            if not access.sees_all(user) and owner != user.id:
+                raise gone
+            if await st.head(key) is None:
+                raise gone
+            used = await retention.used_uploads(db, st)
+            if key in used:
+                raise HTTPException(409, detail={"code": "in_use", "message": f"used by {used[key]}: delete that first"})
+            return FileDeleted(bytes=await retention.delete_uploads(db, st, [key]))
+        if parts[0] == "runs":
+            folder = parts[1]
+            if (tester := access.test_owner(folder)) is not None or folder.startswith("test-"):
+                if not access.sees_all(user) and tester != user.id.hex:
+                    raise gone
+            elif (rid := _run_uuid(folder)) and await db.get(Run, rid) is not None:
+                raise HTTPException(409, detail={"code": "run_exists", "message": "a run's files go with the run: delete the run"})
+            elif not access.sees_all(user):
+                raise gone
+            freed = await retention.delete_prefixes(st, [f"runs/{folder}/"])
+            if not freed:
+                raise gone
+            return FileDeleted(bytes=freed)
+    except StorageError as e:
+        raise HTTPException(502, detail={"code": "storage_error", "message": str(e)})
+    raise HTTPException(422, "only uploads and service test files can be deleted here")
 
 
 # ----------------------------------------------------------------------------- collections

@@ -192,6 +192,11 @@ Compose they both read `.env`.
 | `FLOWFORGE_ARTIFACT_URL_TTL_S` | `3600` | How long the signed file URLs handed to services stay valid, in seconds. |
 | `FLOWFORGE_MAX_ARTIFACT_MB` | `1024` | Largest file accepted, from users and from services. The `ui` container's nginx also caps uploads at 1 GB (`client_max_body_size` in `frontend/nginx.conf`). |
 | `FLOWFORGE_INLINE_VALUE_KB` | `64` | Node outputs and run parameters larger than this go to the file store, the engine keeping a reference (its history takes at most ~2 MB per value). Needs file storage; without it, a run with a value over ~2 MB fails. |
+| `FLOWFORGE_RUN_RETENTION_DAYS` | `90` | Runs are deleted this long after they end, with their files and large values, and the uploads only they used (see 5.5). `0`: kept for good. |
+| `FLOWFORGE_UPLOAD_RETENTION_DAYS` | `30` | Uploads no run, instance or pending approval uses are deleted this long after the upload. `0`: kept for good. |
+| `FLOWFORGE_TEST_FILE_RETENTION_DAYS` | `7` | The files of service tests (Services page, *Test*). `0`: kept for good. |
+| `FLOWFORGE_KEEP_COLLECTION_FILES` | `true` | Keep a run that added documents to a vector collection, past its time, while that collection exists, so it can be rebuilt from the same files. |
+| `FLOWFORGE_CLEANUP_CRON` | `17 3 * * *` | When the worker cleans up (cron, UTC). Empty: never; clean up with `python -m app.cli clean-up` instead. |
 | `FLOWFORGE_TEMPORAL_ADDRESS` | none | Workflow engine (`host:port`). Set by `docker-compose.yml` to `temporal:7233`. Empty: workflows can be edited but not run. |
 | `FLOWFORGE_TEMPORAL_NAMESPACE` | `default` | Temporal namespace. |
 | `FLOWFORGE_TEMPORAL_TASK_QUEUE` | `flowforge` | Temporal task queue shared by `api` and `worker`. Give each Flowforge installation its own queue if several use one Temporal cluster. |
@@ -337,11 +342,49 @@ docker compose exec api python -m app.cli set-password admin@example.org --activ
 
 # List the accounts
 docker compose exec api python -m app.cli list-users
+
+# Delete the runs and files past their time (--dry-run: only say what; see 5.5)
+docker compose exec api python -m app.cli clean-up --dry-run
 ```
 
 In a script, pass the password in `FLOWFORGE_CLI_PASSWORD` rather than `--password` (which stays
 in the shell history), and add `-T` (no terminal), for example
 `docker compose exec -T -e FLOWFORGE_CLI_PASSWORD="$PW" api python -m app.cli create-user …`.
+
+### 5.5 How long runs and files are kept
+
+Nothing is kept for good unless you say so. A file stays while something points to it:
+
+| What | Kept | Then |
+|---|---|---|
+| A run, its files and large values | While it runs, then `FLOWFORGE_RUN_RETENTION_DAYS` (90 days) after it ended | Deleted, with the uploads only it used |
+| A run that added documents to a vector collection | As above, and past that while the collection exists (`FLOWFORGE_KEEP_COLLECTION_FILES`) | As above |
+| An upload | While a run, an instance's settings or a pending approval uses it | `FLOWFORGE_UPLOAD_RETENTION_DAYS` (30 days) after the upload |
+| A service test's files | `FLOWFORGE_TEST_FILE_RETENTION_DAYS` (7 days) | Deleted |
+| The files of runs deleted with their workflow | Until the next clean-up | Deleted |
+
+The worker cleans up once a day (`FLOWFORGE_CLEANUP_CRON`, 03:17 UTC) and logs what it removed
+(`docker compose logs worker | grep clean-up`). Collections hold passages, not the files: to keep
+the files a collection was built from, keep `FLOWFORGE_KEEP_COLLECTION_FILES=true` (if the
+collections cannot be listed, those runs are kept).
+
+**Deleting by hand.** The Storage page shows when each run and upload will go, and has a
+*Delete* button for:
+- a finished run (also on the run's page): who started it, the workflow's owner or an admin.
+  Its files and the uploads only it used go with it;
+- an upload nothing uses: who uploaded it, or an admin. An upload a run or an instance uses is
+  refused: delete that first;
+- a service test's files: who ran the test, or an admin.
+
+**Before changing the settings,** see what a clean-up would remove:
+
+```bash
+docker compose exec api python -m app.cli clean-up --dry-run --list
+docker compose exec api python -m app.cli clean-up            # now, without waiting for the schedule
+```
+
+Deleted runs disappear from the Overview's counts and costs. Backups (section 9) keep what they
+held: restore one only if you mean to bring deleted personal data back.
 
 ## 6. Models and optional profiles
 
