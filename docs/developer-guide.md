@@ -73,6 +73,14 @@ flowchart TB
   see all). Every endpoint that reads runs, approvals, metrics or files goes through it, and inputs naming a file
   the caller may not open are refused (`invalid_artifact`). Uploads are recorded in `uploads`;
   a service test's files live under `runs/test-<user>-…`.
+- **Retention** (`backend/app/retention.py`): a file is kept while something points to it (a
+  run's parameters, an instance's settings, a pending approval); runs go
+  `FLOWFORGE_RUN_RETENTION_DAYS` after they end, with their `runs/<run>/` files and the uploads
+  only they used; unused uploads and service test files go after their own delays. The worker
+  runs `retention.clean` on a Temporal schedule (`flowforge-cleanup`, `app/engine/cleanup.py`);
+  `python -m app.cli clean-up --dry-run` shows what it would do. `DELETE /api/runs/{id}` and
+  `DELETE /api/storage/files?key=` delete by hand. A run whose node outputs look like rag-ingest's
+  (`collection`, `total_documents`) is kept while that collection exists.
 - **Storage page** (`backend/app/routers/storage.py`, editors): what the file store holds, by
   area (uploads, files runs made, large values) and by run, with **Open**; and the vector
   collections, through the `rag-collections`, `rag-documents` and `rag-search` services when

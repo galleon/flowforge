@@ -5,19 +5,21 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.service import RPCError
 
 from ..config import get_settings
 from .. import db as database
-from .. import access, events, values
+from .. import access, events, retention, values
 from .. import launch as launching
 from ..db import get_db
 from ..deps import current_user, require
 from ..engine.client import EngineUnavailable, get_client, temporal_id
 from ..models import TERMINAL_RUN, Instance, NodeRun, Role, Run, RunStatus, User, WorkflowVersion
 from .. import usage as usage_mod
+from ..storage import StorageError
 from ..schemas import NodeRunOut, RunCreate, RunOut, RunSummary, UsageOut
 from ..workflow import Graph
 from .workflows import get_workflow, service_infos
@@ -157,6 +159,27 @@ async def cancel_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db), user
     except RPCError as e:
         raise HTTPException(409, f"cannot cancel: {e}")
     return RunSummary(**summary(r))
+
+
+class RunDeleted(BaseModel):
+    uploads: list[str] = Field(description="The uploads it was given that nothing else used: deleted too")
+    bytes: int = Field(description="File store space freed")
+
+
+@router.delete("/runs/{run_id}", response_model=RunDeleted)
+async def delete_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(require(Role.editor))):
+    """Delete a finished run with its files and large values, and the uploads it was given that
+    nothing else uses (see app/retention.py)."""
+    r = await access.visible_run(db, user, run_id)
+    if user.role != Role.admin and r.created_by_id != user.id and r.workflow.owner_id != user.id:
+        raise HTTPException(403, "only who started the run, the workflow owner or an admin can delete it")
+    if RunStatus(r.status) not in TERMINAL_RUN:
+        raise HTTPException(409, f"the run is {r.status}: cancel it first")
+    try:
+        out = await retention.delete_run(db, r)
+    except StorageError as e:
+        raise HTTPException(502, detail={"code": "storage_error", "message": f"run deleted, not all its files: {e}"})
+    return RunDeleted(uploads=out.uploads, bytes=out.bytes)
 
 
 RECHECK_S = 5.0  # re-read even without a notification (and keep the connection alive)

@@ -9,6 +9,7 @@ from temporalio.worker import Worker
 from . import db
 from .config import get_settings
 from .engine.activities import ALL as ACTIVITIES
+from .engine.cleanup import CleanupWorkflow, clean_up, ensure_schedule
 from .engine.client import get_client
 from .engine.workflows import RunWorkflow
 
@@ -19,8 +20,8 @@ def build_worker(client, task_queue: str | None = None) -> Worker:
     return Worker(
         client,
         task_queue=task_queue or get_settings().temporal_task_queue,
-        workflows=[RunWorkflow],
-        activities=ACTIVITIES,
+        workflows=[RunWorkflow, CleanupWorkflow],
+        activities=[*ACTIVITIES, clean_up],
         max_concurrent_activities=100,
     )
 
@@ -37,6 +38,11 @@ async def main() -> None:
             await asyncio.sleep(2)
     else:
         raise SystemExit("Temporal unreachable")
+    try:
+        s = get_settings()
+        await ensure_schedule(client, s.cleanup_cron, s.temporal_task_queue)
+    except Exception as e:  # noqa: BLE001  (a bad cron: say so, run anyway)
+        log.error("clean-up not scheduled: %s", e)
     log.info("worker listening on task queue %s", get_settings().temporal_task_queue)
     await build_worker(client).run()
 

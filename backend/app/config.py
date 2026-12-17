@@ -37,6 +37,18 @@ class Settings(BaseSettings):
     # history takes at most ~2 MB per value, and the context of every later node carries them).
     inline_value_kb: float = 64
 
+    # How long files and runs are kept (app/retention.py); 0 = forever. Days may be fractional.
+    # Runs: deleted this long after they ended, with their files and large values.
+    run_retention_days: float = 90
+    # Uploads no run, instance or pending approval uses: deleted this long after the upload.
+    upload_retention_days: float = 30
+    # A service test's files (Services page, "Test").
+    test_file_retention_days: float = 7
+    # Keep a run that added documents to a collection while the collection exists (to re-index it).
+    keep_collection_files: bool = True
+    # When the worker cleans up (cron, UTC); empty: never (clean up with `python -m app.cli clean-up`).
+    cleanup_cron: str = "17 3 * * *"
+
     # Workflow execution (Temporal). Leave empty to run without the engine.
     temporal_address: str | None = None
     temporal_namespace: str = "default"
