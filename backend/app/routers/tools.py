@@ -12,14 +12,14 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import agent_tools, events, invocation, model_registry
+from .. import access, agent_tools, events, invocation, model_registry
 from .. import approvals as ap
 from .. import db as database
 from ..adapters import AdapterError
 from ..contract import validate_instance
 from ..db import get_db
 from ..deps import bearer
-from ..models import Approval, NodeRun, Service
+from ..models import Approval, NodeRun, Run, Service
 from .services import adapter_for
 
 router = APIRouter(tags=["agent tools"])
@@ -49,9 +49,19 @@ async def call_tool(body: ToolCall, request: Request, db: AsyncSession = Depends
     service = next((s for s in services if agent_tools.tool_name(s) == body.tool), None)
     if service is None:
         raise HTTPException(404, f"no tool {body.tool!r} for this node")
-    await db.close()
     bound = (claims.get("bind") or {}).get(str(service.id)) or {}
     body.inputs = {**body.inputs, **bound}  # (set by the platform: the agent cannot change them)
+    # files the agent names: ones the run's owner may open (see access.py), not anybody's
+    try:
+        run = await db.get(Run, uuid.UUID(claims["run"]))
+    except ValueError:  # a service test's run id
+        run = None
+    if run is not None and run.created_by is not None:
+        try:
+            await access.check_files(db, run.created_by, body.inputs)
+        except HTTPException as e:
+            return {"error": e.detail}
+    await db.close()
 
     if str(service.id) in (claims.get("approve") or []):
         return await _gated(body, claims, service)

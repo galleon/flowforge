@@ -10,12 +10,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import model_registry
+from .. import access, model_registry
 from ..adapters import AdapterError
 from ..db import get_db
 from ..deps import require
 from ..contract import is_artifact_ref
-from ..models import NodeRun, Role, Run, Service, User
+from ..models import NodeRun, Role, Run, Service, Upload, User
 from ..storage import Storage, StorageError, safe_filename
 from .artifacts import storage
 from .services import adapter_error, adapter_for
@@ -50,6 +50,7 @@ class FileOut(BaseModel):
     size: int
     content_type: str | None = None
     modified: datetime
+    owner_email: str | None = Field(None, description="Uploads: who gave it (unknown before it was recorded)")
     sources: list[Source] = Field(default_factory=list,
                                   description="The files its node (or loop item) was given: what it was made from")
 
@@ -61,6 +62,7 @@ class RunFiles(BaseModel):
     version: int | None = None
     status: str | None = None
     created_at: datetime | None = None
+    owner_email: str | None = Field(None, description="Who the run belongs to")
     files: int = 0
     values: int = 0
     bytes: int = 0
@@ -72,6 +74,7 @@ class FilesOut(BaseModel):
     truncated: bool = Field(description="More than the listing limit: totals are partial")
     uploads: list[FileOut]
     runs: list[RunFiles]
+    scope: str = Field(description="mine (the files of this user's runs and uploads) or all (admins)")
 
 
 def _file(st: Storage, o: dict) -> FileOut:
@@ -97,18 +100,21 @@ def _run_uuid(s: str) -> uuid.UUID | None:
 
 
 @router.get("/files", response_model=FilesOut)
-async def list_files(st: Storage = Depends(storage), db: AsyncSession = Depends(get_db),
-                     _: User = Depends(require(Role.editor))):
-    """Totals, the uploads (newest first) and the runs that left files, with their workflow."""
+async def list_files(everyone: bool = False, st: Storage = Depends(storage), db: AsyncSession = Depends(get_db),
+                     user: User = Depends(require(Role.editor))):
+    """Totals, the uploads (newest first) and the runs that left files, with their workflow: the
+    user's own (their uploads, the runs they see), or every file for an admin asking for `everyone`."""
+    everyone = everyone and access.sees_all(user)
     try:
         uploads, t1 = await st.list("uploads/", MAX_KEYS)
         runs, t2 = await st.list("runs/", MAX_KEYS)
     except StorageError as e:
         raise HTTPException(502, detail={"code": "storage_error", "message": str(e)})
-    areas = {k: Area() for k in ("uploads", "outputs", "values")}
-    for o in uploads:
-        areas["uploads"].files += 1
-        areas["uploads"].bytes += o["size"]
+
+    owners = {u.key: u.owner for u in (await db.scalars(select(Upload))).unique()}
+    if not everyone:
+        uploads = [o for o in uploads if (owner := owners.get(o["key"])) is not None and owner.id == user.id]
+
     by_run: dict[str, RunFiles] = {}
     for o in runs:
         parts = o["key"].split("/")
@@ -119,20 +125,46 @@ async def list_files(st: Storage = Depends(storage), db: AsyncSession = Depends(
         r.bytes += o["size"]
         if parts[2] == "values":
             r.values += 1
-            areas["values"].files += 1
-            areas["values"].bytes += o["size"]
         else:
             r.files += 1
-            areas["outputs"].files += 1
-            areas["outputs"].bytes += o["size"]
     ids = [u for k in by_run if (u := _run_uuid(k))]
-    for run in (await db.scalars(select(Run).where(Run.id.in_(ids)))).unique() if ids else []:
+    stmt = select(Run).where(Run.id.in_(ids))
+    if not everyone:  # an admin's own: as anybody's (their runs, their instances' runs, their approvals)
+        stmt = stmt.where(await access.run_clause(db, user) if not access.sees_all(user) else access.own_runs(user))
+    known = set()
+    for run in (await db.scalars(stmt)).unique() if ids else []:
         r = by_run[str(run.id)]
+        known.add(r.run_id)
         r.workflow_id, r.workflow_title, r.version = run.workflow_id, run.workflow.title, run.version
         r.status, r.created_at = run.status, run.created_at
-    return FilesOut(areas=areas, truncated=t1 or t2,
-                    uploads=[_file(st, o) for o in sorted(uploads, key=lambda o: o["modified"], reverse=True)[:500]],
-                    runs=sorted(by_run.values(), key=lambda r: r.modified, reverse=True))
+        r.owner_email = run.created_by.email if run.created_by else None
+    for r in by_run.values():
+        if (owner := access.test_owner(r.run_id)) is not None:
+            if owner == user.id.hex:
+                known.add(r.run_id)
+                r.owner_email = user.email
+            elif everyone:
+                tester = await db.get(User, uuid.UUID(owner))
+                r.owner_email = tester.email if tester else None
+    shown = [r for r in by_run.values() if everyone or r.run_id in known]
+
+    areas = {"uploads": Area(files=len(uploads), bytes=sum(o["size"] for o in uploads)), "outputs": Area(), "values": Area()}
+    for r in shown:
+        areas["values"].files += r.values
+        areas["outputs"].files += r.files
+    for o in runs:
+        parts = o["key"].split("/")
+        if len(parts) >= 3 and (everyone or parts[1] in known):
+            areas["values" if parts[2] == "values" else "outputs"].bytes += o["size"]
+
+    files = []
+    for o in sorted(uploads, key=lambda o: o["modified"], reverse=True)[:500]:
+        f = _file(st, o)
+        owner = owners.get(o["key"])
+        f.owner_email = owner.email if owner else None
+        files.append(f)
+    return FilesOut(areas=areas, truncated=t1 or t2, uploads=files, scope="all" if everyone else "mine",
+                    runs=sorted(shown, key=lambda r: r.modified, reverse=True))
 
 
 def _artifacts(v) -> list[dict]:
@@ -169,10 +201,12 @@ async def _sources(db: AsyncSession, st: Storage, run_id: uuid.UUID) -> dict[str
 
 @router.get("/files/runs/{run_id}", response_model=list[FileOut])
 async def run_files(run_id: str, st: Storage = Depends(storage), db: AsyncSession = Depends(get_db),
-                    _: User = Depends(require(Role.editor))):
+                    user: User = Depends(require(Role.editor))):
     """The files of one run, by node, each with the files its node was given."""
     if "/" in run_id or ".." in run_id:
         raise HTTPException(422, "not a run id")
+    if not await access.can_open(db, user, f"runs/{run_id}/x"):
+        raise HTTPException(404, access.NOT_FOUND)
     try:
         objs, _t = await st.list(f"runs/{run_id}/", MAX_KEYS)
     except StorageError as e:

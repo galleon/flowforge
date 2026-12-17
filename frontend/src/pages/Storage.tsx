@@ -1,6 +1,7 @@
 import { Fragment, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api, ApiError, artifactLink } from "../api";
+import { atLeast, useAuth } from "../auth";
 import { formatSize } from "../components/Files";
 import { Empty, ErrorText, Icon, StatusBadge, timeAgo, useLoad } from "../components/ui";
 
@@ -14,6 +15,7 @@ interface StoredFile {
   size: number;
   content_type: string | null;
   modified: string;
+  owner_email?: string | null;
   sources?: { name: string; kind: "upload" | "output"; ref: any }[];
 }
 interface RunFiles {
@@ -23,6 +25,7 @@ interface RunFiles {
   version: number | null;
   status: string | null;
   created_at: string | null;
+  owner_email: string | null;
   files: number;
   values: number;
   bytes: number;
@@ -33,6 +36,7 @@ interface FilesOut {
   truncated: boolean;
   uploads: StoredFile[];
   runs: RunFiles[];
+  scope: "mine" | "all";
 }
 interface Collection {
   name: string;
@@ -59,7 +63,7 @@ export function Storage() {
       <div className="page-head">
         <div>
           <h1>Storage</h1>
-          <p>What Flowforge keeps: files people uploaded, files and large values runs produced, and the vector collections documents were ingested into.</p>
+          <p>What Flowforge keeps: the files you uploaded, the files and large values of the runs you see, and the vector collections documents were ingested into (shared).</p>
         </div>
       </div>
       <div className="tabs" role="tablist" style={{ marginBottom: 16 }}>
@@ -95,12 +99,17 @@ function OpenButton({ value }: { value: any }) {
 
 // ------------------------------------------------------------------------------ files
 function FilesTab() {
-  const { data, error, loading, reload } = useLoad(() => api.get<FilesOut>("/storage/files"), []);
+  const { user } = useAuth();
+  const admin = atLeast(user, "admin");
+  const [search, setSearch] = useSearchParams();
+  const everyone = admin && search.get("who") === "everyone";
+  const { data, error, loading, reload } = useLoad(() => api.get<FilesOut>(`/storage/files${everyone ? "?everyone=true" : ""}`), [everyone]);
+  const all = data?.scope === "all";
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const f = filter.trim().toLowerCase();
-  const runs = useMemo(() => (data?.runs ?? []).filter((r) => !f || (r.workflow_title ?? r.run_id).toLowerCase().includes(f)), [data, f]);
-  const uploads = useMemo(() => (data?.uploads ?? []).filter((u) => !f || u.name.toLowerCase().includes(f)), [data, f]);
+  const runs = useMemo(() => (data?.runs ?? []).filter((r) => !f || [r.workflow_title ?? r.run_id, r.owner_email ?? ""].some((x) => x.toLowerCase().includes(f))), [data, f]);
+  const uploads = useMemo(() => (data?.uploads ?? []).filter((u) => !f || [u.name, u.owner_email ?? ""].some((x) => x.toLowerCase().includes(f))), [data, f]);
   if (error instanceof ApiError && error.status === 503) {
     return <Empty title="No file storage"><span>File storage is not configured (<code>FLOWFORGE_S3_ENDPOINT</code>).</span></Empty>;
   }
@@ -109,13 +118,20 @@ function FilesTab() {
       <ErrorText error={error} />
       {data && (
         <div className="storage-stats">
-          <Area title="Uploads" hint="Files people gave as inputs" a={data.areas.uploads} />
+          <Area title={all ? "Uploads" : "My uploads"} hint="Files people gave as inputs" a={data.areas.uploads} />
           <Area title="Run files" hint="Files services produced" a={data.areas.outputs} />
           <Area title="Large values" hint="Node values too large for the engine" a={data.areas.values} />
         </div>
       )}
       {data?.truncated && <p className="muted small-text">The store holds more objects than one listing reads: totals are partial.</p>}
       <div className="toolbar" style={{ marginBottom: 0 }}>
+        {admin && (
+          <select value={everyone ? "everyone" : ""} aria-label="Whose files"
+            onChange={(e) => { const n = new URLSearchParams(search); if (e.target.value) n.set("who", e.target.value); else n.delete("who"); setSearch(n, { replace: true }); }}>
+            <option value="">My files</option>
+            <option value="everyone">Everyone's files</option>
+          </select>
+        )}
         <input type="search" placeholder="Filter by workflow or file name" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <button className="ghost" onClick={reload}><Icon name="refresh" /> Refresh</button>
       </div>
@@ -126,7 +142,7 @@ function FilesTab() {
           <p className="panel-body muted">No run left files{f && " matching the filter"}.</p>
         ) : (
           <table>
-            <thead><tr><th>Workflow</th><th>Status</th><th>Started</th><th>Files</th><th>Large values</th><th>Size</th></tr></thead>
+            <thead><tr><th>Workflow</th>{all && <th>Owner</th>}<th>Status</th><th>Started</th><th>Files</th><th>Large values</th><th>Size</th></tr></thead>
             <tbody>
               {runs.map((r) => (
                 <Fragment key={r.run_id}>
@@ -137,13 +153,14 @@ function FilesTab() {
                         <><Link to={`/runs/${r.run_id}`} onClick={(e) => e.stopPropagation()}><strong>{r.workflow_title}</strong></Link> <span className="badge">v{r.version}</span></>
                       ) : r.run_id.startsWith("test-") ? <span className="muted">Service test</span> : <span className="muted" title={r.run_id}>Deleted run</span>}
                     </td>
+                    {all && <td className="muted">{r.owner_email ?? "—"}</td>}
                     <td>{r.status ? <StatusBadge status={r.status} /> : <span className="faint">—</span>}</td>
                     <td className="muted" title={r.created_at ?? r.modified}>{timeAgo(r.created_at ?? r.modified)}</td>
                     <td>{r.files || <span className="faint">—</span>}</td>
                     <td>{r.values || <span className="faint">—</span>}</td>
                     <td className="muted">{formatSize(r.bytes)}</td>
                   </tr>
-                  {open === r.run_id && <tr className="sub-row"><td colSpan={6}><RunFileList runId={r.run_id} /></td></tr>}
+                  {open === r.run_id && <tr className="sub-row"><td colSpan={all ? 7 : 6}><RunFileList runId={r.run_id} /></td></tr>}
                 </Fragment>
               ))}
             </tbody>
@@ -157,12 +174,13 @@ function FilesTab() {
           <p className="panel-body muted">No uploads{f && " matching the filter"}.</p>
         ) : (
           <table>
-            <thead><tr><th>File</th><th>Type</th><th>Size</th><th>Uploaded</th><th /></tr></thead>
+            <thead><tr><th>File</th>{all && <th>Owner</th>}<th>Type</th><th>Size</th><th>Uploaded</th><th /></tr></thead>
             <tbody>
               {uploads.map((u) => (
                 <tr key={u.key}>
                   <td><Icon name="file" size={14} /> {u.name}</td>
-                  <td className="muted small-text">{u.content_type ?? "—"}</td>
+                  {all && <td className="muted">{u.owner_email ?? <span title="Uploaded before uploads were recorded">unknown</span>}</td>}
+                  <td className="muted small-text"><span className="ellipsis" style={{ display: "inline-block", maxWidth: 180 }} title={u.content_type ?? ""}>{u.content_type ?? "—"}</span></td>
                   <td className="muted">{formatSize(u.size)}</td>
                   <td className="muted" title={u.modified}>{timeAgo(u.modified)}</td>
                   <td style={{ textAlign: "right" }}><OpenButton value={u.ref} /></td>

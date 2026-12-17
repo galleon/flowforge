@@ -16,7 +16,7 @@ from temporalio.service import RPCError
 
 from .. import approvals as ap
 from .. import db as database
-from .. import events
+from .. import access, events
 from ..db import get_db
 from ..deps import current_user
 from ..engine.client import EngineUnavailable, get_client, temporal_id
@@ -86,7 +86,12 @@ async def list_approvals(status: str | None = "pending", run_id: uuid.UUID | Non
         stmt = stmt.where(Approval.status == status)
     if run_id:
         stmt = stmt.where(Approval.run_id == run_id)
-    rows = [out(a, user) for a in (await db.execute(stmt)).scalars().unique().all()]
+    found = (await db.execute(stmt)).scalars().unique().all()
+    if not access.sees_all(user):  # the ones this user may decide, or whose run they see
+        ids = {a.run_id for a in found}
+        seen = set((await db.scalars(select(Run.id).where(Run.id.in_(ids), await access.run_clause(db, user))))) if ids else set()
+        found = [a for a in found if a.run_id in seen]  # (pending ones they may decide make their run seen)
+    rows = [out(a, user) for a in found]
     return [r for r in rows if r.can_decide] if mine else rows
 
 
@@ -130,7 +135,10 @@ async def approval_events(request: Request, db: AsyncSession = Depends(get_db), 
 
 @router.get("/{approval_id}", response_model=ApprovalOut)
 async def read_approval(approval_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
-    return out(await _get(db, approval_id), user)
+    a = await _get(db, approval_id)
+    if not await access.can_see_run(db, user, a.run):
+        raise HTTPException(404, "approval request not found")
+    return out(a, user)
 
 
 @router.post("/{approval_id}/decision", response_model=ApprovalOut)

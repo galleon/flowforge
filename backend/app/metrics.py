@@ -205,12 +205,14 @@ def _run_acc(r, models: dict[str, Acc]) -> Acc:
     return a
 
 
-async def _runs(db: AsyncSession, w: Window, workflow_id: uuid.UUID | None):
+async def _runs(db: AsyncSession, w: Window, workflow_id: uuid.UUID | None, visible=None):
     lo, hi = w.bounds()
     q = select(Run.id, Run.workflow_id, Run.instance_id, Run.status, Run.trigger, Run.created_at, Run.started_at,
                Run.finished_at, Run.usage).where(Run.created_at >= lo, Run.created_at < hi)
     if workflow_id:
         q = q.where(Run.workflow_id == workflow_id)
+    if visible is not None:  # the runs the asking user sees (access.run_clause)
+        q = q.where(visible)
     return (await db.execute(q)).all()
 
 
@@ -241,12 +243,12 @@ def _keys(r, group_by: str | None, models: dict[str, Acc]) -> list[tuple[str | N
 
 async def query(db: AsyncSession, *, metrics: list[str], group_by: str | None, by_day: bool, window: Window,
                 workflow_id: uuid.UUID | None = None, reference: str = DEFAULT_REFERENCE, limit: int = 6,
-                compare: bool = False) -> dict:
+                compare: bool = False, visible=None) -> dict:
     rates = _equiv_rates(reference)
     cells: dict[tuple[str | None, date | None], Acc] = {}
     group_totals: dict[str | None, Acc] = {}
     total = Acc()
-    for r in await _runs(db, window, workflow_id):
+    for r in await _runs(db, window, workflow_id, visible):
         models = _model_accs(r.usage, rates)
         run = _run_acc(r, models)
         total.merge(run)
@@ -292,7 +294,7 @@ async def query(db: AsyncSession, *, metrics: list[str], group_by: str | None, b
     if compare:
         prev = Acc()
         pw = window.previous()
-        for r in await _runs(db, pw, workflow_id):
+        for r in await _runs(db, pw, workflow_id, visible):
             prev.merge(_run_acc(r, _model_accs(r.usage, rates)))
         out["previous"] = values(prev)
         out["previous_window"] = {"start": pw.start.isoformat(), "end": pw.end.isoformat()}

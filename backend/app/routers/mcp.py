@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import access
 from .. import db as dbm
 from ..db import get_db
 from ..deps import ROLE_RANK, current_user
@@ -263,6 +264,9 @@ async def call_tool(db: AsyncSession, user: User, name: str, args: dict, base_ur
             run_id = uuid.UUID(str(args.get("run_id")))
         except ValueError:
             raise RpcError(-32602, "run_id is not a run id") from None
+        run = await db.get(Run, run_id)
+        if run is None or not await access.can_see_run(db, user, run):
+            raise RpcError(-32602, "no such run")
         return await _wait(run_id, base_url, 0)
     match = next(((n, i, g) for n, i, g in await _offered(db) if n == name), None)
     if match is None:
@@ -270,6 +274,7 @@ async def call_tool(db: AsyncSession, user: User, name: str, args: dict, base_ur
     _, inst, graph = match
     params = await _files_in(args, graph.get("params_schema") or {})
     try:
+        await access.check_files(db, user, params)
         run = await launch(db, user, inst.workflow, inst.version, {**(inst.params or {}), **params}, inst, trigger="mcp")
     except HTTPException as e:
         detail = e.detail if isinstance(e.detail, str) else json.dumps(e.detail, default=str)

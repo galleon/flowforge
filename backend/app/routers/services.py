@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import httpx
 
-from .. import invocation, model_registry, openapi
+from .. import access, invocation, model_registry, openapi
 from ..adapters import mcp as mcp_adapter
 from ..adapters.http import make_client
 from ..adapters import AdapterError, ServiceTarget, adapter_config_schema, adapter_kinds, build_adapter
@@ -379,7 +379,8 @@ async def test_invoke(service_id: uuid.UUID, body: TestInvokeIn, db: AsyncSessio
     errors += [f"config.{e}" for e in validate_instance(s.manifest.get("config_schema"), body.config)]
     if errors:
         raise HTTPException(422, detail={"code": "invalid_inputs", "errors": errors})
-    run_id = f"test-{uuid.uuid4().hex[:12]}"
+    await access.check_files(db, user, body.inputs)
+    run_id = access.test_run_id(user)
     try:
         inputs, artifacts = await invocation.prepare(body.inputs, run_id, "test")
     except invocation.InvalidArtifact as e:
