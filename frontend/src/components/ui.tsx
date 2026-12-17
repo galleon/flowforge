@@ -208,6 +208,7 @@ const PATHS: Record<string, string> = {
   chat: "M4 5h16v11H10l-6 4z",
   send: "M4 12l16-8-6 16-2.5-5.5zM11.5 14.5L20 4",
   pencil: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+  paperclip: "M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8",
 };
 
 export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; size?: number }) {

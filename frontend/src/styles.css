@@ -607,6 +607,18 @@ pre.code { margin: 0; padding: 10px 12px; background: var(--sunken); border: 1px
 .chat-input textarea { flex: 1; border: 0; background: transparent; resize: none; padding: 6px 0; min-height: 22px;
   max-height: 180px; field-sizing: content; outline: none; box-shadow: none; }
 .chat-send { border-radius: 10px; width: 34px; height: 34px; flex: none; }
+.chat-attach { width: 34px; height: 34px; flex: none; margin-left: -6px; color: var(--muted); }
+.chat.dragging .chat-input { border-color: var(--accent); border-style: dashed; }
+.chat-attaching, .chat-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-files { justify-content: flex-end; max-width: min(640px, 88%); }
+.chat-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 260px; height: 32px; padding: 0 4px 0 8px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 12.5px; color: var(--text); }
+button.chat-chip { padding-right: 10px; cursor: pointer; }
+.chat-chip img { width: 22px; height: 22px; object-fit: cover; border-radius: 4px; flex: none; }
+.chat-chip.failed { border-color: var(--err); color: var(--err); max-width: 100%; }
+.chat-chip.gone { color: var(--faint); text-decoration: line-through; padding-right: 10px; }
+.chat-photo { padding: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--sunken); height: auto; cursor: zoom-in; }
+.chat-photo img { display: block; max-width: 220px; max-height: 220px; object-fit: cover; }
 
 /* Public page (/c/<key>) and the widget's panel */
 .public-chat { height: 100%; display: grid; background: var(--bg); }

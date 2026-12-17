@@ -1,10 +1,14 @@
 """Chat with assistants (chat-enabled instances): conversations, messages, live updates.
 
-Signed-in users (any role: the runs go as the instance's owner) use /assistants and /conversations.
+Signed-in users (any role: their runs are theirs) use /assistants and /conversations.
 Anonymous visitors use /chat/{key}/…, the key being the assistant's public key (its page link,
 its widget): starting a conversation returns a secret token, sent back as `X-Chat-Token`. Visitors
 see the replies and whether the assistant is working or waiting for an approval, never the run,
 its nodes or its errors.
+
+When the assistant's workflow declares `attachments`, people can attach files (photos, PDFs…):
+each is uploaded to the conversation first (`…/files`), then named in the message that sends it.
+A visitor's files belong to the instance's owner; only that conversation can send or open them.
 """
 from __future__ import annotations
 
@@ -14,7 +18,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -25,7 +29,11 @@ from .. import db as database
 from .. import events
 from ..db import get_db
 from ..deps import current_user
-from ..models import ChatMessage, Conversation, Instance, Role, User, WorkflowVersion
+from ..config import get_settings
+from ..contract import is_artifact_ref
+from ..models import ChatMessage, Conversation, Instance, Role, Upload, User, WorkflowVersion
+from ..storage import Storage, StorageError, get_storage, safe_filename
+from .artifacts import LinkIn, LinkOut, storage
 from .runs import launch
 
 router = APIRouter(tags=["chat"])
@@ -33,6 +41,7 @@ router = APIRouter(tags=["chat"])
 RECHECK_S = 15
 PER_CONVERSATION = (20, 600)  # at most 20 messages per 10 minutes in one conversation
 PER_CLIENT = (30, 3600)  # at most 30 new visitor conversations per hour from one address
+PER_CONVERSATION_FILES = (20, 600)  # at most 20 files per 10 minutes in one conversation
 _recent: dict[str, deque] = defaultdict(deque)
 
 
@@ -58,6 +67,9 @@ class AssistantOut(BaseModel):
     description: str = ""
     welcome: str = ""
     placeholder: str = ""
+    accepts_files: bool = Field(False, description="Files can be attached (the workflow declares `attachments`)")
+    file_types: list[str] = Field(default_factory=list, description="The types accepted (MIME types, image/*, .ext)")
+    max_file_mb: int = 0
 
 
 class ConversationIn(BaseModel):
@@ -65,7 +77,9 @@ class ConversationIn(BaseModel):
 
 
 class MessageIn(BaseModel):
-    content: str = Field(min_length=1, max_length=chat.MAX_MESSAGE)
+    content: str = Field("", max_length=chat.MAX_MESSAGE)
+    attachments: list[dict] = Field(default_factory=list, max_length=chat.MAX_ATTACHMENTS,
+                                    description="Files uploaded to this conversation (…/files), sent with the message")
 
 
 # ------------------------------------------------------------------------------ helpers
@@ -87,26 +101,49 @@ def _ready(inst: Instance, graph: dict | None) -> list[str]:
     return issues + chat.contract_issues(graph)
 
 
-def assistant_out(inst: Instance) -> AssistantOut:
+def assistant_out(inst: Instance, graph: dict | None = None) -> AssistantOut:
     st = inst.chat_settings or {}
+    files = chat.accepts_files(graph)
+    cfg = get_settings()
     return AssistantOut(instance_id=inst.id, title=st.get("title") or inst.workflow.title or inst.workflow.name,
                         description=inst.description or inst.workflow.description or "",
-                        welcome=st.get("welcome") or "", placeholder=st.get("placeholder") or "")
+                        welcome=st.get("welcome") or "", placeholder=st.get("placeholder") or "",
+                        accepts_files=files, file_types=cfg.chat_file_types if files else [],
+                        max_file_mb=cfg.chat_max_file_mb if files else 0)
 
 
 async def _conversation_out(db: AsyncSession, conv: Conversation, detailed: bool) -> dict:
     msgs = (await db.execute(select(ChatMessage).where(ChatMessage.conversation_id == conv.id)
                              .order_by(ChatMessage.created_at))).scalars().all()
-    return {"id": str(conv.id), "assistant": assistant_out(conv.instance).model_dump(mode="json"),
+    graph = await _graph(db, conv.instance)
+    return {"id": str(conv.id), "assistant": assistant_out(conv.instance, graph).model_dump(mode="json"),
             "channel": conv.channel, "title": conv.title, "created_at": conv.created_at.isoformat(),
             "updated_at": conv.updated_at.isoformat(),
             "messages": [chat.message_out(m, detailed, await chat.progress(db, m, detailed)) for m in msgs]}
 
 
-async def _send(db: AsyncSession, conv: Conversation, content: str, detailed: bool) -> dict:
+async def _attachments(db: AsyncSession, conv: Conversation, refs: list[dict]) -> list[dict]:
+    """The files of a message: each uploaded to this conversation (refs rebuilt from our records)."""
+    if not refs:
+        return []
+    st = get_storage()
+    out = []
+    for ref in refs:
+        try:
+            key = st.key_of(ref) if st and is_artifact_ref(ref) else None
+        except StorageError:
+            key = None
+        up = await db.get(Upload, key) if key else None
+        if up is None or up.conversation_id != conv.id:
+            raise HTTPException(422, detail={"code": "invalid_artifact", "message": "attach files to this conversation first"})
+        out.append(st.ref(key, filename=up.filename, content_type=up.content_type, size=up.size))
+    return out
+
+
+async def _send(db: AsyncSession, conv: Conversation, body: MessageIn, detailed: bool) -> dict:
     """Record the user's message and start the run that answers it."""
-    content = content.strip()
-    if not content:
+    content = body.content.strip()
+    if not content and not body.attachments:
         raise HTTPException(422, "the message is empty")
     _limit(f"conv:{conv.id}", PER_CONVERSATION, "messages")
     await chat.reconcile(db, conv.id)
@@ -120,21 +157,25 @@ async def _send(db: AsyncSession, conv: Conversation, content: str, detailed: bo
     if issues:
         raise HTTPException(409, detail={"code": "assistant_unavailable",
                                          "message": "; ".join(issues) if detailed else "this assistant is not available"})
+    if body.attachments and not chat.accepts_files(graph):
+        raise HTTPException(409, detail={"code": "no_files", "message": "this assistant does not take files"})
+    files = await _attachments(db, conv, body.attachments)
     hist = await chat.history(db, conv)
     at = chat.now()
     user_msg = ChatMessage(conversation_id=conv.id, role="user", content=content, status="done", created_at=at,
-                           finished_at=at)
+                           finished_at=at, attachments=files or None)
     answer = ChatMessage(conversation_id=conv.id, role="assistant", content="", status="pending",
                          created_at=at.replace(microsecond=min(at.microsecond + 1, 999999)))
     db.add_all([user_msg, answer])
     if not conv.title:
-        conv.title = content[:80] + ("…" if len(content) > 80 else "")
+        title = content or ", ".join(f.get("filename") or "file" for f in files)
+        conv.title = title[:80] + ("…" if len(title) > 80 else "")
     conv.updated_at = at
     await db.flush()
     conv_id, answer_id = conv.id, answer.id
     try:
         # a signed-in user's runs are theirs; a visitor's belong to the instance's owner
-        run = await launch(db, conv.user or inst.owner, inst.workflow, inst.version, chat.run_params(inst, graph, content, hist, conv),
+        run = await launch(db, conv.user or inst.owner, inst.workflow, inst.version, chat.run_params(inst, graph, content, hist, conv, files),
                            inst, trigger="chat")
     except HTTPException as e:
         answer = await db.get(ChatMessage, answer_id)
@@ -148,6 +189,47 @@ async def _send(db: AsyncSession, conv: Conversation, content: str, detailed: bo
     events.publish(chat.topic(conv_id))
     conv = await db.get(Conversation, conv_id, populate_existing=True)
     return await _conversation_out(db, conv, detailed)
+
+
+async def _upload(db: AsyncSession, st: Storage, conv: Conversation, file: UploadFile, owner_id: uuid.UUID | None) -> dict:
+    """Store a file attached in this conversation (sent by a later message)."""
+    graph = await _graph(db, conv.instance)
+    if not chat.accepts_files(graph):
+        raise HTTPException(409, detail={"code": "no_files", "message": "this assistant does not take files"})
+    cfg = get_settings()
+    name, ctype = safe_filename(file.filename), file.content_type or "application/octet-stream"
+    if not chat.file_type_ok(name, ctype, cfg.chat_file_types):
+        raise HTTPException(415, detail={"code": "file_type", "message": f"{name}: this type of file is not accepted"})
+    limit = min(cfg.chat_max_file_mb * 1024 * 1024, st.max_bytes)
+    if file.size is not None and file.size > limit:
+        raise HTTPException(413, detail={"code": "file_too_large", "message": f"{name}: larger than {limit // (1024 * 1024)} MB"})
+    _limit(f"files:{conv.id}", PER_CONVERSATION_FILES, "files")
+    key = st.upload_key(name)
+    try:
+        await st.put(file.file, key, ctype)
+        info = await st.head(key)
+    except StorageError as e:
+        raise HTTPException(502, detail={"code": "storage_error", "message": str(e)})
+    size = info.size if info else file.size
+    if size is not None and size > limit:  # (no size announced)
+        await st.delete([key])
+        raise HTTPException(413, detail={"code": "file_too_large", "message": f"{name}: larger than {limit // (1024 * 1024)} MB"})
+    db.add(Upload(key=key, owner_id=owner_id, filename=name, size=size, content_type=ctype, conversation_id=conv.id))
+    await db.commit()
+    return st.ref(key, content_type=ctype, size=size, filename=name)
+
+
+async def _link(db: AsyncSession, st: Storage, conv: Conversation, ref: dict) -> LinkOut:
+    """A link to a file attached in this conversation."""
+    try:
+        key = st.key_of(ref) if is_artifact_ref(ref) else None
+    except StorageError:
+        key = None
+    up = await db.get(Upload, key) if key else None
+    if up is None or up.conversation_id != conv.id:
+        raise HTTPException(404, "no such file in this conversation")
+    url, exp = st.browser_link(key)
+    return LinkOut(url=url, expires_at=exp)
 
 
 def _stream(conv_id: uuid.UUID, detailed: bool, request: Request, alive) -> StreamingResponse:
@@ -208,8 +290,9 @@ async def list_assistants(db: AsyncSession = Depends(get_db), _: User = Depends(
     rows = (await db.execute(select(Instance).where(Instance.chat_enabled.is_(True)))).scalars().unique().all()
     out = []
     for inst in rows:
-        if not _ready(inst, await _graph(db, inst)):
-            out.append(assistant_out(inst))
+        graph = await _graph(db, inst)
+        if not _ready(inst, graph):
+            out.append(assistant_out(inst, graph))
     return sorted(out, key=lambda a: a.title.lower())
 
 
@@ -259,6 +342,8 @@ async def delete_conversation(conversation_id: uuid.UUID, db: AsyncSession = Dep
     conv = await _mine(db, conversation_id, user)
     for m in (await db.execute(select(ChatMessage).where(ChatMessage.conversation_id == conv.id))).scalars():
         await db.delete(m)  # (SQLite does not cascade)
+    for up in (await db.execute(select(Upload).where(Upload.conversation_id == conv.id))).scalars():
+        up.conversation_id = None  # (nor set null): the files stay while runs use them (retention.py)
     await db.delete(conv)
     await events.notify(db, chat.topic(conversation_id))
     await db.commit()
@@ -269,7 +354,20 @@ async def delete_conversation(conversation_id: uuid.UUID, db: AsyncSession = Dep
 async def post_message(conversation_id: uuid.UUID, body: MessageIn, db: AsyncSession = Depends(get_db),
                        user: User = Depends(current_user)):
     """Send a message: the assistant's answer comes as a pending message, settled when its run ends."""
-    return await _send(db, await _mine(db, conversation_id, user), body.content, True)
+    return await _send(db, await _mine(db, conversation_id, user), body, True)
+
+
+@router.post("/conversations/{conversation_id}/files", status_code=201)
+async def attach_file(conversation_id: uuid.UUID, file: UploadFile, st: Storage = Depends(storage),
+                      db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Upload a file to send with a message of this conversation (the assistant must take files)."""
+    return await _upload(db, st, await _mine(db, conversation_id, user), file, user.id)
+
+
+@router.post("/conversations/{conversation_id}/link", response_model=LinkOut)
+async def file_link(conversation_id: uuid.UUID, body: LinkIn, st: Storage = Depends(storage),
+                    db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    return await _link(db, st, await _mine(db, conversation_id, user), body.ref)
 
 
 @router.get("/conversations/{conversation_id}/events")
@@ -313,9 +411,10 @@ async def _visitor(db: AsyncSession, key: str, conversation_id: uuid.UUID, token
 async def public_assistant(key: str, db: AsyncSession = Depends(get_db)):
     """What a chat page shows before the first message (no sign-in)."""
     inst = await _public(db, key)
-    if _ready(inst, await _graph(db, inst)):
+    graph = await _graph(db, inst)
+    if _ready(inst, graph):
         raise HTTPException(503, "this assistant is not available")
-    return assistant_out(inst)
+    return assistant_out(inst, graph)
 
 
 @router.post("/chat/{key}/conversations", status_code=201)
@@ -343,7 +442,21 @@ async def public_read(key: str, conversation_id: uuid.UUID, db: AsyncSession = D
 @router.post("/chat/{key}/conversations/{conversation_id}/messages")
 async def public_message(key: str, conversation_id: uuid.UUID, body: MessageIn, db: AsyncSession = Depends(get_db),
                          x_chat_token: str | None = Header(None)):
-    return await _send(db, await _visitor(db, key, conversation_id, x_chat_token), body.content, False)
+    return await _send(db, await _visitor(db, key, conversation_id, x_chat_token), body, False)
+
+
+@router.post("/chat/{key}/conversations/{conversation_id}/files", status_code=201)
+async def public_attach(key: str, conversation_id: uuid.UUID, file: UploadFile, st: Storage = Depends(storage),
+                        db: AsyncSession = Depends(get_db), x_chat_token: str | None = Header(None)):
+    """A visitor's file: it belongs to the instance's owner, and only this conversation sends or opens it."""
+    conv = await _visitor(db, key, conversation_id, x_chat_token)
+    return await _upload(db, st, conv, file, conv.instance.owner_id)
+
+
+@router.post("/chat/{key}/conversations/{conversation_id}/link", response_model=LinkOut)
+async def public_link(key: str, conversation_id: uuid.UUID, body: LinkIn, st: Storage = Depends(storage),
+                      db: AsyncSession = Depends(get_db), x_chat_token: str | None = Header(None)):
+    return await _link(db, st, await _visitor(db, key, conversation_id, x_chat_token), body.ref)
 
 
 @router.get("/chat/{key}/conversations/{conversation_id}/events")

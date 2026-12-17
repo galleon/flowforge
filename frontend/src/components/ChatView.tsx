@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { readEvents, type Assistant, type ChatMessage, type Conversation } from "../api";
+import { readEvents, type ArtifactRef, type Assistant, type ChatMessage, type Conversation } from "../api";
 import { RichText } from "../lib/richText";
 import { ErrorText, Icon } from "./ui";
 
@@ -45,10 +45,38 @@ export function useLiveConversation(conv: Conversation | null, eventsPath: strin
   return [live, setLive] as const;
 }
 
+/** Files in a conversation: upload one (creating the conversation if needed), and a link to open one. */
+export interface ChatFiles {
+  upload: (file: File, onProgress: (fraction: number) => void) => Promise<ArtifactRef>;
+  link: (ref: ArtifactRef) => Promise<string>;
+}
+
+interface Attaching {
+  id: number;
+  name: string;
+  image: string | null; // a local preview (object URL)
+  progress: number;
+  ref?: ArtifactRef;
+  error?: string;
+}
+
+const MAX_FILES = 5;
+
+/** As the API checks it: MIME types, image/*, or extensions. */
+export function fileTypeOk(file: { name: string; type: string }, allowed: string[]): boolean {
+  const name = file.name.toLowerCase(), type = (file.type || "").toLowerCase();
+  return allowed.some((a) => {
+    a = a.trim().toLowerCase();
+    return a.startsWith(".") ? name.endsWith(a) : a.endsWith("/*") ? type.startsWith(a.slice(0, -1)) : a === type;
+  });
+}
+
 interface Props {
   assistant: Assistant;
   conversation: Conversation | null;
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, attachments: ArtifactRef[]) => Promise<void>;
+  /** Attaching and opening files (when the assistant takes them). */
+  files?: ChatFiles;
   /** Signed-in users: errors and step details. */
   detailed?: boolean;
   /** Links to the runs (editors and admins). */
@@ -58,8 +86,14 @@ interface Props {
 }
 
 /** A conversation: the assistant's welcome, the messages, live progress, and the message box. */
-export function ChatView({ assistant, conversation, onSend, detailed, runLinks, header, autoFocus }: Props) {
+export function ChatView({ assistant, conversation, onSend, files, detailed, runLinks, header, autoFocus }: Props) {
   const [draft, setDraft] = useState("");
+  const [attached, setAttached] = useState<Attaching[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const canAttach = !!(files && assistant.accepts_files);
+  const uploading = attached.some((a) => !a.ref && !a.error);
+  const ready = attached.filter((a) => a.ref);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<unknown>();
   const scroller = useRef<HTMLDivElement>(null);
@@ -77,14 +111,45 @@ export function ChatView({ assistant, conversation, onSend, detailed, runLinks, 
     if (!pending && autoFocus !== false) box.current?.focus();
   }, [pending, autoFocus]);
 
+  const update = (id: number, change: Partial<Attaching>) =>
+    setAttached((list) => list.map((a) => (a.id === id ? { ...a, ...change } : a)));
+  const drop = (id: number) => setAttached((list) => {
+    const a = list.find((x) => x.id === id);
+    if (a?.image) URL.revokeObjectURL(a.image);
+    return list.filter((x) => x.id !== id);
+  });
+
+  const attach = (chosen: FileList | File[]) => {
+    if (!canAttach || !files) return;
+    const types = assistant.file_types ?? [];
+    const maxMb = assistant.max_file_mb || 20;
+    let room = MAX_FILES - attached.length;
+    for (const file of Array.from(chosen)) {
+      const id = Math.random();
+      const image = file.type.startsWith("image/") ? URL.createObjectURL(file) : null;
+      const item: Attaching = { id, name: file.name, image, progress: 0 };
+      if (room-- <= 0) item.error = `at most ${MAX_FILES} files per message`;
+      else if (types.length && !fileTypeOk(file, types)) item.error = "this type of file is not accepted";
+      else if (file.size > maxMb * 1024 * 1024) item.error = `larger than ${maxMb} MB`;
+      setAttached((list) => [...list, item]);
+      if (item.error) continue;
+      files.upload(file, (f) => update(id, { progress: f })).then(
+        (ref) => update(id, { ref, progress: 1 }),
+        (e) => update(id, { error: (e as Error).message }),
+      );
+    }
+  };
+
   const send = async () => {
     const text = draft.trim();
-    if (!text || sending || pending) return;
+    if ((!text && !ready.length) || sending || pending || uploading) return;
     setSending(true);
     setError(undefined);
     try {
-      await onSend(text);
+      await onSend(text, ready.map((a) => a.ref!));
       setDraft("");
+      attached.forEach((a) => a.image && URL.revokeObjectURL(a.image));
+      setAttached([]);
     } catch (e) {
       setError(e);
     } finally {
@@ -93,14 +158,17 @@ export function ChatView({ assistant, conversation, onSend, detailed, runLinks, 
   };
 
   return (
-    <div className="chat">
+    <div className={`chat${dragging ? " dragging" : ""}`}
+      onDragOver={canAttach ? (e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } } : undefined}
+      onDragLeave={canAttach ? (e) => { if (e.currentTarget === e.target) setDragging(false); } : undefined}
+      onDrop={canAttach ? (e) => { e.preventDefault(); setDragging(false); attach(e.dataTransfer.files); } : undefined}>
       {header}
       <div className="chat-scroll" ref={scroller} aria-live="polite">
         <div className="chat-messages">
           {assistant.welcome && (
             <div className="chat-msg assistant"><div className="chat-bubble" dir="auto"><RichText text={assistant.welcome} /></div></div>
           )}
-          {messages.map((m) => <Message key={m.id} m={m} detailed={detailed} runLinks={runLinks} />)}
+          {messages.map((m) => <Message key={m.id} m={m} detailed={detailed} runLinks={runLinks} link={files?.link} />)}
           {!messages.length && !assistant.welcome && (
             <div className="chat-empty muted">{assistant.description || `Ask ${assistant.title} anything.`}</div>
           )}
@@ -108,7 +176,30 @@ export function ChatView({ assistant, conversation, onSend, detailed, runLinks, 
       </div>
       <form className="chat-composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
         <ErrorText error={error} />
+        {attached.length > 0 && (
+          <div className="chat-attaching" aria-label="Files to send">
+            {attached.map((a) => (
+              <div key={a.id} className={`chat-chip${a.error ? " failed" : ""}`} title={a.error ?? a.name}>
+                {a.image ? <img src={a.image} alt="" /> : <Icon name="file" size={14} />}
+                <span className="ellipsis">{a.name}</span>
+                {a.error ? <span className="small-text">{a.error}</span>
+                  : !a.ref && <span className="faint small-text">{Math.round(a.progress * 100)}%</span>}
+                <button type="button" className="ghost icon small" aria-label={`Remove ${a.name}`} onClick={() => drop(a.id)}><Icon name="x" size={12} /></button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="chat-input">
+          {canAttach && (
+            <>
+              <button type="button" className="ghost icon chat-attach" aria-label="Attach files or photos" title="Attach files or photos"
+                      disabled={attached.length >= MAX_FILES} onClick={() => picker.current?.click()}>
+                <Icon name="paperclip" />
+              </button>
+              <input ref={picker} type="file" multiple hidden accept={(assistant.file_types ?? []).join(",")}
+                     onChange={(e) => { if (e.target.files) attach(e.target.files); e.target.value = ""; }} />
+            </>
+          )}
           <textarea
             ref={box}
             rows={1}
@@ -118,6 +209,7 @@ export function ChatView({ assistant, conversation, onSend, detailed, runLinks, 
             aria-label="Message"
             placeholder={assistant.placeholder || "Write a message…"}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={canAttach ? (e) => { if (e.clipboardData.files.length) { e.preventDefault(); attach(e.clipboardData.files); } } : undefined}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -125,8 +217,8 @@ export function ChatView({ assistant, conversation, onSend, detailed, runLinks, 
               }
             }}
           />
-          <button type="submit" className="primary icon chat-send" disabled={!draft.trim() || sending || pending}
-                  aria-label="Send" title={pending ? "The assistant is answering" : "Send (Enter)"}>
+          <button type="submit" className="primary icon chat-send" disabled={(!draft.trim() && !ready.length) || sending || pending || uploading}
+                  aria-label="Send" title={pending ? "The assistant is answering" : uploading ? "Uploading…" : "Send (Enter)"}>
             <Icon name="send" />
           </button>
         </div>
@@ -135,9 +227,16 @@ export function ChatView({ assistant, conversation, onSend, detailed, runLinks, 
   );
 }
 
-function Message({ m, detailed, runLinks }: { m: ChatMessage; detailed?: boolean; runLinks?: boolean }) {
+function Message({ m, detailed, runLinks, link }: { m: ChatMessage; detailed?: boolean; runLinks?: boolean; link?: ChatFiles["link"] }) {
   if (m.role === "user") {
-    return <div className="chat-msg user"><div className="chat-bubble" dir="auto">{m.content}</div></div>;
+    return (
+      <div className="chat-msg user">
+        {!!m.attachments?.length && (
+          <div className="chat-files">{m.attachments.map((f) => <Attachment key={f.$artifact} f={f} link={link} />)}</div>
+        )}
+        {m.content && <div className="chat-bubble" dir="auto">{m.content}</div>}
+      </div>
+    );
   }
   if (m.status === "pending") {
     const waiting = m.progress?.state === "waiting";
@@ -162,5 +261,35 @@ function Message({ m, detailed, runLinks }: { m: ChatMessage; detailed?: boolean
         <div className="chat-meta"><Link to={`/runs/${m.run_id}`}>View run</Link></div>
       )}
     </div>
+  );
+}
+
+/** A file sent in the conversation: a photo shows as a thumbnail, other files as a chip; both open it. */
+function Attachment({ f, link }: { f: ArtifactRef; link?: ChatFiles["link"] }) {
+  const name = f.filename || f.$artifact.split("/").pop() || "file";
+  const image = (f.content_type ?? "").startsWith("image/");
+  const [src, setSrc] = useState<string | null>(null);
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    if (!image || !link) return;
+    let off = false;
+    link(f).then((u) => !off && setSrc(u), () => !off && setGone(true));
+    return () => { off = true; };
+  }, [f.$artifact, image, link]); // eslint-disable-line react-hooks/exhaustive-deps
+  const open = async () => {
+    try {
+      window.open(await link!(f), "_blank", "noopener");
+    } catch {
+      setGone(true);
+    }
+  };
+  if (gone) return <span className="chat-chip gone" title="This file was removed"><Icon name="file" size={14} /> <span className="ellipsis">{name}</span></span>;
+  if (image && src) {
+    return <button type="button" className="chat-photo" onClick={open} title={name}><img src={src} alt={name} /></button>;
+  }
+  return (
+    <button type="button" className="chat-chip" onClick={link ? open : undefined} disabled={!link} title={name}>
+      <Icon name={image ? "eye" : "file"} size={14} /> <span className="ellipsis">{name}</span>
+    </button>
   );
 }

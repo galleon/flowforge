@@ -192,6 +192,8 @@ Compose they both read `.env`.
 | `FLOWFORGE_ARTIFACT_URL_TTL_S` | `3600` | How long the signed file URLs handed to services stay valid, in seconds. |
 | `FLOWFORGE_MAX_ARTIFACT_MB` | `1024` | Largest file accepted, from users and from services. The `ui` container's nginx also caps uploads at 1 GB (`client_max_body_size` in `frontend/nginx.conf`). |
 | `FLOWFORGE_INLINE_VALUE_KB` | `64` | Node outputs and run parameters larger than this go to the file store, the engine keeping a reference (its history takes at most ~2 MB per value). Needs file storage; without it, a run with a value over ~2 MB fails. |
+| `FLOWFORGE_CHAT_MAX_FILE_MB` | `20` | Largest file people can attach in a chat (assistants whose workflow takes `attachments`). |
+| `FLOWFORGE_CHAT_FILE_TYPES` | images, PDF, text, CSV, Markdown, Word, Excel, PowerPoint | The types accepted in a chat, as JSON: MIME types, `image/*`, or extensions (`[".docx"]`). |
 | `FLOWFORGE_RUN_RETENTION_DAYS` | `90` | Runs are deleted this long after they end, with their files and large values, and the uploads only they used (see 5.5). `0`: kept for good. |
 | `FLOWFORGE_UPLOAD_RETENTION_DAYS` | `30` | Uploads no run, instance or pending approval uses are deleted this long after the upload. `0`: kept for good. |
 | `FLOWFORGE_TEST_FILE_RETENTION_DAYS` | `7` | The files of service tests (Services page, *Test*). `0`: kept for good. |
@@ -489,6 +491,10 @@ are yours. Before you open one:
 - The widget loads `/widget.js` and the page `/c/<key>` from Flowforge into the website, so the
   site's visitors must reach Flowforge's web address (HTTPS in production).
 - *Change link* stops the old page and widget at once; turning chat off closes everything.
+- If the workflow takes `attachments`, visitors can send files and photos (at most 20 per 10
+  minutes in a conversation, `FLOWFORGE_CHAT_MAX_FILE_MB` each, the types in
+  `FLOWFORGE_CHAT_FILE_TYPES`). They are stored as the instance owner's uploads and follow the
+  retention rules (5.5). The default types leave out HTML and scripts, and files open in a sandbox.
 
 ## 7. Production checklist
 

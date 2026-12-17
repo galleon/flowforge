@@ -3,7 +3,9 @@
 An instance becomes an assistant when chat is turned on and its workflow follows the contract:
 a `message` parameter (the new message, text) and a `reply` output (the answer, text). Optional
 parameters it may declare: `history` (the conversation so far, oldest first: [{role, content}],
-trimmed to a budget) and `chat` ({conversation_id, channel, user: {email, name} or null}).
+trimmed to a budget), `chat` ({conversation_id, channel, user: {email, name} or null}) and
+`attachments` (a list of files: the files sent with this message; declaring it lets people attach
+files and photos).
 
 Each message starts a run of the instance (as its owner, trigger "chat"). The assistant's message
 stays `pending` while the run goes on, with its progress (working, waiting for an approval); the
@@ -28,6 +30,8 @@ from .models import Approval, ChatMessage, Conversation, Instance, NodeRun, Run,
 
 REPLY = "reply"
 MESSAGE = "message"
+ATTACHMENTS = "attachments"
+MAX_ATTACHMENTS = 5  # per message
 HISTORY_TURNS = int(os.getenv("FLOWFORGE_CHAT_HISTORY_TURNS", "20"))  # most recent turns handed to the run
 HISTORY_CHARS = int(os.getenv("FLOWFORGE_CHAT_HISTORY_CHARS", "24000"))  # and at most this much text
 MAX_MESSAGE = 4000
@@ -68,10 +72,31 @@ def contract_issues(graph: dict | None) -> list[str]:
         issues.append("the workflow needs a text parameter `message` (the user's message)")
     if REPLY not in (graph.get("outputs") or {}):
         issues.append("the workflow needs an output `reply` (the assistant's answer, as text)")
-    required = set((graph.get("params_schema") or {}).get("required") or []) - {MESSAGE, "history", "chat"}
+    a = props.get(ATTACHMENTS)
+    if a is not None and not (isinstance(a, dict) and a.get("type") == "array"):
+        issues.append("the parameter `attachments` must be a list of files")
+    required = set((graph.get("params_schema") or {}).get("required") or []) - {MESSAGE, "history", "chat", ATTACHMENTS}
     if required:
         issues.append(f"other required parameters must have values in the instance: {', '.join(sorted(required))}")
     return issues
+
+
+def accepts_files(graph: dict | None) -> bool:
+    """The workflow takes the files sent with a message (an `attachments` list parameter)."""
+    a = (((graph or {}).get("params_schema") or {}).get("properties") or {}).get(ATTACHMENTS)
+    return isinstance(a, dict) and a.get("type") == "array"
+
+
+def file_type_ok(filename: str, content_type: str, allowed: list[str]) -> bool:
+    name, ctype = (filename or "").lower(), (content_type or "").split(";")[0].strip().lower()
+    for a in (x.strip().lower() for x in allowed):
+        if a.startswith(".") and name.endswith(a):
+            return True
+        if a.endswith("/*") and ctype.startswith(a[:-1]):
+            return True
+        if a == ctype:
+            return True
+    return False
 
 
 async def history(db: AsyncSession, conv: Conversation, before: datetime | None = None) -> list[dict]:
@@ -89,9 +114,12 @@ async def history(db: AsyncSession, conv: Conversation, before: datetime | None 
     return out[::-1]
 
 
-def run_params(inst: Instance, graph: dict, message: str, hist: list[dict], conv: Conversation) -> dict:
+def run_params(inst: Instance, graph: dict, message: str, hist: list[dict], conv: Conversation,
+               attachments: list[dict] | None = None) -> dict:
     props = ((graph.get("params_schema") or {}).get("properties") or {})
     params = {**(inst.params or {}), MESSAGE: message}
+    if ATTACHMENTS in props:
+        params[ATTACHMENTS] = attachments or []
     if "history" in props:
         params["history"] = hist
     if "chat" in props:
@@ -167,7 +195,7 @@ async def progress(s: AsyncSession, msg: ChatMessage, detailed: bool) -> dict | 
 def message_out(m: ChatMessage, detailed: bool, prog: dict | None = None) -> dict[str, Any]:
     out = {"id": str(m.id), "role": m.role, "content": m.content, "status": m.status,
            "created_at": m.created_at.isoformat(), "finished_at": m.finished_at.isoformat() if m.finished_at else None,
-           "progress": prog}
+           "progress": prog, "attachments": m.attachments or []}
     if detailed:
         out |= {"run_id": str(m.run_id) if m.run_id else None, "data": m.data, "error": m.error}
     elif m.status == "failed":

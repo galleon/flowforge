@@ -316,15 +316,27 @@ of the instance page), if its workflow follows a small contract:
 | `message` parameter (string, required) | the new message |
 | `history` parameter (array, optional) | the conversation so far, oldest first: `[{role: user\|assistant, content}]`, the last 20 turns (at most 24,000 characters: `FLOWFORGE_CHAT_HISTORY_TURNS`, `…_CHARS`) |
 | `chat` parameter (object, optional) | `{conversation_id, channel: app\|web, user: {email, name} or null}` |
+| `attachments` parameter (array of files, optional) | the files and photos sent with this message (`{"type": "array", "items": {"type": "object", "format": "artifact"}}`); declaring it adds an attach button to the chat |
 | `reply` output (string) | the answer; the other outputs are kept with the message (signed-in users see them) |
 
-Each message starts a run of the instance, as its owner (trigger `chat`), so viewers can chat
-too. The `llm` and `agent` services take `history` as an input (map `params.history` to it) and
+Each message starts a run of the instance (trigger `chat`): a signed-in user's runs are theirs
+(viewers can chat too), a visitor's go as the instance's owner. The `llm` and `agent` services take `history` as an input (map `params.history` to it) and
 put it before the prompt as earlier turns: map `params.message` to `prompt` and the agent's
 `text` to `reply`, and you have an assistant that remembers the conversation and uses your
 tools. While the run goes on, the person sees that the assistant is working, or waiting for an
 approval (a gated tool call, an approval node). A failed run, or no `reply`, gives a failed
 message (with the reason for signed-in users, a generic apology for visitors).
+
+**Files in a chat.** When the workflow declares `attachments`, people attach files and photos
+(button, paste or drag and drop; at most 5 per message). Each is uploaded to the conversation
+first (`POST /api/conversations/{id}/files`, or `/api/chat/{key}/conversations/{id}/files` with
+the visitor's token), then named in the message (`{"content": …, "attachments": [ref, …]}`); a
+message may be files alone. Only files uploaded to that conversation can be sent or opened there
+(`…/link`). A visitor's files belong to the instance's owner. Types and size:
+`FLOWFORGE_CHAT_FILE_TYPES` (default images, PDF, text, CSV, Markdown, Word, Excel, PowerPoint)
+and `FLOWFORGE_CHAT_MAX_FILE_MB` (20). `history` carries the text of earlier turns, not their
+files: a workflow that needs an earlier photo should keep what it learnt from it in its reply.
+Files follow the retention rules: kept with the runs they were sent to.
 
 Signed-in users chat in **Chat**. *Open to visitors* gives the assistant a public key: anyone with
 its page link (`/c/<key>`) chats without signing in, and the widget puts that page in a corner of

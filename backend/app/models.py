@@ -343,6 +343,7 @@ class ChatMessage(Base):
     status: Mapped[str] = mapped_column(String(10), default="done")  # pending | done | failed
     run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), index=True)
     data: Mapped[dict | None] = mapped_column(JSON)  # the run's other outputs (actions, sources...)
+    attachments: Mapped[list | None] = mapped_column(JSON)  # user messages: the files sent with it (artifact refs)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -359,4 +360,7 @@ class Upload(Base):
     filename: Mapped[str | None] = mapped_column(String(200))
     size: Mapped[int | None] = mapped_column()
     content_type: Mapped[str | None] = mapped_column(String(200))
+    # attached in a chat: only that conversation's messages may send it
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("conversations.id", ondelete="SET NULL"),
+                                                              index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
