@@ -1,0 +1,98 @@
+"""Opt-in browser smoke test with real Temporal, approval, Kokoro and WebGL."""
+import asyncio
+import json
+import os
+import runpy
+
+import httpx2
+import pytest
+
+from app import speech
+from .conftest import ROOT, login
+from .test_agent import FakeClaude, agent, use  # noqa: F401
+from .test_chat import answered
+from .test_runs import publish, services
+
+
+@pytest.mark.skipif(not (os.getenv("TEST_CHAT_UI") and os.getenv("TEST_KOKORO_URL")),
+                    reason="requires built UI, Playwright and Kokoro")
+async def test_speaking_demo(api, engine, agent, monkeypatch):
+    from playwright.async_api import async_playwright, expect
+
+    demo = ROOT / "demos/customer-service"
+    setup = runpy.run_path(str(demo / "flowforge/setup_flowforge.py"))
+    h = await login(api)
+    ag, _ = await services(api, h, "agent", "text-stats")
+    graph = setup["chat_graph"]({"agent": ag}, "", (demo / "data/policy.md").read_text(), [])
+    config = graph["nodes"][0]["config"]
+    assert "cs.create_return" in config["tool_approval"]["tools"]
+    # Exercise the real gate without a live model, Odoo credentials or a business write.
+    config.pop("chat_model")
+    config["tools"] = config["tool_approval"]["tools"] = ["text-stats"]
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    agent.APPROVAL_POLL_FACTOR = 0.02
+    reply = "The return request for your damaged gripper has been approved."
+    fake = FakeClaude([
+        ([use(1, "text-stats", {"text": "return damaged gripper"})], "tool_use"),
+        ([{"type": "text", "text": reply}], "end_turn"),
+    ])
+    agent.TRANSPORT = httpx2.MockTransport(fake.handler)
+    wid = await publish(api, h, graph, name="customer-service-chat")
+    inst = (await api.post(f"/api/workflows/{wid}/instances", headers=h, json={"name": "website"})).json()
+    path = "/api/instances/" + inst["id"]
+    await api.put(path, headers=h, json={"chat_enabled": True, "chat_settings": {
+        "title": "Northwind Robotics support", "multimodal": {"enabled": True, "avatar": True}}})
+    key = (await api.post(path + "/chat-key", headers=h)).json()["chat_key"]
+    base = f"/api/chat/{key}/conversations"
+    visitor = (await api.post(base)).json()
+    auth = {"X-Chat-Token": visitor["token"]}
+    url = base + "/" + visitor["id"]
+    monkeypatch.setattr(speech, "provider", lambda: speech.Kokoro(os.environ["TEST_KOKORO_URL"]))
+
+    async def read():
+        return (await api.get(url, headers=auth)).json()
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(args=["--enable-unsafe-swiftshader"])
+        page = await browser.new_page()
+        requests = []
+
+        async def proxy(route):
+            request = route.request
+            path = request.url.split("/api/", 1)[1]
+            if path.endswith("/events"):
+                # ASGITransport buffers endless responses. Deliver a fresh snapshot on reconnect.
+                return await route.fulfill(content_type="text/event-stream",
+                                           body="event: snapshot\ndata: " + json.dumps(await read()) + "\n\n")
+            if path.endswith("/speech"):
+                requests.append(path)
+            headers = {"X-Chat-Token": request.headers.get("x-chat-token", ""), "Content-Type": "application/json"}
+            res = await api.request(request.method, "/api/" + path, headers=headers, content=request.post_data)
+            await route.fulfill(status=res.status_code, body=res.content, content_type=res.headers["content-type"])
+
+        await page.route("**/api/**", proxy)
+        await page.add_init_script(f"localStorage.setItem('ffchat:{key}', JSON.stringify("
+                                   f"{{id:'{visitor['id']}',token:'{visitor['token']}'}}))")
+        await page.goto(os.environ["TEST_CHAT_UI"] + "/c/" + key)
+        await page.locator("select").select_option("Avatar")
+        await expect(page.locator("canvas")).to_be_visible(timeout=20000)
+        await expect(page.get_by_text("Loading avatar…")).to_have_count(0, timeout=30000)
+        await page.locator("textarea").fill("Please return the damaged gripper on S00001.")
+        await page.locator("textarea").press("Enter")
+        await expect(page.get_by_text("Waiting for approval", exact=True).first).to_be_visible(timeout=30000)
+        assert not requests
+        approval = (await api.get("/api/approvals", headers=h)).json()[0]
+        await api.post(f"/api/approvals/{approval['id']}/decision", headers=h, json={"approve": True})
+        assert (await answered(read, 2))["messages"][-1]["content"] == reply
+        speaking = page.get_by_text("Speaking", exact=True)
+        await expect(speaking).to_be_visible(timeout=60000)
+        await page.get_by_text("Stop", exact=True).click()
+        await asyncio.sleep(2.5)
+        assert len(requests) == 1
+        await page.get_by_text("Replay", exact=True).click()
+        await expect(speaking).to_be_visible(timeout=60000)
+        await page.locator("select").select_option("Text")
+        await expect(page.locator("canvas")).to_have_count(0)
+        await expect(page.get_by_text(reply)).to_be_visible()
+        assert len(requests) == 2
+        await browser.close()

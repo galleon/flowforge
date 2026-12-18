@@ -321,13 +321,22 @@ export interface Instance {
   updated_at: string;
 }
 
+export interface SpeechSettings {
+  enabled: boolean;
+  avatar: boolean;
+  speed: number;
+  voice: "af_heart" | "af_bella" | "am_adam";
+}
+
 export interface ChatSettings {
+  multimodal?: SpeechSettings | null;
   title?: string;
   welcome?: string;
   placeholder?: string;
 }
 
 export interface Assistant {
+  multimodal?: SpeechSettings | null;
   instance_id: string;
   title: string;
   description: string;

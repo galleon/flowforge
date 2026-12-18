@@ -1,3 +1,4 @@
+import type { SpeechMode } from "../components/SpeechPanel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { ApiError, uploadFile, type ArtifactRef, type Assistant, type Conversation } from "../api";
@@ -10,9 +11,18 @@ import { Icon } from "../components/ui";
  * token are kept in this browser, so a visitor finds it again on the next visit.
  */
 export function PublicChat() {
+  const [mode, setMode] = useState<SpeechMode>("Text");
   const { key = "" } = useParams();
   const [search] = useSearchParams();
   const embed = search.get("embed") === "1";
+  useEffect(() => {
+    if (!embed) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.source === window.parent && event.data?.type === "flowforge-chat:hidden") setMode("Text");
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [embed]);
   const store = `ffchat:${key}`;
   const [assistant, setAssistant] = useState<Assistant>();
   const [unavailable, setUnavailable] = useState(false);
@@ -86,7 +96,7 @@ export function PublicChat() {
   if (!assistant) return <div className="public-chat" />;
   return (
     <div className={`public-chat${embed ? " embed" : ""}`}>
-      <ChatView
+      <ChatView mode={[mode, setMode]} visitor={{ key, token: saved?.token }}
         key={saved?.id ?? "new"}
         assistant={assistant}
         conversation={live}

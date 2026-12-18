@@ -1,3 +1,4 @@
+import { SpeechPanel, type SpeechMode } from "./SpeechPanel";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { readEvents, type ArtifactRef, type Assistant, type ChatMessage, type Conversation } from "../api";
@@ -72,6 +73,8 @@ export function fileTypeOk(file: { name: string; type: string }, allowed: string
 }
 
 interface Props {
+  mode: [SpeechMode, (mode: SpeechMode) => void];
+  visitor?: { key: string; token?: string };
   assistant: Assistant;
   conversation: Conversation | null;
   onSend: (text: string, attachments: ArtifactRef[]) => Promise<void>;
@@ -86,7 +89,7 @@ interface Props {
 }
 
 /** A conversation: the assistant's welcome, the messages, live progress, and the message box. */
-export function ChatView({ assistant, conversation, onSend, files, detailed, runLinks, header, autoFocus }: Props) {
+export function ChatView({ mode, visitor, assistant, conversation, onSend, files, detailed, runLinks, header, autoFocus }: Props) {
   const [draft, setDraft] = useState("");
   const [attached, setAttached] = useState<Attaching[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -162,7 +165,11 @@ export function ChatView({ assistant, conversation, onSend, files, detailed, run
       onDragOver={canAttach ? (e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } } : undefined}
       onDragLeave={canAttach ? (e) => { if (e.currentTarget === e.target) setDragging(false); } : undefined}
       onDrop={canAttach ? (e) => { e.preventDefault(); setDragging(false); attach(e.dataTransfer.files); } : undefined}>
-      {header}
+      <div>
+        {header}
+        {assistant.multimodal?.enabled && <SpeechPanel mode={mode} visitor={visitor}
+          conversation={conversation} avatar={assistant.multimodal.avatar} />}
+      </div>
       <div className="chat-scroll" ref={scroller} aria-live="polite">
         <div className="chat-messages">
           {assistant.welcome && (

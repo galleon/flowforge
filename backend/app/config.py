@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     # history takes at most ~2 MB per value, and the context of every later node carries them).
     inline_value_kb: float = 64
 
+    tts_url: str = "http://kokoro:8880"
+
     # Files people attach in a chat (assistants whose workflow declares `attachments`): largest file,
     # and the types accepted (MIME types, `image/*`, or extensions).
     chat_max_file_mb: int = 20

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { api, type ChatSettings, type Instance } from "../api";
+import { api, type ChatSettings, type SpeechSettings, type Instance } from "../api";
 import { ErrorText, Icon, useToast } from "./ui";
 
 /** Make the instance a chat assistant: settings, the in-app chat, the public page and the widget. */
@@ -10,7 +10,9 @@ export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; ed
   const [error, setError] = useState<unknown>();
   const [form, setForm] = useState<ChatSettings>(inst.chat_settings ?? {});
   useEffect(() => setForm(inst.chat_settings ?? {}), [inst.chat_settings]);
-  const dirty = ["title", "welcome", "placeholder"].some(
+  const speech: SpeechSettings = form.multimodal ?? { enabled: false, avatar: false, voice: "af_heart", speed: 1 };
+  const changeSpeech = (patch: Partial<SpeechSettings>) => setForm({ ...form, multimodal: { ...speech, ...patch } });
+  const dirty = ["multimodal", "title", "welcome", "placeholder"].some(
     (k) => (form[k as keyof ChatSettings] ?? "") !== (inst.chat_settings?.[k as keyof ChatSettings] ?? ""));
 
   const act = async (f: () => Promise<Instance>, done?: string) => {
@@ -77,6 +79,20 @@ export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; ed
                       placeholder="Shown first, from the assistant (not sent to the workflow)"
                       onChange={(e) => setForm({ ...form, welcome: e.target.value })} />
           </label>
+          <fieldset className="stack tight" disabled={!editable}>
+            <legend>Spoken replies</legend>
+            <label><input type="checkbox" checked={speech.enabled}
+              onChange={e => changeSpeech({ enabled: e.target.checked })} /> Offer audio for completed replies (requires Kokoro)</label>
+            {speech.enabled && <div className="row" style={{ flexWrap: "wrap" }}>
+              <label>Voice <select value={speech.voice} onChange={e => changeSpeech({ voice: e.target.value as SpeechSettings["voice"] })}>
+                <option value="af_heart">Heart</option><option value="af_bella">Bella</option><option value="am_adam">Adam</option>
+              </select></label>
+              <label>Speed {speech.speed}× <input type="range" min="0.5" max="2" step="0.1" value={speech.speed}
+                onChange={e => changeSpeech({ speed: Number(e.target.value) })} /></label>
+              <label><input type="checkbox" checked={speech.avatar}
+                onChange={e => changeSpeech({ avatar: e.target.checked })} /> Offer 3D avatar</label>
+            </div>}
+          </fieldset>
           {editable && (
             <div className="row">
               <button className="primary" disabled={!dirty || busy} onClick={() => put({ chat_settings: form }, "Saved")}>Save</button>

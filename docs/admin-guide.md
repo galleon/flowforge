@@ -626,3 +626,7 @@ docker compose start
 
 The API reports its state at `GET /api/health`, and every container's logs are available with
 `docker compose logs <container>`.
+
+## Spoken replies
+
+See [Speaking assistants](multimodal.md) for optional deployment, settings, API, security and validation.

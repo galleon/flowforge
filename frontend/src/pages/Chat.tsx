@@ -1,3 +1,4 @@
+import type { SpeechMode } from "../components/SpeechPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api, uploadFile, type ArtifactRef, type Assistant, type Conversation, type ConversationSummary } from "../api";
@@ -7,6 +8,7 @@ import { atLeast, useAuth } from "../auth";
 
 /** Chat with the assistants (chat-enabled instances): /chat?assistant=<instance id>, /chat/<conversation id>. */
 export function Chat() {
+  const mode = useState<SpeechMode>("Text");
   const { id } = useParams();
   const [search] = useSearchParams();
   const navigate = useNavigate();
@@ -118,7 +120,7 @@ export function Chat() {
       <section className="chat-main">
         <ErrorText error={error} />
         {assistant ? (
-          <ChatView
+          <ChatView mode={mode}
             key={live?.id ?? `new-${assistant.instance_id}`}
             assistant={assistant}
             conversation={live}

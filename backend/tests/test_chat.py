@@ -169,7 +169,8 @@ async def test_waiting_for_an_approval(api, engine):
                    "inputs": {"data": "params.message"}}],
         "edges": [], "outputs": {"reply": "nodes.ok.outputs.approved && 'Approved.' || 'Not approved.'"}}, name="gate")
     inst = (await api.post(f"/api/workflows/{wid}/instances", headers=h, json={"name": "chat"})).json()
-    await api.put(f"/api/instances/{inst['id']}", headers=h, json={"chat_enabled": True})
+    await api.put(f"/api/instances/{inst['id']}", headers=h, json={"chat_enabled": True,
+                  "chat_settings": {"multimodal": {"enabled": True}}})
     key = (await api.post(f"/api/instances/{inst['id']}/chat-key", headers=h)).json()["chat_key"]
 
     conv = (await api.post("/api/conversations", headers=h, json={"instance_id": inst["id"]})).json()
@@ -181,6 +182,7 @@ async def test_waiting_for_an_approval(api, engine):
     for _ in range(300):
         mine = (await api.get(f"/api/conversations/{conv['id']}", headers=h)).json()["messages"][1]["progress"]
         theirs = (await api.get(f"/api/chat/{key}/conversations/{visitor['id']}", headers=auth)).json()
+        message_id = theirs["messages"][1]["id"]
         theirs = theirs["messages"][1]["progress"]
         if mine and theirs and mine["state"] == theirs["state"] == "waiting":
             break
@@ -188,6 +190,8 @@ async def test_waiting_for_an_approval(api, engine):
     assert mine == {"state": "waiting", "detail": "Waiting for approval: Send the answer?"}
     assert theirs == {"state": "waiting", "detail": "Waiting for a colleague to approve"}
 
+    path = f"/api/chat/{key}/conversations/{visitor['id']}/messages/{message_id}/speech"
+    assert (await api.post(path, headers=auth)).status_code == 404
     for a in (await api.get("/api/approvals", headers=h)).json():
         await api.post(f"/api/approvals/{a['id']}/decision", headers=h, json={"approve": True})
 
