@@ -53,6 +53,7 @@
     btn.innerHTML = open ? close : chat;
     btn.setAttribute("aria-expanded", String(open));
     if (open) frame.focus();
+    else if (frame.contentWindow) frame.contentWindow.postMessage({ type: "flowforge-chat:hidden" }, origin);
   }
 
   btn.addEventListener("click", function () { toggle(!(frame && frame.classList.contains("open"))); });

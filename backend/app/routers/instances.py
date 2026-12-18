@@ -155,7 +155,7 @@ async def update_instance(instance_id: uuid.UUID, body: InstanceUpdate, db: Asyn
     if body.chat_enabled is not None:
         inst.chat_enabled = body.chat_enabled
     if body.chat_settings is not None:
-        inst.chat_settings = body.chat_settings.model_dump()
+        inst.chat_settings = body.chat_settings.model_dump(exclude_none=True)
     if body.config is not None:
         inst.config = _clean(body.config)
     if body.secrets is not None:

@@ -177,3 +177,25 @@ that customer.
 - One approver list for all the gated tools. Different approvers per tool (refunds above an amount
   for a manager, say) would be separate tools or a platform feature.
 - Photos of damaged items (a vision step on an attached picture) are not in this version.
+
+## Spoken customer service demo
+
+Use a disposable seeded Odoo environment. Approved writes affect that environment.
+Follow the [speech profile setup](../../docs/multimodal.md), then add `--speaking` to
+the existing setup_flowforge.py invocation. For an existing installation simply enable
+spoken replies and the avatar on **customer-service-chat → website**. This avoids
+republishing workflows or rotating any webhook. The inbox workflow stays unchanged.
+
+1. Open the printed visitor link and select **Avatar**. Wait for the face to load.
+2. Type “What is the status of order PO-LJV-2611 for claire.martin@lycee-jverne.example?”
+   Listen to the reply. Try Stop, Replay and Audio. The transcript stays in place.
+3. Type “One of the two parallel grippers arrived with a cracked jaw. Please arrange
+   a return for just the damaged gripper.” Supply any requested details.
+4. When the agent proposes cs.create_return, check the waiting indicator and silence.
+   In a separate authorized session review the arguments under Approvals. Approve only
+   the intended test return. Each additional gated action requires its own decision.
+5. Check the final spoken reply against the transcript and actual Odoo result.
+   Switch to Text and continue the conversation. Input is typed throughout Phase 1.
+
+For a reproducible check without Odoo writes, use the optional browser test in the
+[speaking assistant guide](../../docs/multimodal.md#validation).

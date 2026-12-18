@@ -39,7 +39,8 @@
   NVIDIA NIM…) or your own vLLM or Ollama. It returns a typed answer.
 - **Chat assistants.** Any workflow that takes a message and gives a reply becomes an assistant:
   a chat page for your team, and a public page and a widget for your website. It remembers the
-  conversation, and shows when it waits for an approval.
+  conversation, and shows when it waits for an approval. Optionally add
+  [spoken replies and a browser avatar](docs/multimodal.md).
 - **A person in the loop.** Approval nodes pause a run until someone decides. Agent tool calls
   can require approval too, with arguments editable before they run. Requests arrive as
   notifications in the app, by webhook or over MCP.

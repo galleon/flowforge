@@ -18,13 +18,14 @@ import time
 import uuid
 from collections import defaultdict, deque
 
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import chat
+from .. import chat, speech
 from .. import db as database
 from .. import events
 from ..db import get_db
@@ -32,6 +33,7 @@ from ..deps import current_user
 from ..config import get_settings
 from ..contract import is_artifact_ref
 from ..models import ChatMessage, Conversation, Instance, Role, Upload, User, WorkflowVersion
+from ..schemas import SpeechSettings
 from ..storage import Storage, StorageError, get_storage, safe_filename
 from .artifacts import LinkIn, LinkOut, storage
 from .runs import launch
@@ -55,13 +57,8 @@ def _limit(key: str, rule: tuple[int, int], what: str) -> None:
     q.append(t)
 
 
-class ChatSettings(BaseModel):
-    title: str = Field("", max_length=100, description="Shown at the top of the chat (default: the workflow's title)")
-    welcome: str = Field("", max_length=2000, description="First message shown, from the assistant (not sent to it)")
-    placeholder: str = Field("", max_length=200, description="Hint in the message box")
-
-
 class AssistantOut(BaseModel):
+    multimodal: SpeechSettings | None = None
     instance_id: uuid.UUID
     title: str
     description: str = ""
@@ -105,7 +102,8 @@ def assistant_out(inst: Instance, graph: dict | None = None) -> AssistantOut:
     st = inst.chat_settings or {}
     files = chat.accepts_files(graph)
     cfg = get_settings()
-    return AssistantOut(instance_id=inst.id, title=st.get("title") or inst.workflow.title or inst.workflow.name,
+    return AssistantOut(multimodal=st.get("multimodal"), instance_id=inst.id,
+                        title=st.get("title") or inst.workflow.title or inst.workflow.name,
                         description=inst.description or inst.workflow.description or "",
                         welcome=st.get("welcome") or "", placeholder=st.get("placeholder") or "",
                         accepts_files=files, file_types=cfg.chat_file_types if files else [],
@@ -470,3 +468,37 @@ async def public_events(key: str, conversation_id: uuid.UUID, request: Request, 
         return inst is not None and inst.chat_enabled and inst.chat_key == key
 
     return _stream(conversation_id, False, request, alive)
+
+
+async def _speech(db: AsyncSession, conv: Conversation, message_id: uuid.UUID) -> Response:
+    inst = conv.instance
+    options = SpeechSettings.model_validate((inst.chat_settings or {}).get("multimodal") or {})
+    msg = await db.get(ChatMessage, message_id)
+    if (not options.enabled or not inst.chat_enabled or msg is None or msg.conversation_id != conv.id
+            or msg.role != "assistant" or msg.status != "done" or not msg.content.strip()):
+        raise HTTPException(404, "spoken reply unavailable")
+    if len(msg.content) > 3000:
+        raise HTTPException(413, "reply too long for speech")
+    _limit(f"speech:{conv.id}", PER_CONVERSATION, "spoken replies")
+    text = msg.content
+    await db.rollback()  # release the connection before waiting for inference
+    if speech.slots.locked():
+        raise HTTPException(429, "speech busy")
+    try:
+        async with speech.slots, asyncio.timeout(60):
+            audio = await speech.provider().synthesize(text, options)
+    except (httpx.HTTPError, TimeoutError, ValueError):
+        raise HTTPException(503, "speech unavailable") from None
+    return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/conversations/{conversation_id}/messages/{message_id}/speech", response_class=Response)
+async def spoken_reply(conversation_id: uuid.UUID, message_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                       user: User = Depends(current_user)):
+    return await _speech(db, await _mine(db, conversation_id, user), message_id)
+
+
+@router.post("/chat/{key}/conversations/{conversation_id}/messages/{message_id}/speech", response_class=Response)
+async def visitor_speech(key: str, conversation_id: uuid.UUID, message_id: uuid.UUID,
+                         db: AsyncSession = Depends(get_db), x_chat_token: str | None = Header(None)):
+    return await _speech(db, await _visitor(db, key, conversation_id, x_chat_token), message_id)

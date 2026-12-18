@@ -1,0 +1,110 @@
+import os
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from app import speech
+from app.schemas import SpeechSettings
+from .conftest import login
+from .test_api import make_user
+from .test_chat import answered, assistant
+from .test_runs import services
+
+
+async def test_speech_access(api, engine, monkeypatch):
+    h = await login(api)
+    other = await make_user(api, h, "speaker@test.io", "viewer")
+    (stats,) = await services(api, h, "text-stats")
+    inst = await assistant(api, h, stats)
+    url = f"/api/instances/{inst['id']}"
+    settings = inst["chat_settings"]
+    assert "multimodal" not in settings
+    provider = AsyncMock()
+    provider.synthesize.return_value = b"mp3"
+    monkeypatch.setattr(speech, "provider", lambda: provider)
+
+    async def configure(options):
+        return await api.put(url, headers=h, json={"chat_settings": {**settings, "multimodal": options}})
+
+    for bad in [{"speed": 10}, {"voice": "../x"}, {"url": "http://example.org"}]:
+        assert (await configure(bad)).status_code == 422
+
+    async def turn(path, headers):
+        await api.post(path + "/messages", headers=headers, json={"content": "order status"})
+        async def read():
+            return (await api.get(path, headers=headers)).json()
+        user, reply = (await answered(read, 2))["messages"]
+        return [path + "/messages/" + m["id"] + "/speech" for m in (user, reply)]
+
+    conv = (await api.post("/api/conversations", headers=h, json={"instance_id": inst["id"]})).json()
+    user, reply = await turn("/api/conversations/" + conv["id"], h)
+    assert (await api.post(reply, headers=h)).status_code == 404
+    assert (await configure({"enabled": True, "avatar": True})).status_code == 200
+    assert (await api.post(user, headers=h)).status_code == 404
+    assert (await api.post(reply, headers=other)).status_code == 404
+    provider.synthesize.assert_not_called()
+    res = await api.post(reply, headers=h)
+    assert res.content == b"mp3" and "no-store" in res.headers["cache-control"]
+    provider.synthesize.assert_awaited_once_with("You wrote 2 words.", SpeechSettings(enabled=True, avatar=True))
+
+    key = (await api.post(url + "/chat-key", headers=h)).json()["chat_key"]
+    public = f"/api/chat/{key}/conversations"
+    visitor = (await api.post(public)).json()
+    headers = {"X-Chat-Token": visitor["token"]}
+    _, answer = await turn(public + "/" + visitor["id"], headers)
+    assert (await api.post(answer)).status_code == 404
+    assert (await api.post(answer, headers={"X-Chat-Token": "bad"})).status_code == 404
+    assert (await api.post(answer.replace(answer.split("/")[-2], reply.split("/")[-2]), headers=headers)).status_code == 404
+    assert (await api.post(answer, headers=headers)).content == b"mp3"
+    provider.synthesize.side_effect = httpx.ConnectError("private endpoint")
+    res = await api.post(answer, headers=headers)
+    assert res.status_code == 503 and "private" not in res.text
+    assert (await api.get(public + "/" + visitor["id"], headers=headers)).json()["messages"][1]["content"] == "You wrote 2 words."
+    await api.delete(url + "/chat-key", headers=h)
+    assert (await api.post(answer, headers=headers)).status_code == 404
+
+
+async def test_kokoro(monkeypatch):
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    provider = speech.provider()
+    assert isinstance(provider, speech.Kokoro)
+    client.get.return_value = httpx.Response(200)
+    assert await provider.healthy()
+    client.get.side_effect = httpx.ConnectError("offline")
+    assert not await provider.healthy()
+
+
+@pytest.mark.skipif(not os.getenv("TEST_KOKORO_URL"), reason="requires optional speech service")
+async def test_real_kokoro():
+    provider = speech.Kokoro(os.environ["TEST_KOKORO_URL"])
+    assert await provider.healthy()
+    audio = await provider.synthesize("Welcome to Northwind Robotics support.", SpeechSettings())
+    assert len(audio) > 1024
+
+
+async def test_batch_contract(monkeypatch):
+    import json
+
+    response = httpx.Response(200, headers={"content-type": "audio/mpeg"}, content=b"audio")
+
+    def handle(request):
+        assert str(request.url) == "http://kokoro:8880/v1/audio/speech"
+        assert json.loads(request.content) == {"input": "Approved.", "voice": "af_bella", "speed": 1.2,
+                                               "response_format": "mp3", "model": "kokoro", "stream": False}
+        return response
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(handle), **kw))
+    provider = speech.Kokoro("http://kokoro:8880/")
+    options = SpeechSettings(voice="af_bella", speed=1.2)
+    assert await provider.synthesize("Approved.", options) == b"audio"
+    response = httpx.Response(200, json={"error": "details"})
+    with pytest.raises(ValueError):
+        await provider.synthesize("Approved.", options)
+    monkeypatch.setattr(speech, "MAX_BYTES", 2)
+    response = httpx.Response(200, headers={"content-type": "audio/mpeg"}, content=b"audio")
+    with pytest.raises(ValueError):
+        await provider.synthesize("Approved.", options)

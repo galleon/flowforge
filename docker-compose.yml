@@ -1,6 +1,18 @@
 name: flowforge
 
 services:
+  kokoro:
+    profiles: [speech]
+    image: ghcr.io/remsky/kokoro-fastapi-cpu@sha256:f54c5960c2b9387f6349080a9944f8bc7e8cdb98a4ef9238cb0b0f9ff9795f44
+    environment:
+      DOWNLOAD_MODEL: "false"
+      HF_HUB_OFFLINE: "1"
+      ENABLE_WEBSOCKET_TTS: "false"
+      ENABLE_SSML: "false"
+      ENABLE_WEB_PLAYER: "false"
+      ENABLE_VOICE_TAGS: "false"
+      API_LOG_LEVEL: "ERROR"
+
   postgres:
     image: postgres:16-alpine
     environment:
@@ -45,6 +57,7 @@ services:
     build: ./backend
     env_file: .env
     environment: &backend-env
+      FLOWFORGE_TTS_URL: ${FLOWFORGE_TTS_URL:-http://kokoro:8880}
       FLOWFORGE_DATABASE_URL: postgresql+asyncpg://flowforge:${FLOWFORGE_DB_PASSWORD:-flowforge}@postgres:5432/flowforge
       FLOWFORGE_S3_ENDPOINT: http://seaweedfs:8333
       FLOWFORGE_S3_ACCESS_KEY: ${FLOWFORGE_S3_ACCESS_KEY:-flowforge}

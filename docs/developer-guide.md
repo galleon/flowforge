@@ -473,3 +473,7 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
      held) until an approver decides in Approvals, on the run page or over MCP; expiry, reject
      policy, editable data, webhook notification; per-tool approval of agent calls (the platform
      holds the call until a person decides; edited arguments, refusals reach the model)
+
+## Spoken replies
+
+See [Speaking assistants](multimodal.md) for optional deployment, settings, API, security and validation.
