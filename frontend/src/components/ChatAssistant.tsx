@@ -3,6 +3,15 @@ import { Link } from "react-router";
 import { api, type ChatSettings, type SpeechSettings, type Instance } from "../api";
 import { ErrorText, Icon, useToast } from "./ui";
 
+const SPEECH_DEFAULTS: SpeechSettings = { enabled: false, avatar: false, voice: "af_heart", speed: 1 };
+const withDefaults = (s?: SpeechSettings | null): SpeechSettings => ({ ...SPEECH_DEFAULTS, ...(s ?? {}) });
+
+/** The same speech settings (none set counts as the defaults). */
+export function sameSpeech(a?: SpeechSettings | null, b?: SpeechSettings | null): boolean {
+  const x = withDefaults(a), y = withDefaults(b);
+  return (Object.keys(SPEECH_DEFAULTS) as (keyof SpeechSettings)[]).every((k) => x[k] === y[k]);
+}
+
 /** Make the instance a chat assistant: settings, the in-app chat, the public page and the widget. */
 export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; editable: boolean; onChange: (i: Instance) => void }) {
   const toast = useToast();
@@ -10,9 +19,9 @@ export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; ed
   const [error, setError] = useState<unknown>();
   const [form, setForm] = useState<ChatSettings>(inst.chat_settings ?? {});
   useEffect(() => setForm(inst.chat_settings ?? {}), [inst.chat_settings]);
-  const speech: SpeechSettings = form.multimodal ?? { enabled: false, avatar: false, voice: "af_heart", speed: 1 };
+  const speech: SpeechSettings = withDefaults(form.multimodal);
   const changeSpeech = (patch: Partial<SpeechSettings>) => setForm({ ...form, multimodal: { ...speech, ...patch } });
-  const dirty = ["multimodal", "title", "welcome", "placeholder"].some(
+  const dirty = !sameSpeech(form.multimodal, inst.chat_settings?.multimodal) || ["title", "welcome", "placeholder"].some(
     (k) => (form[k as keyof ChatSettings] ?? "") !== (inst.chat_settings?.[k as keyof ChatSettings] ?? ""));
 
   const act = async (f: () => Promise<Instance>, done?: string) => {

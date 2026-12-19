@@ -57,3 +57,10 @@ it("reports a provider failure without starting audio", async () => {
   expect(status).toHaveBeenLastCalledWith(expect.stringContaining("Audio unavailable"));
   player.dispose();
 });
+
+it("sends no Authorization header without a token (no storage here)", async () => {
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response("audio"));
+  vi.stubGlobal("fetch", fetch);
+  await fetchSpeech("c", "r", new AbortController().signal);
+  expect(new Headers(fetch.mock.calls[0][1].headers).has("authorization")).toBe(false);
+});

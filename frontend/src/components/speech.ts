@@ -17,7 +17,10 @@ export function claimReply(seen: Set<string>, message?: ChatMessage) {
 export async function fetchSpeech(conversation: string, message: string, signal: AbortSignal, visitor?: Visitor) {
   const headers = new Headers();
   if (visitor) headers.set("X-Chat-Token", visitor.token ?? "");
-  else headers.set("Authorization", "Bearer " + getToken());
+  else {
+    const token = getToken();
+    if (token) headers.set("Authorization", "Bearer " + token);
+  }
   const prefix = visitor ? "/api/chat/" + encodeURIComponent(visitor.key) : "/api";
   const res = await fetch(prefix + "/conversations/" + conversation + "/messages/" + message + "/speech",
     { method: "POST", headers, signal });

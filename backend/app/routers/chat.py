@@ -47,14 +47,20 @@ PER_CONVERSATION_FILES = (20, 600)  # at most 20 files per 10 minutes in one con
 _recent: dict[str, deque] = defaultdict(deque)
 
 
-def _limit(key: str, rule: tuple[int, int], what: str) -> None:
+def _limit(key: str, rule: tuple[int, int], what: str, record: bool = True) -> None:
+    """Refuse when `key` reached its rule; count this request too (record=False: count it later, with _count)."""
     n, window = rule
     q, t = _recent[key], time.monotonic()
     while q and q[0] < t - window:
         q.popleft()
     if len(q) >= n:
         raise HTTPException(429, f"too many {what}: try again later")
-    q.append(t)
+    if record:
+        q.append(t)
+
+
+def _count(key: str) -> None:
+    _recent[key].append(time.monotonic())
 
 
 class AssistantOut(BaseModel):
@@ -102,7 +108,7 @@ def assistant_out(inst: Instance, graph: dict | None = None) -> AssistantOut:
     st = inst.chat_settings or {}
     files = chat.accepts_files(graph)
     cfg = get_settings()
-    return AssistantOut(multimodal=st.get("multimodal"), instance_id=inst.id,
+    return AssistantOut(multimodal=speech.stored_settings(st.get("multimodal")), instance_id=inst.id,
                         title=st.get("title") or inst.workflow.title or inst.workflow.name,
                         description=inst.description or inst.workflow.description or "",
                         welcome=st.get("welcome") or "", placeholder=st.get("placeholder") or "",
@@ -472,14 +478,15 @@ async def public_events(key: str, conversation_id: uuid.UUID, request: Request, 
 
 async def _speech(db: AsyncSession, conv: Conversation, message_id: uuid.UUID) -> Response:
     inst = conv.instance
-    options = SpeechSettings.model_validate((inst.chat_settings or {}).get("multimodal") or {})
+    options = speech.stored_settings((inst.chat_settings or {}).get("multimodal")) or SpeechSettings()
     msg = await db.get(ChatMessage, message_id)
     if (not options.enabled or not inst.chat_enabled or msg is None or msg.conversation_id != conv.id
             or msg.role != "assistant" or msg.status != "done" or not msg.content.strip()):
         raise HTTPException(404, "spoken reply unavailable")
     if len(msg.content) > 3000:
         raise HTTPException(413, "reply too long for speech")
-    _limit(f"speech:{conv.id}", PER_CONVERSATION, "spoken replies")
+    quota = f"speech:{conv.id}"
+    _limit(quota, PER_CONVERSATION, "spoken replies", record=False)  # counted once it is spoken
     text = msg.content
     await db.rollback()  # release the connection before waiting for inference
     if speech.slots.locked():
@@ -487,8 +494,9 @@ async def _speech(db: AsyncSession, conv: Conversation, message_id: uuid.UUID) -
     try:
         async with speech.slots, asyncio.timeout(60):
             audio = await speech.provider().synthesize(text, options)
-    except (httpx.HTTPError, TimeoutError, ValueError):
+    except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, TimeoutError, ValueError):
         raise HTTPException(503, "speech unavailable") from None
+    _count(quota)
     return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "private, no-store"})
 
 
