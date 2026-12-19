@@ -14,7 +14,7 @@ export function claimReply(seen: Set<string>, message?: ChatMessage) {
   return id;
 }
 
-export async function fetchSpeech(conversation: string, message: string, signal: AbortSignal, visitor?: Visitor) {
+export function chatRequest(conversation: string, visitor?: Visitor) {
   const headers = new Headers();
   if (visitor) headers.set("X-Chat-Token", visitor.token ?? "");
   else {
@@ -22,7 +22,12 @@ export async function fetchSpeech(conversation: string, message: string, signal:
     if (token) headers.set("Authorization", "Bearer " + token);
   }
   const prefix = visitor ? "/api/chat/" + encodeURIComponent(visitor.key) : "/api";
-  const res = await fetch(prefix + "/conversations/" + conversation + "/messages/" + message + "/speech",
+  return { path: prefix + "/conversations/" + conversation, headers };
+}
+
+export async function fetchSpeech(conversation: string, message: string, signal: AbortSignal, visitor?: Visitor) {
+  const { path, headers } = chatRequest(conversation, visitor);
+  const res = await fetch(path + "/messages/" + message + "/speech",
     { method: "POST", headers, signal });
   if (!res.ok) throw new Error("Speech unavailable");
   return res.arrayBuffer();

@@ -322,6 +322,8 @@ export interface Instance {
 }
 
 export interface SpeechSettings {
+  microphone?: boolean;
+  vad?: boolean;
   enabled: boolean;
   avatar: boolean;
   speed: number;

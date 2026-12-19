@@ -1,8 +1,12 @@
 name: flowforge
 
 services:
+  whisper:
+    profiles: [voice]
+    build: ./services/whisper
+
   kokoro:
-    profiles: [speech]
+    profiles: [speech, voice]
     image: ghcr.io/remsky/kokoro-fastapi-cpu@sha256:f54c5960c2b9387f6349080a9944f8bc7e8cdb98a4ef9238cb0b0f9ff9795f44
     environment:
       DOWNLOAD_MODEL: "false"
@@ -57,6 +61,7 @@ services:
     build: ./backend
     env_file: .env
     environment: &backend-env
+      FLOWFORGE_STT_URL: ${FLOWFORGE_STT_URL:-http://whisper:8000}
       FLOWFORGE_TTS_URL: ${FLOWFORGE_TTS_URL:-http://kokoro:8880}
       FLOWFORGE_DATABASE_URL: postgresql+asyncpg://flowforge:${FLOWFORGE_DB_PASSWORD:-flowforge}@postgres:5432/flowforge
       FLOWFORGE_S3_ENDPOINT: http://seaweedfs:8333

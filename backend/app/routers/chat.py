@@ -20,7 +20,7 @@ from collections import Counter, defaultdict, deque
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -519,3 +519,51 @@ async def spoken_reply(conversation_id: uuid.UUID, message_id: uuid.UUID, db: As
 async def visitor_speech(key: str, conversation_id: uuid.UUID, message_id: uuid.UUID,
                          db: AsyncSession = Depends(get_db), x_chat_token: str | None = Header(None)):
     return await _speech(db, await _visitor(db, key, conversation_id, x_chat_token), message_id)
+
+
+async def _transcribe(request: Request, db: AsyncSession, conv: Conversation) -> Response:
+    inst = conv.instance
+    options = speech.stored_settings((inst.chat_settings or {}).get("multimodal"))
+    if not inst.chat_enabled or not options or not options.microphone:
+        raise HTTPException(404, "voice input unavailable")
+    if request.headers.get("content-type") != "audio/pcm":
+        raise HTTPException(415, "expected 16 kHz mono PCM16")
+    quota = f"transcribe:{conv.id}"
+    await db.rollback()
+    if speech.capture_slots.locked():
+        raise HTTPException(429, "transcription busy")
+    # Limit attempts including silent and malformed recordings.
+    _limit(quota, PER_CONVERSATION, "recordings")
+    async with speech.capture_slots:
+        pcm = bytearray()
+        try:
+            async with asyncio.timeout(15):
+                async for chunk in request.stream():
+                    if len(pcm) + len(chunk) > 30 * speech.PCM_SECOND:
+                        raise HTTPException(413, "recording exceeds 30 seconds")
+                    pcm.extend(chunk)
+        except TimeoutError:
+            raise HTTPException(408, "audio upload timed out") from None
+        if len(pcm) < speech.PCM_SECOND // 4 or len(pcm) % 2:
+            raise HTTPException(422, "invalid or short recording")
+        try:
+            async with asyncio.timeout(50):
+                result = await speech.recognizer().transcribe(bytes(pcm), vad=options.vad)
+        except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, TimeoutError, ValueError):
+            raise HTTPException(503, "transcription unavailable") from None
+    if not result.text.strip():
+        raise HTTPException(422, "no speech detected")
+    return JSONResponse(result.model_dump(), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/conversations/{conversation_id}/transcriptions", response_model=speech.Transcript)
+async def transcribe(conversation_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db),
+                     user: User = Depends(current_user)):
+    """Preview a voice message. Only the normal messages endpoint can start a run."""
+    return await _transcribe(request, db, await _mine(db, conversation_id, user))
+
+
+@router.post("/chat/{key}/conversations/{conversation_id}/transcriptions", response_model=speech.Transcript)
+async def visitor_transcribe(key: str, conversation_id: uuid.UUID, request: Request,
+                             db: AsyncSession = Depends(get_db), x_chat_token: str | None = Header(None)):
+    return await _transcribe(request, db, await _visitor(db, key, conversation_id, x_chat_token))

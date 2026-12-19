@@ -1,6 +1,6 @@
 # Speaking assistants
 
-Phase 1 adds spoken output to typed chat. Text remains the default. The user can choose
+See [Phase 2 voice input](#phase-2-voice-input) for microphone setup. Phase 1 adds spoken output to typed chat. Text remains the default. The user can choose
 **Audio** for automatic playback of new completed replies or **Avatar** for the same
 audio with a browser-rendered face. Changing modes preserves history. The latest
 completed turn can be replayed manually. Stop affects local playback and the browser
@@ -142,3 +142,113 @@ Playwright is optional. Regular CI uses mocks and skips the external tests.
   adapted StyleTTS2 inference code as MIT. Voice-specific rights, dataset provenance
   and commercial clearance have not been independently established. Review before
   redistribution or commercial deployment. No voice cloning or user likeness upload.
+
+## Phase 2 voice input
+
+An assistant can accept microphone input independently of spoken replies. Existing assistants
+keep their previous behavior. There is no database migration. The browser requests microphone
+access only when the user presses **Push to talk**. Use HTTPS or localhost. The microphone
+and speakers belong to the client device. No audio hardware is required on the server.
+
+### Operator setup
+
+```sh
+docker compose --profile voice up -d --build api ui whisper kokoro
+docker compose exec api python -c "import asyncio; from app.speech import recognizer; print(asyncio.run(recognizer().healthy()))"
+```
+
+The optional voice profile includes the existing Kokoro service. The speech profile still
+starts only Kokoro. For dictation without speech output, start only api, ui and whisper.
+The first build downloads the pinned multilingual small checkpoint. Mirror or transfer
+the built image for disconnected networks. Runtime loads the local model in CPU INT8 mode
+with four threads. No GPU runtime is needed. The service has no published host port.
+Like Kokoro it assumes a trusted private network. Keep it inaccessible to public clients.
+For a compatible private service set FLOWFORGE_STT_URL to its base URL and recreate the API.
+
+On the assistant's instance, select **Chat assistant → Voice and spoken replies**,
+enable **Offer microphone input** and save. **Filter silence with Silero VAD** is on by
+default. Enable audio output for Voice mode and optionally enable the avatar. Reload
+existing tabs. This applies to signed-in users and to visitors if the assistant is public.
+Opening an assistant to visitors remains a separate action. To roll back, uncheck microphone
+input and stop whisper. Audio output and typed chat can remain enabled.
+
+### User controls
+
+- **Text, Audio and Avatar** use dictation. Tap once, allow microphone access, speak and tap
+  **Finish recording**, or hold the button and release when done. Keyboard users can activate
+  the button twice. Check the detected language and edit the draft before sending it.
+  Clear the current draft or attachments before recording another message.
+- **Voice** uses push-to-talk without requiring the keyboard. Finishing a recording sends
+  the recognized text immediately as a normal chat message. Choose another mode for review
+  before sending, especially for amounts, identifiers and business requests. **Show text**
+  reveals the transcript and composer. At the 30-second cutoff a recording becomes a draft.
+- Pressing the microphone stops current playback or its pending browser request. It never
+  cancels a business workflow. While a reply or approval is pending the microphone is disabled.
+  Decisions still require the existing authorized approval UI.
+- **Cancel**, switching modes, leaving the page or hiding the widget discards pending input.
+  A request already delivered to the inference service may finish there. No continuous
+  listening, wake words, automatic end-of-turn detection or streaming audio are involved.
+
+### API, privacy and limits
+
+The existing chat_settings.multimodal object accepts two additional booleans. For example:
+
+```json
+{"enabled":true,"avatar":true,"microphone":true,"vad":true,"voice":"af_heart","speed":1}
+```
+
+Here enabled controls output. Microphone defaults to false. Both routes require a conversation
+and an enabled microphone. A first recording may create an empty conversation. The transcription
+route only returns a preview. The normal messages endpoint submits the text.
+
+| POST with Content-Type audio/pcm | Authorization |
+|---|---|
+| /api/conversations/{conversation_id}/transcriptions | Conversation owner's bearer token |
+| /api/chat/{key}/conversations/{conversation_id}/transcriptions | Public key and matching X-Chat-Token |
+
+Send raw 16 kHz, mono, signed little-endian 16-bit samples, without a WAV header.
+The browser captures native samples with AudioWorklet and resamples with OfflineAudioContext.
+The fixed format allows the API to enforce 0.25–30 seconds (8,000–960,000 bytes) without
+decoding untrusted media. Results are private, no-store JSON such as
+`{"text":"Bonjour","language":"fr"}`. Automatic language detection can be unreliable
+for short clips. The current Kokoro voices remain US English. Recognition does not translate.
+
+The API limits upload time to 15 seconds, provider time to 50 seconds, concurrent requests
+to two per API process and attempts to 20 per conversation per ten minutes. The reference
+recognizer runs one inference at a time. HTTP 404 covers disabled or inaccessible input,
+408 upload timeout, 413 too large, 415 incorrect format, 422 empty, malformed or silent
+audio, 429 API capacity or quota, and 503 provider failure or overload.
+Check microphone site permissions, device selection, HTTPS and the embedding page's
+Permissions-Policy for microphone errors. The supplied widget delegates microphone access
+to its frame origin. An embedding site's stricter policy can block that delegation.
+
+Raw recordings are transient. The bundled nginx streams these requests without disk
+buffering. Disable body capture and request buffering on external proxies. No recording
+enters artifacts, Temporal, the conversation database or browser storage. Only text sent
+as a message follows existing chat retention and audit policies. A custom provider must
+enforce its own privacy and retention policy.
+
+### Provider and testing
+
+Implement SpeechToTextProvider in backend/app/speech.py and replace recognizer() to
+change providers. The bundled adapter uses GET /health and POST /transcribe?vad=true
+or false with the same PCM body. [Faster-Whisper](https://github.com/SYSTRAN/faster-whisper)
+1.2.1 (MIT) runs with CTranslate2 and the
+[pinned small model](https://huggingface.co/Systran/faster-whisper-small/tree/536b0662742c02347bc0e980a01041f333bce120)
+marked MIT. Its bundled [Silero VAD](https://github.com/snakers4/silero-vad) uses ONNX
+Runtime to filter the finished clip. Review model provenance and distribution rights for
+your deployment. Inference dependencies stay in services/whisper.
+
+To extend the optional browser test above, provide a local mono WAV file around five seconds
+long with a short English phrase containing the word “return” in the first three seconds.
+Use synthetic audio without customer information. Chromium uses it as a simulated microphone.
+
+```sh
+export TEST_WHISPER_URL=http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose --profile voice ps -q whisper)"):8000
+export TEST_VOICE_WAV=/absolute/path/to/return.wav
+pytest -q tests/test_voice.py tests/test_speaking_demo.py
+```
+
+Set TEST_CHAT_UI and TEST_KOKORO_URL as described above. This tests browser recording,
+real local recognition, editing before submission, an approval pause, interrupting a
+spoken response, cancel, replay and direct Voice submission without writing to Odoo.

@@ -356,6 +356,8 @@ class InstanceUpdate(BaseModel):
 
 
 class SpeechSettings(BaseModel, extra="forbid"):
+    microphone: bool = False
+    vad: bool = True
     enabled: bool = False
     avatar: bool = False
     voice: Literal["af_heart", "af_bella", "am_adam"] = "af_heart"

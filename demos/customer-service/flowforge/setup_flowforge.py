@@ -321,7 +321,8 @@ def publish(api: "Api", name: str, title: str, description: str, g: dict) -> dic
     return wf
 
 
-def setup_chat(api: "Api", ids: dict, chat_model: str, policy: str, approvers: list[str], public: str, speaking: bool = False) -> None:
+def setup_chat(api: "Api", ids: dict, chat_model: str, policy: str, approvers: list[str], public: str,
+               speaking: bool = False, voice: bool = False) -> None:
     wf = publish(api, CHAT_WORKFLOW, "Customer service chat",
                  "The customer service assistant as a chat: order status, returns, refunds and delivery changes "
                  "(which wait for a person).", chat_graph(ids, chat_model, policy, approvers))
@@ -330,9 +331,14 @@ def setup_chat(api: "Api", ids: dict, chat_model: str, policy: str, approvers: l
         inst = api("POST", f"/workflows/{wf['id']}/instances", {"name": CHAT_INSTANCE,
                                                                  "description": "Chat on the website"})
         print(f"created instance {CHAT_INSTANCE}")
+    speech = dict((inst.get("chat_settings") or {}).get("multimodal") or {})
+    if speaking or voice:
+        speech.update(enabled=True, avatar=True)
+    if voice:
+        speech.update(microphone=True, vad=True)
     inst = api("PUT", f"/instances/{inst['id']}", {"chat_enabled": True, "chat_settings": {
         **(inst.get("chat_settings") or {}),
-        **({"multimodal": {"enabled": True, "avatar": True}} if speaking else {}),
+        **({"multimodal": speech} if speech else {}),
         "title": "Northwind Robotics support",
         "welcome": "Hello! I can help with your orders: where they stand, returns and refunds, delivery dates. "
                    "What can I do for you?",
@@ -364,6 +370,7 @@ def main() -> None:
     ap.add_argument("--keep-webhook", action="store_true", help="keep the current webhook URL")
     ap.add_argument("--ui-url", default="http://localhost:3000", help="Flowforge's web address (chat page links)")
     ap.add_argument("--speaking", action="store_true", help="Offer spoken answers and a local avatar")
+    ap.add_argument("--voice", action="store_true", help="Enable push-to-talk, spoken replies and avatar")
     a = ap.parse_args()
     if not a.email or not a.password:
         sys.exit("give --email and --password (Flowforge sign-in)")
@@ -388,7 +395,7 @@ def main() -> None:
     wf = publish(api, WORKFLOW, "Customer service assistant",
                  "Answers a customer's message from their Odoo orders and the policy; returns, refunds and delivery "
                  "changes wait for a person, and so does the reply.", graph(ids, a.chat_model, policy, approvers))
-    setup_chat(api, ids, a.chat_model, policy, approvers, a.ui_url.rstrip("/"), a.speaking)
+    setup_chat(api, ids, a.chat_model, policy, approvers, a.ui_url.rstrip("/"), a.speaking, a.voice)
 
     inst = next((i for i in api("GET", f"/instances?workflow_id={wf['id']}") if i["name"] == INSTANCE), None)
     if inst is None:

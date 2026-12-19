@@ -1,9 +1,9 @@
-"""Ephemeral speech for settled replies. Only operators select the inference endpoint."""
+"""Ephemeral transcription and speech for settled replies. Only operators select the inference endpoint."""
 import asyncio
 from typing import Protocol
 
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from .config import get_settings
 from .schemas import SpeechSettings
@@ -28,7 +28,7 @@ class TextToSpeechProvider(Protocol):
     async def synthesize(self, text: str, options: SpeechSettings) -> bytes: ...
 
 
-class Kokoro:
+class _SpeechEndpoint:
     def __init__(self, base_url: str):
         self.base_url = base_url.rstrip("/")
 
@@ -39,6 +39,8 @@ class Kokoro:
         except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError):
             return False
 
+
+class Kokoro(_SpeechEndpoint):
     async def synthesize(self, text: str, options: SpeechSettings) -> bytes:
         payload = {"model": "kokoro", "voice": options.voice, "speed": options.speed,
                    "input": text, "response_format": "mp3", "stream": False}
@@ -59,3 +61,32 @@ class Kokoro:
 
 def provider() -> TextToSpeechProvider:
     return Kokoro(get_settings().tts_url)
+
+
+# Signed little-endian 16-bit mono at 16 kHz. Fixed rate makes duration enforceable
+# before decoding and avoids accepting arbitrary media containers.
+PCM_SECOND = 32000
+capture_slots = asyncio.Semaphore(2)
+
+
+class Transcript(BaseModel):
+    text: str = Field(max_length=4000)
+    language: str | None = Field(None, pattern=r"^[a-z]{2,3}$")
+
+
+class SpeechToTextProvider(Protocol):
+    async def healthy(self) -> bool: ...
+    async def transcribe(self, audio: bytes, *, vad: bool) -> Transcript: ...
+
+
+class FasterWhisper(_SpeechEndpoint):
+    async def transcribe(self, audio: bytes, *, vad: bool) -> Transcript:
+        async with httpx.AsyncClient(timeout=45) as client:
+            response = await client.post(f"{self.base_url}/transcribe", params={"vad": vad},
+                                         content=audio, headers={"Content-Type": "audio/pcm"})
+            response.raise_for_status()
+            return Transcript.model_validate(response.json())
+
+
+def recognizer() -> SpeechToTextProvider:
+    return FasterWhisper(get_settings().stt_url)

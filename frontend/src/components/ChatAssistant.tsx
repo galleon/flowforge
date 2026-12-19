@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { api, type ChatSettings, type SpeechSettings, type Instance } from "../api";
 import { ErrorText, Icon, useToast } from "./ui";
 
-const SPEECH_DEFAULTS: SpeechSettings = { enabled: false, avatar: false, voice: "af_heart", speed: 1 };
+const SPEECH_DEFAULTS: SpeechSettings = { microphone: false, vad: true, enabled: false, avatar: false, voice: "af_heart", speed: 1 };
 const withDefaults = (s?: SpeechSettings | null): SpeechSettings => ({ ...SPEECH_DEFAULTS, ...(s ?? {}) });
 
 /** The same speech settings (none set counts as the defaults). */
@@ -89,7 +89,11 @@ export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; ed
                       onChange={(e) => setForm({ ...form, welcome: e.target.value })} />
           </label>
           <fieldset className="stack tight" disabled={!editable}>
-            <legend>Spoken replies</legend>
+            <legend>Voice and spoken replies</legend>
+            <label><input type="checkbox" checked={speech.microphone}
+              onChange={e => changeSpeech({ microphone: e.target.checked })} /> Offer microphone input (requires Faster-Whisper)</label>
+            {speech.microphone && <label><input type="checkbox" checked={speech.vad}
+              onChange={e => changeSpeech({ vad: e.target.checked })} /> Filter silence with Silero VAD</label>}
             <label><input type="checkbox" checked={speech.enabled}
               onChange={e => changeSpeech({ enabled: e.target.checked })} /> Offer audio for completed replies (requires Kokoro)</label>
             {speech.enabled && <div className="row" style={{ flexWrap: "wrap" }}>

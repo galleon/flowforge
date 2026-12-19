@@ -44,6 +44,7 @@
       frame = document.createElement("iframe");
       frame.className = "ffc-panel";
       frame.title = label;
+      frame.allow = "microphone 'src'";
       frame.src = origin + "/c/" + encodeURIComponent(key) + "?embed=1";
       document.body.appendChild(frame);
     }

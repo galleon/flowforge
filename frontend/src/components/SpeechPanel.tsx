@@ -1,21 +1,30 @@
 import { loadAvatar } from "./avatar";
 import { useEffect, useRef, useState } from "react";
-import type { Conversation } from "../api";
+import { VoiceInput, type VoiceProps } from "./VoiceInput";
+import type { Conversation, SpeechSettings } from "../api";
 import { claimReply, completed, fetchSpeech, Player, type Visitor } from "./speech";
 
-export type SpeechMode = "Text" | "Audio" | "Avatar";
+export type SpeechMode = "Text" | "Audio" | "Avatar" | "Voice";
 
 interface Props {
   mode: [SpeechMode, (value: SpeechMode) => void];
   conversation: Conversation | null;
-  avatar: boolean;
+  showText: boolean;
+  setShowText: (show: boolean) => void;
+  settings: SpeechSettings;
+  voice: VoiceProps;
   visitor?: Visitor;
 }
 
-export function SpeechPanel({ mode: [selected, select], avatar, conversation, visitor }: Props) {
-  const mode = selected === "Avatar" && !avatar ? "Audio" : selected;
+export function SpeechPanel({ mode: [selected, select], showText, setShowText, settings, voice, conversation, visitor }: Props) {
+  const mode = !settings.enabled ? "Text" : selected === "Avatar" && !settings.avatar ? "Audio"
+    : selected === "Voice" && !settings.microphone ? "Text" : selected;
+  const [recording, setRecording] = useState(false);
   const [player] = useState(() => new Player());
   const [status, setStatus] = useState("");
+  useEffect(() => {
+    if (mode === "Voice" && status.startsWith("Audio unavailable")) setShowText(true);
+  }, [status, mode, setShowText]);
   const [renderState, setRenderState] = useState("");
   const container = useRef<HTMLDivElement>(null);
   const messages = conversation?.messages ?? [];
@@ -66,18 +75,24 @@ export function SpeechPanel({ mode: [selected, select], avatar, conversation, vi
 
   const pending = last?.status === "pending";
   const reply = completed(last);
-  return <section aria-label="Spoken replies" style={{ padding: "6px 12px" }}>
+  return <section className={mode === "Voice" && !showText ? "voice-panel" : undefined} aria-label="Spoken replies" style={{ padding: "6px 12px" }}>
     <div className="row" style={{ flexWrap: "wrap" }}>
-      <label>Replies <select value={mode} onChange={e => select(e.target.value as SpeechMode)}>
-        <option>Text</option><option>Audio</option>{avatar && <option>Avatar</option>}
-      </select></label>
+      {settings.enabled && <label>Mode <select value={mode} onChange={e => select(e.target.value as SpeechMode)}>
+        <option>Text</option><option>Audio</option>{settings.microphone && <option>Voice</option>}{settings.avatar && <option>Avatar</option>}
+      </select></label>}
+      {mode === "Voice" && <button className="small" type="button" onClick={() => setShowText(!showText)}>
+        {showText ? "Hide text" : "Show text"}
+      </button>}
+      {settings.microphone && <VoiceInput key={mode} {...voice} direct={mode === "Voice"}
+        onBusy={busy => { setRecording(busy); voice.onBusy(busy); }}
+        interrupt={() => { player.stop(); setStatus(""); }} />}
       {mode !== "Text" && <>
-        <button className="small" disabled={!reply} onClick={() => reply && play(reply)}>Replay</button>
+        <button className="small" disabled={!reply || recording} onClick={() => reply && play(reply)}>Replay</button>
         <button className="small" disabled={!status || status.startsWith("Audio unavailable")}
           onClick={() => { player.stop(); setStatus(""); }}>Stop</button>
         <span role="status" className="small-text muted">{pending
           ? last.progress?.state === "waiting" ? "Waiting for approval" : "Working"
-          : status || "Ready"}</span>
+          : recording ? "" : status || "Ready"}</span>
       </>}
     </div>
     {mode === "Avatar" && <>
