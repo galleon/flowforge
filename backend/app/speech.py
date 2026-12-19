@@ -36,7 +36,7 @@ class Kokoro:
         try:
             async with httpx.AsyncClient(timeout=3) as client:
                 return (await client.get(f"{self.base_url}/health")).is_success
-        except httpx.HTTPError:
+        except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError):
             return False
 
     async def synthesize(self, text: str, options: SpeechSettings) -> bytes:
