@@ -6,7 +6,7 @@ declare module "@met4citizen/talkinghead" {
     });
     audioCtx: AudioContext;
     showAvatar(options: { url: string; body: string }): Promise<void>;
-    mtAvatar: Record<string, { newvalue: number | null; needsUpdate: boolean }>;
+    mtAvatar: Record<string, { min: number; max: number; newvalue: number | null; needsUpdate: boolean }>;
     dispose(): void;
   }
 }

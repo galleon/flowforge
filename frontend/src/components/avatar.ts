@@ -6,7 +6,7 @@ export async function loadAvatar(host: HTMLElement, cancelled: () => boolean): P
   ]);
   if (cancelled()) return;
   const head = new TalkingHead(host, {
-    avatarIdleEyeContact: 0.85, avatarIdleHeadMove: 0.2,
+    avatarIdleEyeContact: 0.95, avatarIdleHeadMove: 0.12,
     lightDirectIntensity: 6, lightAmbientIntensity: 1.15,
     lipsyncModules: [], cameraView: "head", avatarMood: "neutral",
   });
@@ -16,6 +16,17 @@ export async function loadAvatar(host: HTMLElement, cancelled: () => boolean): P
   };
   try {
     const [model] = await Promise.all([loadModel().catch(() => null), head.showAvatar({ url: "/mpfb.glb", body: "F" })]);
+    // Web Audio leaves TalkingHead in its idle animation during replies.
+    // Keep its small gaze shifts and nods, but limit turns away from the viewer.
+    for (const [name, target] of Object.entries(head.mtAvatar)) {
+      if (/^eyes?Look/.test(name)) target.max = 0.075;
+      if (name === "eyesLookDown") target.max = 0.015;
+      if (/^(body|head)Rotate[XY]$/.test(name)) {
+        const range = name.startsWith("body") ? 0.015 : 0.035;
+        target.min = -range;
+        target.max = range;
+      }
+    }
     const targets = shapes.map(name => head.mtAvatar["viseme_" + name]);
     if (targets.some(target => !target)) throw new Error("Missing speech morph targets");
     // Use TalkingHead's per-frame input. Fixed values apply extra smoothing
