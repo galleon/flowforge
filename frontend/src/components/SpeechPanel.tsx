@@ -82,7 +82,7 @@ export function SpeechPanel({ mode: [selected, select], avatar, conversation, vi
     </div>
     {mode === "Avatar" && <>
       {renderState && <span role="status" className="small-text">{renderState}</span>}
-      <div ref={container} style={{ height: renderState.startsWith("Avatar unavailable") ? 0 : "min(28dvh, 260px)", overflow: "hidden" }} />
+      <div ref={container} style={{ height: renderState.startsWith("Avatar unavailable") ? 0 : "min(36dvh, 340px)", overflow: "hidden" }} />
     </>}
   </section>;
 }

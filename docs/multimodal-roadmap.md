@@ -137,7 +137,7 @@ Validation on 2026-12-18
 - The smoke test substitutes the language model and Odoo operation, and simulates SSE
   reconnects with actual conversation snapshots. Live Odoo writes, mobile hardware,
   cross-origin embedding, commercial voice clearance and other CPU/GPU targets remain
-  unverified. The first release uses waveform-driven jaw motion and US English voices.
+  unverified. The first release used waveform-driven jaw motion and US English voices.
   No microphone, phoneme alignment, remote avatar or streaming synthesis is included.
 
 ### Live acceptance on the Spark
@@ -162,3 +162,11 @@ They do not measure peak usage, listener perception, network latency from anothe
 machine or concurrent capacity. A separate 390 px Chromium viewport test blocked
 the GLB and simulated a speech 503. The transcript remained visible and the text
 composer stayed enabled.
+
+### Phase 1 lip sync revision
+
+MacBook feedback identified weak articulation. The original implementation only
+smoothed jaw opening from volume. The revised player uses HeadAudio 1.1.0 to
+estimate speech shapes in the decoded reply. It tracks speaker time, resets on
+Stop and skips missed frames when a hidden tab resumes. The browser downloads
+the classifier only in Avatar mode. No new server process or microphone access.

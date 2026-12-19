@@ -1,21 +1,45 @@
 import type { AvatarDriver } from "./speech";
 
-/** The renderer owns its WebGL scene and suspends its own audio context on stop.
- * Keep the reply audio independent so renderer failure never silences it. */
 export async function loadAvatar(host: HTMLElement, cancelled: () => boolean): Promise<AvatarDriver | undefined> {
-  const { TalkingHead } = await import("@met4citizen/talkinghead");
+  const [{ TalkingHead }, { loadModel, shapes, track }] = await Promise.all([
+    import("@met4citizen/talkinghead"), import("./visemes"),
+  ]);
   if (cancelled()) return;
   const head = new TalkingHead(host, {
-    lightDirectIntensity: 10, lipsyncModules: [], cameraView: "head", avatarMood: "neutral",
+    avatarIdleEyeContact: 0.85, avatarIdleHeadMove: 0.2,
+    lightDirectIntensity: 6, lightAmbientIntensity: 1.15,
+    lipsyncModules: [], cameraView: "head", avatarMood: "neutral",
   });
   const dispose = () => {
     head.dispose();
     void head.audioCtx.close();
   };
-  // showAvatar starts its own animation loop. The caller disposes late arrivals.
   try {
-    await head.showAvatar({ url: "/mpfb.glb", body: "F" });
-    return { mouth: value => head.setFixedValue("jawOpen", value), dispose };
+    const [model] = await Promise.all([loadModel().catch(() => null), head.showAvatar({ url: "/mpfb.glb", body: "F" })]);
+    const targets = shapes.map(name => head.mtAvatar["viseme_" + name]);
+    if (targets.some(target => !target)) throw new Error("Missing speech morph targets");
+    // Use TalkingHead's per-frame input. Fixed values apply extra smoothing
+    // which suppresses fast changes between consonants and vowels.
+    const apply = (values?: Float32Array) => targets.forEach((target, i) => {
+      target.newvalue = values?.[i] ?? 0;
+      target.needsUpdate = true;
+    });
+    return {
+      start(buffer) {
+        const predict = model && track(buffer, model);
+        if (predict) return time => apply(predict(time));
+        // A missing model still allows basic vowel movement.
+        const samples = buffer.getChannelData(0);
+        return time => {
+          const start = Math.floor(time * buffer.sampleRate);
+          let power = 0;
+          for (const x of samples.subarray(start, start + 1024)) power += x * x;
+          apply(Float32Array.of(Math.min(1, Math.sqrt(power / 1024) * 8)));
+        };
+      },
+      reset: () => apply(),
+      dispose,
+    };
   } catch (error) {
     dispose();
     throw error;
