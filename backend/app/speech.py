@@ -3,12 +3,24 @@ import asyncio
 from typing import Protocol
 
 import httpx
+from pydantic import ValidationError
 
 from .config import get_settings
 from .schemas import SpeechSettings
 
 MAX_BYTES = 8 * 1024 * 1024
 slots = asyncio.Semaphore(4)
+
+
+def stored_settings(data) -> SpeechSettings | None:
+    """An instance's stored speech settings, read leniently: unknown keys are ignored, and invalid
+    values (from another version, say) turn speech off rather than break the chat."""
+    if not isinstance(data, dict):
+        return None
+    try:
+        return SpeechSettings.model_validate({k: v for k, v in data.items() if k in SpeechSettings.model_fields})
+    except ValidationError:
+        return SpeechSettings()
 
 
 class TextToSpeechProvider(Protocol):

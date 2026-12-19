@@ -108,3 +108,55 @@ async def test_batch_contract(monkeypatch):
     response = httpx.Response(200, headers={"content-type": "audio/mpeg"}, content=b"audio")
     with pytest.raises(ValueError):
         await provider.synthesize("Approved.", options)
+
+
+async def test_failed_speech_does_not_use_the_quota(api, engine, monkeypatch):
+    """Only spoken replies count: a provider that is down (or a bad URL) gives 503, never a lock-out."""
+    from app.routers import chat as chat_router
+
+    h = await login(api)
+    (stats,) = await services(api, h, "text-stats")
+    inst = await assistant(api, h, stats)
+    await api.put(f"/api/instances/{inst['id']}", headers=h,
+                  json={"chat_settings": {**inst["chat_settings"], "multimodal": {"enabled": True}}})
+    conv = (await api.post("/api/conversations", headers=h, json={"instance_id": inst["id"]})).json()
+    path = "/api/conversations/" + conv["id"]
+    await api.post(path + "/messages", headers=h, json={"content": "hello"})
+
+    async def read():
+        return (await api.get(path, headers=h)).json()
+    reply = (await answered(read, 2))["messages"][1]["id"]
+    speak = f"{path}/messages/{reply}/speech"
+
+    provider = AsyncMock()
+    monkeypatch.setattr(speech, "provider", lambda: provider)
+    limit, _ = chat_router.PER_CONVERSATION
+    for error in [httpx.ConnectError("down"), httpx.InvalidURL("bad url"), httpx.StreamClosed()]:
+        provider.synthesize.side_effect = error
+        for _ in range(limit // 3 + 1):
+            assert (await api.post(speak, headers=h)).status_code == 503
+    provider.synthesize.side_effect = None
+    provider.synthesize.return_value = b"mp3"
+    assert (await api.post(speak, headers=h)).status_code == 200  # failures did not count
+    for _ in range(limit - 1):
+        assert (await api.post(speak, headers=h)).status_code == 200
+    assert (await api.post(speak, headers=h)).status_code == 429  # successes do
+
+
+async def test_stored_settings_are_read_leniently(api, engine):
+    """Settings from another version (an unknown key, a value out of range) never break the chat."""
+    from app import db
+    from app.models import Instance
+
+    h = await login(api)
+    (stats,) = await services(api, h, "text-stats")
+    inst = await assistant(api, h, stats)
+    for stored, expected in [({"enabled": True, "lang": "fr"}, True), ({"enabled": True, "speed": 10}, False)]:
+        async with db.SessionLocal() as s:
+            row = await s.get(Instance, __import__("uuid").UUID(inst["id"]))
+            row.chat_settings = {**(row.chat_settings or {}), "multimodal": stored}
+            await s.commit()
+        (listed,) = (await api.get("/api/assistants", headers=h)).json()
+        assert listed["multimodal"]["enabled"] is expected
+        assert (await api.post("/api/conversations", headers=h, json={"instance_id": inst["id"]})).status_code == 201
+    assert speech.stored_settings(None) is None and speech.stored_settings("x") is None
