@@ -1,3 +1,4 @@
+import { transcribe } from "../components/voice";
 import type { SpeechMode } from "../components/SpeechPanel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
@@ -55,7 +56,7 @@ export function PublicChat() {
     setConv(null);
   };
 
-  // A new conversation is made on the first message or file (kept here until sent, so the view stays).
+  // Reuse the visitor token for files, dictation and the first send.
   const starting = useRef<Promise<{ id: string; token: string }> | null>(null);
   const ensure = async () => {
     if (saved) return saved;
@@ -64,7 +65,13 @@ export function PublicChat() {
       write(store, s);
       return s;
     });
-    return starting.current;
+    const request = starting.current;
+    try {
+      return await request;
+    } catch (error) {
+      if (starting.current === request) starting.current = null;
+      throw error;
+    }
   };
   const ensureRef = useRef(ensure);
   ensureRef.current = ensure;
@@ -100,6 +107,10 @@ export function PublicChat() {
         key={saved?.id ?? "new"}
         assistant={assistant}
         conversation={live}
+        transcribe={async (pcm, signal) => {
+          const s = await ensure();
+          return transcribe(s.id, pcm, signal, { key, token: s.token });
+        }}
         onSend={send}
         files={files}
         autoFocus={!embed}

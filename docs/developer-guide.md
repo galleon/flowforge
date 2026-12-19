@@ -474,6 +474,8 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
      policy, editable data, webhook notification; per-tool approval of agent calls (the platform
      holds the call until a person decides; edited arguments, refusals reach the model)
 
-## Spoken replies
+## Voice input and spoken replies
 
 See [Speaking assistants](multimodal.md) for optional deployment, settings, API, security and validation.
+
+See [Microphone setup and privacy](multimodal.md#phase-2-voice-input) for the optional voice profile.

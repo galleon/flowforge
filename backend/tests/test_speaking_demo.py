@@ -19,6 +19,9 @@ from .test_runs import publish, services
 async def test_speaking_demo(api, engine, agent, monkeypatch):
     from playwright.async_api import async_playwright, expect
 
+    wav = os.getenv("TEST_VOICE_WAV")
+    if wav:
+        monkeypatch.setattr(speech, "recognizer", lambda: speech.FasterWhisper(os.environ["TEST_WHISPER_URL"]))
     demo = ROOT / "demos/customer-service"
     setup = runpy.run_path(str(demo / "flowforge/setup_flowforge.py"))
     h = await login(api)
@@ -41,7 +44,7 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
     inst = (await api.post(f"/api/workflows/{wid}/instances", headers=h, json={"name": "website"})).json()
     path = "/api/instances/" + inst["id"]
     await api.put(path, headers=h, json={"chat_enabled": True, "chat_settings": {
-        "title": "Northwind Robotics support", "multimodal": {"enabled": True, "avatar": True}}})
+        "title": "Northwind Robotics support", "multimodal": {"enabled": True, "avatar": True, "microphone": bool(wav)}}})
     key = (await api.post(path + "/chat-key", headers=h)).json()["chat_key"]
     base = f"/api/chat/{key}/conversations"
     visitor = (await api.post(base)).json()
@@ -53,7 +56,11 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
         return (await api.get(url, headers=auth)).json()
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(args=["--enable-unsafe-swiftshader"])
+        args = ["--enable-unsafe-swiftshader"]
+        if wav:
+            args.extend(["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+                         f"--use-file-for-fake-audio-capture={wav}"])
+        browser = await pw.chromium.launch(args=args)
         page = await browser.new_page()
         requests = []
 
@@ -66,27 +73,43 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
                                            body="event: snapshot\ndata: " + json.dumps(await read()) + "\n\n")
             if path.endswith("/speech"):
                 requests.append(path)
-            headers = {"X-Chat-Token": request.headers.get("x-chat-token", ""), "Content-Type": "application/json"}
-            res = await api.request(request.method, "/api/" + path, headers=headers, content=request.post_data)
+            headers = {"X-Chat-Token": request.headers.get("x-chat-token", ""), "Content-Type": request.headers.get("content-type", "application/json")}
+            res = await api.request(request.method, "/api/" + path, headers=headers, content=request.post_data_buffer)
             await route.fulfill(status=res.status_code, body=res.content, content_type=res.headers["content-type"])
 
         await page.route("**/api/**", proxy)
         await page.add_init_script(f"localStorage.setItem('ffchat:{key}', JSON.stringify("
                                    f"{{id:'{visitor['id']}',token:'{visitor['token']}'}}))")
         await page.goto(os.environ["TEST_CHAT_UI"] + "/c/" + key)
+        if wav:
+            mic = page.get_by_text("Push to talk", exact=True)
+            await mic.click()
+            await expect(page.get_by_text("Finish recording", exact=True)).to_be_visible(timeout=5000)
+            await page.wait_for_timeout(3600)
+            await page.get_by_text("Finish recording", exact=True).click()
+            await expect(page.locator("textarea")).not_to_have_value("", timeout=50000)
+            assert "return" in (await page.locator("textarea").input_value()).lower()
+            assert (await read())["messages"] == []
         await page.locator("select").select_option("Avatar")
         await expect(page.locator("canvas")).to_be_visible(timeout=20000)
         await expect(page.get_by_text("Loading avatar…")).to_have_count(0, timeout=30000)
         await page.locator("textarea").fill("Please return the damaged gripper on S00001.")
         await page.locator("textarea").press("Enter")
         await expect(page.get_by_text("Waiting for approval", exact=True).first).to_be_visible(timeout=30000)
+        if wav:
+            await expect(mic).to_be_disabled()
         assert not requests
         approval = (await api.get("/api/approvals", headers=h)).json()[0]
         await api.post(f"/api/approvals/{approval['id']}/decision", headers=h, json={"approve": True})
         assert (await answered(read, 2))["messages"][-1]["content"] == reply
         speaking = page.get_by_text("Speaking", exact=True)
         await expect(speaking).to_be_visible(timeout=60000)
-        await page.get_by_text("Stop", exact=True).click()
+        if wav:
+            await mic.click()
+            await expect(speaking).to_have_count(0)
+            await page.get_by_text("Cancel", exact=True).click()
+        else:
+            await page.get_by_text("Stop", exact=True).click()
         await asyncio.sleep(2.5)
         assert len(requests) == 1
         await page.get_by_text("Replay", exact=True).click()
@@ -95,4 +118,19 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
         await expect(page.locator("canvas")).to_have_count(0)
         await expect(page.get_by_text(reply)).to_be_visible()
         assert len(requests) == 2
+        if wav:
+            await page.locator("select").select_option("Voice")
+            fake.turns.append(([{"type": "text", "text": "Thank you for confirming."}], "end_turn"))
+            await expect(page.locator("textarea")).to_be_hidden()
+            await page.get_by_text("Show text", exact=True).click()
+            await expect(page.locator("textarea")).to_be_visible()
+            await page.get_by_text("Hide text", exact=True).click()
+            await mic.hover()
+            await page.mouse.down()
+            await expect(page.get_by_text("Finish & send", exact=True)).to_be_visible()
+            await page.wait_for_timeout(3600)
+            await page.mouse.up()
+            result = await answered(read, 4, timeout=60)
+            assert "return" in result["messages"][2]["content"].lower()
+            await expect(speaking).to_be_visible(timeout=60000)
         await browser.close()

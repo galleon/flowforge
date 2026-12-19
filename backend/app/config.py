@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     # history takes at most ~2 MB per value, and the context of every later node carries them).
     inline_value_kb: float = 64
 
+    stt_url: str = "http://whisper:8000"
     tts_url: str = "http://kokoro:8880"
 
     # Files people attach in a chat (assistants whose workflow declares `attachments`): largest file,

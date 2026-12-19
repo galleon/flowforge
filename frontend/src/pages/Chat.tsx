@@ -1,3 +1,4 @@
+import { transcribe } from "../components/voice";
 import type { SpeechMode } from "../components/SpeechPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
@@ -38,7 +39,7 @@ export function Chat() {
   const assistant: Assistant | undefined = live?.assistant
     ?? assistants?.find((a) => a.instance_id === chosen) ?? (!id && !chosen ? assistants?.[0] : undefined);
 
-  // A new conversation is made on the first message, or on the first file attached (kept here until sent).
+  // Files and dictation can need a conversation before the first send.
   const started = useRef<{ assistant: string; conv: Promise<Conversation> } | null>(null);
   const current = useRef<string | null>(null);
   current.current = live?.id ?? null;
@@ -48,7 +49,14 @@ export function Chat() {
     if (started.current?.assistant !== aid) {
       started.current = { assistant: aid, conv: api.post<Conversation>("/conversations", { instance_id: aid }) };
     }
-    return started.current.conv;
+    const request = started.current;
+    try {
+      return await request.conv;
+    } catch (error) {
+      // A failed first dictation must not poison future sends.
+      if (started.current === request) started.current = null;
+      throw error;
+    }
   }, [live, assistant]);
 
   const send = async (text: string, attachments: ArtifactRef[]) => {
@@ -124,6 +132,7 @@ export function Chat() {
             key={live?.id ?? `new-${assistant.instance_id}`}
             assistant={assistant}
             conversation={live}
+            transcribe={async (pcm, signal) => transcribe((await ensure()).id, pcm, signal)}
             onSend={send}
             files={files}
             detailed

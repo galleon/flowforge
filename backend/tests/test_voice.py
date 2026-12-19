@@ -1,0 +1,104 @@
+"""Speech input has no authority to send a message or approve an action."""
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from app import speech
+from .conftest import login
+from .test_api import make_user
+from .test_chat import assistant
+from .test_runs import services
+
+PCM = b"\0" * speech.PCM_SECOND
+
+
+async def test_voice_preview(api, engine, monkeypatch):
+    h = await login(api)
+    other = await make_user(api, h, "voice@test.io", "viewer")
+    (stats,) = await services(api, h, "text-stats")
+    inst = await assistant(api, h, stats)
+    instance = "/api/instances/" + inst["id"]
+    conv = (await api.post("/api/conversations", headers=h, json={"instance_id": inst["id"]})).json()
+    path = "/api/conversations/" + conv["id"]
+    provider = AsyncMock()
+    provider.transcribe.return_value = speech.Transcript(text="Bonjour", language="fr")
+    monkeypatch.setattr(speech, "recognizer", lambda: provider)
+
+    async def record(url, auth, audio=PCM, mime="audio/pcm"):
+        return await api.post(url + "/transcriptions", headers={**auth, "Content-Type": mime}, content=audio)
+
+    assert (await record(path, h)).status_code == 404
+    settings = {"microphone": True, "vad": False}
+    res = await api.put(instance, headers=h, json={"chat_settings": {"multimodal": settings}})
+    assert res.status_code == 200
+    assert (await record(path, other)).status_code == 404
+    assert (await record(path, h, mime="audio/mpeg")).status_code == 415
+    for audio in [b"", PCM[:7998], PCM[:-1]]:
+        assert (await record(path, h, audio)).status_code == 422
+    assert (await record(path, h, PCM * 30 + b"xx")).status_code == 413
+    provider.transcribe.assert_not_called()
+    result = await record(path, h)
+    provider.transcribe.assert_awaited_once_with(PCM, vad=False)
+    assert result.json() == {"text": "Bonjour", "language": "fr"}
+    assert "no-store" in result.headers["cache-control"]
+    assert (await api.get(path, headers=h)).json()["messages"] == []
+
+    key = (await api.post(instance + "/chat-key", headers=h)).json()["chat_key"]
+    public = f"/api/chat/{key}/conversations"
+    visitor = (await api.post(public)).json()
+    second = (await api.post(public)).json()
+    url = public + "/" + visitor["id"]
+    auth = {"X-Chat-Token": visitor["token"]}
+    assert (await record(url, {})).status_code == 404
+    assert (await record(public + "/" + second["id"], auth)).status_code == 404
+    assert (await record(url, auth)).json() == result.json()
+    assert (await api.get(url, headers=auth)).json()["messages"] == []
+    provider.transcribe.return_value = speech.Transcript(text=" ")
+    assert (await record(url, auth)).status_code == 422
+    provider.transcribe.side_effect = httpx.ConnectError("private address")
+    failure = await record(url, auth)
+    assert failure.status_code == 503 and "private address" not in failure.text
+    await api.delete(instance + "/chat-key", headers=h)
+    assert (await record(url, auth)).status_code == 404
+
+
+async def test_recognizer_contract(monkeypatch):
+    def handle(request):
+        if request.url.path == "/health":
+            return httpx.Response(200)
+        assert str(request.url) == "http://whisper/transcribe?vad=true"
+        assert request.content == PCM
+        return httpx.Response(200, json={"language": "fr", "text": "Merci.", "debug": "internal"})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handle), **kw))
+    provider = speech.FasterWhisper("http://whisper/")
+    assert await provider.healthy()
+    assert (await provider.transcribe(PCM, vad=True)).model_dump() == {"text": "Merci.", "language": "fr"}
+    with pytest.raises(ValueError):
+        speech.Transcript(text="x" * 4001)
+
+
+async def test_voice_quota_and_capacity(api, engine, monkeypatch):
+    import asyncio
+    from app.routers import chat as chat_router
+
+    h = await login(api)
+    (stats,) = await services(api, h, "text-stats")
+    inst = await assistant(api, h, stats)
+    await api.put("/api/instances/" + inst["id"], headers=h,
+                  json={"chat_settings": {"multimodal": {"microphone": True}}})
+    conv = (await api.post("/api/conversations", headers=h, json={"instance_id": inst["id"]})).json()
+    path = "/api/conversations/" + conv["id"] + "/transcriptions"
+    headers = {**h, "Content-Type": "audio/pcm"}
+    monkeypatch.setattr(chat_router, "PER_CONVERSATION", (1, 600))
+    monkeypatch.setattr(speech, "capture_slots", asyncio.Semaphore(1))
+    provider = AsyncMock()
+    provider.transcribe.return_value = speech.Transcript(text="Hello", language="en")
+    monkeypatch.setattr(speech, "recognizer", lambda: provider)
+    async with speech.capture_slots:
+        assert (await api.post(path, headers=headers, content=PCM)).status_code == 429
+    assert (await api.post(path, headers=headers, content=PCM * 30)).status_code == 200
+    assert (await api.post(path, headers=headers, content=PCM)).status_code == 429
+    provider.transcribe.assert_awaited_once_with(PCM * 30, vad=True)

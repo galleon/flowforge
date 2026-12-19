@@ -1,3 +1,4 @@
+import type { Transcribe } from "./voice";
 import { SpeechPanel, type SpeechMode } from "./SpeechPanel";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -77,6 +78,7 @@ interface Props {
   visitor?: { key: string; token?: string };
   assistant: Assistant;
   conversation: Conversation | null;
+  transcribe: Transcribe;
   onSend: (text: string, attachments: ArtifactRef[]) => Promise<void>;
   /** Attaching and opening files (when the assistant takes them). */
   files?: ChatFiles;
@@ -89,7 +91,7 @@ interface Props {
 }
 
 /** A conversation: the assistant's welcome, the messages, live progress, and the message box. */
-export function ChatView({ mode, visitor, assistant, conversation, onSend, files, detailed, runLinks, header, autoFocus }: Props) {
+export function ChatView({ mode, visitor, assistant, conversation, onSend, transcribe, files, detailed, runLinks, header, autoFocus }: Props) {
   const [draft, setDraft] = useState("");
   const [attached, setAttached] = useState<Attaching[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -97,6 +99,8 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, files
   const canAttach = !!(files && assistant.accepts_files);
   const uploading = attached.some((a) => !a.ref && !a.error);
   const ready = attached.filter((a) => a.ref);
+  const [showText, setShowText] = useState(false);
+  const [recording, setRecording] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<unknown>();
   const scroller = useRef<HTMLDivElement>(null);
@@ -104,15 +108,17 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, files
   const messages = conversation?.messages ?? [];
   const pending = messages.some((m) => m.status === "pending");
   const last = messages[messages.length - 1];
+  const voiceMode = mode[0] === "Voice" && assistant.multimodal?.microphone && assistant.multimodal.enabled;
+  const voiceOnly = voiceMode && !showText && !draft && !attached.length && !error && last?.status !== "failed";
 
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length, last?.status, last?.progress?.detail]);
+  }, [messages.length, last?.status, last?.progress?.detail, voiceOnly]);
 
   useEffect(() => {
-    if (!pending && autoFocus !== false) box.current?.focus();
-  }, [pending, autoFocus]);
+    if (!voiceMode && !pending && autoFocus !== false) box.current?.focus();
+  }, [pending, autoFocus, voiceMode]);
 
   const update = (id: number, change: Partial<Attaching>) =>
     setAttached((list) => list.map((a) => (a.id === id ? { ...a, ...change } : a)));
@@ -126,6 +132,7 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, files
     if (!canAttach || !files) return;
     const types = assistant.file_types ?? [];
     const maxMb = assistant.max_file_mb || 20;
+    if (recording) return;
     let room = MAX_FILES - attached.length;
     for (const file of Array.from(chosen)) {
       const id = Math.random();
@@ -143,8 +150,8 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, files
     }
   };
 
-  const send = async () => {
-    const text = draft.trim();
+  const send = async (message = draft) => {
+    const text = message.trim();
     if ((!text && !ready.length) || sending || pending || uploading) return;
     setSending(true);
     setError(undefined);
@@ -167,10 +174,18 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, files
       onDrop={canAttach ? (e) => { e.preventDefault(); setDragging(false); attach(e.dataTransfer.files); } : undefined}>
       <div>
         {header}
-        {assistant.multimodal?.enabled && <SpeechPanel mode={mode} visitor={visitor}
-          conversation={conversation} avatar={assistant.multimodal.avatar} />}
+        {assistant.multimodal && (assistant.multimodal.enabled || assistant.multimodal.microphone) &&
+          <SpeechPanel mode={mode} showText={showText} setShowText={setShowText} visitor={visitor} conversation={conversation} settings={assistant.multimodal}
+            voice={{
+              transcribe, onBusy: setRecording, blocked: pending || sending || !!draft || !!attached.length,
+              onTranscript: ({ text }, direct) => {
+                setDraft(text);
+                if (direct) void send(text);
+                else { if (voiceMode) setShowText(true); box.current?.focus(); }
+              },
+            }} />}
       </div>
-      <div className="chat-scroll" ref={scroller} aria-live="polite">
+      <div className="chat-scroll" hidden={!!voiceOnly} ref={scroller} aria-live="polite">
         <div className="chat-messages">
           {assistant.welcome && (
             <div className="chat-msg assistant"><div className="chat-bubble" dir="auto"><RichText text={assistant.welcome} /></div></div>
@@ -181,7 +196,7 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, files
           )}
         </div>
       </div>
-      <form className="chat-composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
+      <form style={voiceOnly ? { display: "none" } : undefined} className="chat-composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
         <ErrorText error={error} />
         {attached.length > 0 && (
           <div className="chat-attaching" aria-label="Files to send">
@@ -200,7 +215,7 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, files
           {canAttach && (
             <>
               <button type="button" className="ghost icon chat-attach" aria-label="Attach files or photos" title="Attach files or photos"
-                      disabled={attached.length >= MAX_FILES} onClick={() => picker.current?.click()}>
+                      disabled={recording || attached.length >= MAX_FILES} onClick={() => picker.current?.click()}>
                 <Icon name="paperclip" />
               </button>
               <input ref={picker} type="file" multiple hidden accept={(assistant.file_types ?? []).join(",")}
@@ -211,6 +226,7 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, files
             ref={box}
             rows={1}
             dir="auto"
+            readOnly={recording}
             value={draft}
             maxLength={4000}
             aria-label="Message"
@@ -224,7 +240,7 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, files
               }
             }}
           />
-          <button type="submit" className="primary icon chat-send" disabled={(!draft.trim() && !ready.length) || sending || pending || uploading}
+          <button type="submit" className="primary icon chat-send" disabled={recording || (!draft.trim() && !ready.length) || sending || pending || uploading}
                   aria-label="Send" title={pending ? "The assistant is answering" : uploading ? "Uploading…" : "Send (Enter)"}>
             <Icon name="send" />
           </button>

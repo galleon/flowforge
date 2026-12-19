@@ -36,11 +36,11 @@ flowchart LR
    including a gated write. Require real audio, visible lip motion, working stop/replay,
    text fallback and green CI before sign-off. Roll back by disabling speech on instances
    and stopping the optional service.
-2. **Voice input** (blocked on 1). Start with permission-based push-to-talk, bounded
+2. **Voice input** (implemented on the Phase 2 branch). Start with permission-based push-to-talk, bounded
    uploads and Faster-Whisper behind a batch transcription adapter. Preview editable
    text and language before normal send. Discard audio immediately. Test denial, size,
-   duration, concurrent turns and device release. Evaluate Silero only for hands-free
-   use. Extend model kinds and encrypted credential resolution with capability probes
+   duration, concurrent turns and device release. Use Silero to filter completed clips.
+   Extend model kinds and encrypted credential resolution with capability probes
    before supporting multiple inference endpoints.
 3. **Streaming** (blocked on 2). Define an explicitly released speech event contract.
    Preserve completed-only delivery for approval-sensitive outputs. Measure first audio,
@@ -78,7 +78,7 @@ stateDiagram-v2
 flowchart LR
   Route --> TextToSpeechProvider --> Kokoro
   Player --> AvatarDriver --> TalkingHead
-  Capture -. future .-> SpeechToTextProvider
+  Capture --> SpeechToTextProvider --> FasterWhisper
   Session -. future .-> RealtimeTransportProvider
 ```
 
@@ -111,7 +111,7 @@ sequenceDiagram
 
 ## Phase 1 implementation report
 
-Implemented and exercised locally on Linux ARM64. Phase 2 has not started.
+Merged and exercised on Linux ARM64. The approved demo return was verified in Odoo.
 See [operations and API](multimodal.md) and the [demo](../demos/customer-service/README.md#spoken-customer-service-demo).
 
 | Area | Changes |
@@ -170,3 +170,59 @@ smoothed jaw opening from volume. The revised player uses HeadAudio 1.1.0 to
 estimate speech shapes in the decoded reply. It tracks speaker time, resets on
 Stop and skips missed frames when a hidden tab resumes. The browser downloads
 the classifier only in Avatar mode. No new server process or microphone access.
+
+## Phase 2 implementation report
+
+The input adapter uses a bounded recording per turn. The microphone is independent of
+Kokoro and off by default. Push-to-talk interrupts the browser player immediately.
+Voice mode submits the transcript after explicit finish and speaks the completed reply.
+Text, Audio and Avatar modes create editable drafts. The user can restore the transcript
+and keyboard at any time. The 30-second cutoff always produces a draft.
+
+```mermaid
+sequenceDiagram
+  participant Browser
+  participant API
+  participant Whisper
+  participant Workflow
+  Browser->>Browser: Stop playback, request mic and capture one clip
+  Browser->>API: Send bounded mono PCM with conversation credentials
+  API->>API: Check access, input settings, limits and capacity
+  API->>Whisper: Transcribe with optional silence filtering
+  Whisper-->>API: Text and detected language
+  API-->>Browser: Private preview
+  opt User sends or explicitly finishes in Voice mode
+    Browser->>API: Existing message request
+    API->>Workflow: Normal text turn and approval policy
+    Workflow-->>Browser: Existing conversation updates via API
+  end
+```
+
+| Area | Implementation |
+|---|---|
+| Capture | voice-capture.js, voice.ts and VoiceInput.tsx use Web Audio, explicit mic permission, keyboard or pointer controls and track cleanup. No additional frontend dependency. |
+| Integration | ChatView, SpeechPanel, Chat and PublicChat reuse the existing first-conversation promise, visitor token, pending state and normal send handler. The instance form controls input and VAD. |
+| API | Backend speech adapter and chat routes accept raw mono samples. Fixed rate, channel count and sample width make size and duration validation independent of container metadata. nginx forwards clips without request buffering. |
+| Deployment | Optional voice profile, pinned multilingual small checkpoint, Faster-Whisper CPU image, bundled Silero filter. No inference packages in the API or worker. |
+| Demo | Customer-service setup supports --voice. The opt-in browser test extends the existing approval scenario with a synthetic microphone. |
+
+### Validation and limitations
+
+- Tested Linux ARM64 CPU inference on the Spark with a synthetic spoken English clip.
+  VAD on and off produced the same expected text and language. Silent PCM was rejected
+  as a message. The model runs offline once the image is built.
+- Tested the public browser path with real Chromium audio capture from a WAV fixture,
+  real recognition, synthesis and Temporal, a scripted model and a harmless gated tool.
+  Verified permission denial and fallback separately in a narrow browser viewport.
+- Individual recordings are limited to 30 seconds. Only the active push-to-talk gesture
+  interrupts audio. Silero filters completed clips. Continuous listening, partial speech,
+  wake words and incremental synthesis remain outside this phase.
+- Physical MacBook microphone quality, Safari, multilingual accuracy, real Odoo writes
+  through voice and multi-user throughput still need field evaluation. See
+  [voice operations and test commands](multimodal.md#phase-2-voice-input).
+
+Validation on 2026-12-19 covered 161 passing backend tests with two optional tests
+skipped, 27 frontend tests and seven SDK tests. A separate 11-test run included
+both optional integrations with real providers. The runs overlap. Type checking,
+production UI build, API/UI/recognizer image builds, nginx configuration and all
+three Compose configurations passed. No dedicated lint command is defined in CI.
