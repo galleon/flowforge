@@ -1,7 +1,10 @@
+import { createPortal } from "react-dom";
+import { Icon } from "./ui";
 import { useEffect, useRef, useState } from "react";
 import { capture, type Transcript, type Transcribe } from "./voice";
 
 export interface VoiceProps {
+  slot: HTMLDivElement | null;
   transcribe: Transcribe;
   blocked: boolean;
   onBusy: (busy: boolean) => void;
@@ -13,7 +16,7 @@ interface Props extends VoiceProps {
   direct: boolean;
 }
 
-export function VoiceInput({ transcribe, blocked, interrupt, direct, onBusy, onTranscript }: Props) {
+export function VoiceInput({ slot, transcribe, blocked, interrupt, direct, onBusy, onTranscript }: Props) {
   const request = useRef<AbortController | null>(null);
   const finish = useRef<(() => void) | null>(null);
   const pressed = useRef<number | null>(null);
@@ -96,8 +99,13 @@ export function VoiceInput({ transcribe, blocked, interrupt, direct, onBusy, onT
     else if (!request.current) void begin();
   }
 
-  return <>
-    <button type="button" className="small mic-button"
+  const label = phase === "recording" ? direct ? "Finish & send" : "Finish recording"
+    : phase === "opening" ? "Opening mic…" : phase === "processing" ? "Transcribing…" : "Push to talk";
+  const feedback = phase === "idle" ? notice || (direct ? "Release to send. For a draft, choose Text." : "")
+    : phase === "recording" ? "Recording" : label;
+  const controls = <>
+    <button type="button" className="mic-button" aria-label={label}
+      title={phase === "idle" && !direct ? "Push to talk · Hold or tap to dictate" : label}
       disabled={blocked || phase === "processing"} aria-pressed={phase === "recording"}
       onPointerDown={e => {
         if (!e.isPrimary || e.button !== 0 || request.current) return;
@@ -117,14 +125,14 @@ export function VoiceInput({ transcribe, blocked, interrupt, direct, onBusy, onT
       onPointerCancel={cancel}
       onClick={e => { if (e.detail === 0) toggle(); }}
       onKeyDown={e => { if (e.key === "Escape") cancel(); }}>
-      {phase === "recording" ? direct ? "Finish & send" : "Finish recording"
-        : phase === "opening" ? "Opening mic…" : phase === "processing" ? "Transcribing…" : "Push to talk"}
+      {phase === "recording" ? <span className="mic-stop" /> : <Icon name="mic" size={slot ? 19 : 30} />}
     </button>
-    {phase !== "idle" && <button className="small" onClick={cancel}>Cancel</button>}
-    {phase === "recording" && <span className="small-text" aria-hidden="true">{seconds}s / 30s</span>}
-    <span role="status" className="muted small-text">
-      {phase === "recording" ? "Recording" : phase === "idle" && (notice ||
-        (direct ? "Release to send. For a draft, choose Text." : "Hold or tap to dictate an editable draft."))}
-    </span>
+    {feedback && <div className="mic-feedback small-text">
+      <span role="status">{feedback}</span>
+      {phase === "recording" && <span aria-hidden="true">{seconds}s / 30s</span>}
+      {phase !== "idle" && <button type="button" className="small" onClick={cancel}>Cancel</button>}
+    </div>}
   </>;
+  // Keep the recorder tied to playback even when its controls live in the composer.
+  return slot ? createPortal(controls, slot) : controls;
 }

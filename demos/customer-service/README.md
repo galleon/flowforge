@@ -206,7 +206,7 @@ Follow [Phase 2 setup](../../docs/multimodal.md#phase-2-voice-input) and enable 
 input on the existing website instance. For a fresh demo, add `--voice` to the setup
 command instead of `--speaking`. Use a disposable seeded Odoo installation for writes.
 
-1. From a browser on HTTPS select **Avatar**. Tap **Push to talk**, allow microphone
+1. From a browser on HTTPS select **Avatar**. Tap the round **Push to talk** microphone beside Send, allow microphone
    access and ask about order PO-LJV-2611. Finish recording. Check the detected language,
    correct the order number and add claire.martin@lycee-jverne.example before sending.
 2. While the reply plays, press the microphone to interrupt. Cancel the recording and

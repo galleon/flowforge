@@ -100,6 +100,7 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
   const uploading = attached.some((a) => !a.ref && !a.error);
   const ready = attached.filter((a) => a.ref);
   const [showText, setShowText] = useState(false);
+  const [micSlot, setMicSlot] = useState<HTMLDivElement | null>(null);
   const [recording, setRecording] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -177,6 +178,7 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
         {assistant.multimodal && (assistant.multimodal.enabled || assistant.multimodal.microphone) &&
           <SpeechPanel mode={mode} showText={showText} setShowText={setShowText} visitor={visitor} conversation={conversation} settings={assistant.multimodal}
             voice={{
+              slot: voiceOnly ? null : micSlot,
               transcribe, onBusy: setRecording, blocked: pending || sending || !!draft || !!attached.length,
               onTranscript: ({ text }, direct) => {
                 setDraft(text);
@@ -240,6 +242,7 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
               }
             }}
           />
+          {assistant.multimodal?.microphone && <div className="chat-mic" ref={setMicSlot} />}
           <button type="submit" className="primary icon chat-send" disabled={recording || (!draft.trim() && !ready.length) || sending || pending || uploading}
                   aria-label="Send" title={pending ? "The assistant is answering" : uploading ? "Uploading…" : "Send (Enter)"}>
             <Icon name="send" />

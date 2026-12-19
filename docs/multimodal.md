@@ -147,7 +147,7 @@ Playwright is optional. Regular CI uses mocks and skips the external tests.
 
 An assistant can accept microphone input independently of spoken replies. Existing assistants
 keep their previous behavior. There is no database migration. The browser requests microphone
-access only when the user presses **Push to talk**. Use HTTPS or localhost. The microphone
+access only when the user presses the round **Push to talk** microphone button beside Send or in the Voice panel. Use HTTPS or localhost. The microphone
 and speakers belong to the client device. No audio hardware is required on the server.
 
 ### Operator setup
