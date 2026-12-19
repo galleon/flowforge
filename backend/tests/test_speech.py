@@ -1,3 +1,4 @@
+import asyncio
 import os
 from unittest.mock import AsyncMock
 
@@ -73,8 +74,13 @@ async def test_kokoro(monkeypatch):
     assert isinstance(provider, speech.Kokoro)
     client.get.return_value = httpx.Response(200)
     assert await provider.healthy()
-    client.get.side_effect = httpx.ConnectError("offline")
-    assert not await provider.healthy()
+    for error in (httpx.ConnectError("offline"), httpx.StreamClosed()):
+        client.get.side_effect = error
+        assert not await provider.healthy()
+
+
+async def test_health_with_invalid_endpoint():
+    assert not await speech.Kokoro("http://localhost:bad").healthy()
 
 
 @pytest.mark.skipif(not os.getenv("TEST_KOKORO_URL"), reason="requires optional speech service")
@@ -138,9 +144,31 @@ async def test_failed_speech_does_not_use_the_quota(api, engine, monkeypatch):
     provider.synthesize.side_effect = None
     provider.synthesize.return_value = b"mp3"
     assert (await api.post(speak, headers=h)).status_code == 200  # failures did not count
-    for _ in range(limit - 1):
+    for _ in range(limit - 2):
         assert (await api.post(speak, headers=h)).status_code == 200
-    assert (await api.post(speak, headers=h)).status_code == 429  # successes do
+    # Hold the last available slot during inference. Competing requests
+    # must be refused before reaching the provider.
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_first(text, options):
+        if not started.is_set():
+            started.set()
+            await release.wait()
+        return b"mp3"
+
+    provider.synthesize.side_effect = hold_first
+    provider.synthesize.reset_mock()
+    first = asyncio.create_task(api.post(speak, headers=h))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        others = await asyncio.gather(*(api.post(speak, headers=h) for _ in range(3)))
+    finally:
+        release.set()
+        result = await first
+    assert result.status_code == 200
+    assert [r.status_code for r in others] == [429, 429, 429]
+    provider.synthesize.assert_awaited_once()
+    assert (await api.post(speak, headers=h)).status_code == 429
 
 
 async def test_stored_settings_are_read_leniently(api, engine):

@@ -16,7 +16,7 @@ import asyncio
 import json
 import time
 import uuid
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, UploadFile
@@ -45,6 +45,7 @@ PER_CONVERSATION = (20, 600)  # at most 20 messages per 10 minutes in one conver
 PER_CLIENT = (30, 3600)  # at most 30 new visitor conversations per hour from one address
 PER_CONVERSATION_FILES = (20, 600)  # at most 20 files per 10 minutes in one conversation
 _recent: dict[str, deque] = defaultdict(deque)
+_inflight: Counter[str] = Counter()
 
 
 def _limit(key: str, rule: tuple[int, int], what: str, record: bool = True) -> None:
@@ -53,7 +54,7 @@ def _limit(key: str, rule: tuple[int, int], what: str, record: bool = True) -> N
     q, t = _recent[key], time.monotonic()
     while q and q[0] < t - window:
         q.popleft()
-    if len(q) >= n:
+    if len(q) + _inflight[key] >= n:
         raise HTTPException(429, f"too many {what}: try again later")
     if record:
         q.append(t)
@@ -486,17 +487,25 @@ async def _speech(db: AsyncSession, conv: Conversation, message_id: uuid.UUID) -
     if len(msg.content) > 3000:
         raise HTTPException(413, "reply too long for speech")
     quota = f"speech:{conv.id}"
-    _limit(quota, PER_CONVERSATION, "spoken replies", record=False)  # counted once it is spoken
     text = msg.content
     await db.rollback()  # release the connection before waiting for inference
     if speech.slots.locked():
         raise HTTPException(429, "speech busy")
+    # Check and reserve without yielding. Only successful replies enter the
+    # rolling window, and cancellation must release the reservation too.
+    _limit(quota, PER_CONVERSATION, "spoken replies", record=False)
+    _inflight[quota] += 1
     try:
         async with speech.slots, asyncio.timeout(60):
             audio = await speech.provider().synthesize(text, options)
     except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, TimeoutError, ValueError):
         raise HTTPException(503, "speech unavailable") from None
-    _count(quota)
+    else:
+        _count(quota)
+    finally:
+        _inflight[quota] -= 1
+        if not _inflight[quota]:
+            del _inflight[quota]
     return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "private, no-store"})
 
 
