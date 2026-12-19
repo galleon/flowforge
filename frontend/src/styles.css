@@ -604,7 +604,7 @@ pre.code { margin: 0; padding: 10px 12px; background: var(--sunken); border: 1px
 .chat-input { display: flex; align-items: flex-end; gap: 8px; background: var(--panel); border: 1px solid var(--line-strong);
   border-radius: 14px; padding: 6px 6px 6px 12px; box-shadow: var(--shadow); }
 .chat-input:focus-within { border-color: var(--accent); }
-.chat-input textarea { flex: 1; border: 0; background: transparent; resize: none; padding: 6px 0; min-height: 22px;
+.chat-input textarea { flex: 1; min-width: 0; border: 0; background: transparent; resize: none; padding: 6px 0; min-height: 22px;
   max-height: 180px; field-sizing: content; outline: none; box-shadow: none; }
 .chat-send { border-radius: 10px; width: 34px; height: 34px; flex: none; }
 .chat-attach { width: 34px; height: 34px; flex: none; margin-left: -6px; color: var(--muted); }
@@ -645,7 +645,14 @@ tr.sub-row > td { background: var(--sunken); padding: 10px 16px 12px 34px; }
 .link-button { border: 0; background: none; padding: 0; height: auto; color: var(--accent); cursor: pointer; display: inline-flex; align-items: center; gap: 3px; max-width: 260px; }
 .link-button:hover:not(:disabled) { text-decoration: underline; border: 0; background: none; }
 
-.mic-button { touch-action: none; user-select: none; -webkit-user-select: none; }
+.chat-mic { display: contents; }
+.chat-input:has(.mic-feedback) { flex-wrap: wrap; }
+.mic-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.chat-mic .mic-feedback { order: -1; flex: 0 0 100%; }
+.chat-mic + button.chat-send, button.mic-button { width: 34px; height: 34px; }
+button.mic-button { flex: none; border-radius: 50%; padding: 0; display: grid; place-items: center;
+  touch-action: none; user-select: none; -webkit-user-select: none; }
 .mic-button[aria-pressed="true"] { color: white; background: #ad2535; }
 .voice-panel .row { justify-content: center; max-width: 650px; margin: auto; }
-.voice-panel .mic-button { flex-basis: 100%; min-height: min(20dvh, 120px); font-size: 1.15rem; }
+.voice-panel .mic-button { width: 68px; height: 68px; }
+.mic-stop { background: currentColor; width: 40%; height: 40%; border-radius: 2px; }
