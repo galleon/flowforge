@@ -26,7 +26,8 @@ export async function fetchSpeech(conversation: string, message: string, signal:
 }
 
 export interface AvatarDriver {
-  mouth: (level: number) => void;
+  start: (buffer: AudioBuffer) => (time: number) => void;
+  reset: () => void;
   dispose: () => void;
 }
 
@@ -50,7 +51,7 @@ export class Player {
       this.source.disconnect();
       this.source = undefined;
     }
-    this.avatar?.mouth(0);
+    this.avatar?.reset();
   }
 
   dispose() {
@@ -76,27 +77,29 @@ export class Player {
       if (signal.aborted) return;
       const node = this.source = ctx.createBufferSource();
       node.buffer = buffer;
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 1024;
-      node.connect(analyser).connect(ctx.destination);
-      signal.addEventListener("abort", () => analyser.disconnect(), { once: true });
-      const samples = new Float32Array(analyser.fftSize);
+      node.connect(ctx.destination);
+      const start = ctx.currentTime;
+      let update: ((time: number) => void) | undefined;
       const animate = () => {
         if (signal.aborted) return;
-        if (this.avatar) {
-          analyser.getFloatTimeDomainData(samples);
-          let power = 0;
-          for (const sample of samples) power += sample * sample;
-          this.avatar.mouth(Math.min(1, Math.sqrt(power / samples.length) * 6));
+        try {
+          if (this.avatar) {
+            update ??= this.avatar.start(buffer);
+            const outputTime = ctx.getOutputTimestamp?.().contextTime || ctx.currentTime;
+            update(Math.max(0, outputTime - start));
+          }
+          this.frame = requestAnimationFrame(animate);
+        } catch {
+          // A renderer failure must not interrupt a spoken reply.
+          this.avatar?.reset();
         }
-        this.frame = requestAnimationFrame(animate);
       };
       node.onended = () => {
         if (signal.aborted) return;
         this.stop();
         status("");
       };
-      node.start();
+      node.start(start);
       status("Speaking");
       animate();
     } catch {

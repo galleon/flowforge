@@ -83,12 +83,13 @@ Update voice validation and the instance form together for a different voice cat
 The shared SpeechPanel follows existing ChatView updates. It speaks only a previously
 observed pending message settling successfully and deduplicates IDs across SSE snapshots.
 History restored already complete stays silent. Replay explicitly requests synthesis.
-Player aborts outstanding fetches and checks cancellation after decoding. The Web Audio
-analyser drives jawOpen from waveform energy on the playback clock. This gives basic
-mouth timing without phoneme recognition. HeadAudio would add worklet and model lifecycle
-cost for more accurate visemes. Replace loadAvatar in frontend/src/components/avatar.ts
-to provide another mouth driver with disposal. The bundled GLB includes jawOpen and the
-TalkingHead rig. No custom asset registration or remote rendering is provided.
+Player aborts outstanding fetches and checks cancellation after decoding. In Avatar mode, HeadAudio classifies decoded speech samples
+slightly ahead of playback. The renderer blends adjacent predictions for 14 mouth
+shapes using the audio output clock. This is an estimate of speech sounds. It cannot
+guarantee word-level alignment. If the classifier model fails to load, the avatar
+uses basic amplitude-driven movement. Stop clears all speech targets. Replace loadAvatar
+in frontend/src/components/avatar.ts to provide another driver. The bundled GLB includes
+the Oculus speech shapes and TalkingHead rig. No custom asset registration or remote rendering is provided.
 
 ## Troubleshooting
 
@@ -123,6 +124,11 @@ approval, real synthesis, WebGL, playback, stop, replay and transcript preservat
 Playwright is optional. Regular CI uses mocks and skips the external tests.
 
 ## License inventory
+
+- [HeadAudio](https://github.com/met4citizen/HeadAudio) 1.1.0 uses MIT. Avatar mode
+  loads the package's mixed English classifier locally. The upstream training notes
+  describe four synthesized HeadTTS voices and Harvard sentences. No separate commercial
+  rights assessment of the training sources has been performed.
 
 - [TalkingHead](https://github.com/met4citizen/TalkingHead) 1.8.2 and Three.js 0.186.1
   use MIT. See [shipped notices](../frontend/public/avatar-licenses.txt).
