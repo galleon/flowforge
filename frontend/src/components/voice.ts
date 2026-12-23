@@ -3,13 +3,21 @@ import { chatRequest, type Visitor } from "./speech";
 export interface Transcript { text: string; language?: string | null }
 export type Transcribe = (pcm: ArrayBuffer, signal: AbortSignal) => Promise<Transcript>;
 
+/** A message written for the user, safe to show as it is. */
+export class VoiceError extends Error {}
+
+const STATUS: Record<number, string> = {
+  408: "The upload timed out. Please try again.",
+  413: "Recording too long. Keep voice messages under 30 seconds.",
+  422: "No speech detected. Please try again.",
+  429: "Voice input busy. Please try again later.",
+};
+
 export async function transcribe(id: string, pcm: ArrayBuffer, signal: AbortSignal, visitor?: Visitor): Promise<Transcript> {
   const { path, headers } = chatRequest(id, visitor);
   headers.set("Content-Type", "audio/pcm");
   const res = await fetch(path + "/transcriptions", { method: "POST", headers, body: pcm, signal });
-  if (res.status === 422) throw new Error("No speech detected. Please try again.");
-  if (res.status === 429) throw new Error("Voice input busy. Please try again later.");
-  if (!res.ok) throw new Error("Transcription unavailable. You can still type.");
+  if (!res.ok) throw new VoiceError(STATUS[res.status] ?? "Transcription unavailable. You can still type.");
   return res.json();
 }
 
@@ -20,7 +28,7 @@ export function pcm16(samples: Float32Array): ArrayBuffer {
 }
 
 async function convert(samples: Float32Array, rate: number) {
-  if (samples.length < rate / 4) throw new Error("Recording too short. Please try again.");
+  if (samples.length < rate / 4) throw new VoiceError("Recording too short. Please try again.");
   const offline = new OfflineAudioContext(1, Math.round(samples.length * 16000 / rate), 16000);
   const buffer = offline.createBuffer(1, samples.length, rate);
   buffer.getChannelData(0).set(samples);
@@ -34,7 +42,7 @@ async function convert(samples: Float32Array, rate: number) {
 /** The caller owns one abort signal from permission request through transcription. */
 export async function capture(signal: AbortSignal, ready: (finish: () => void) => void) {
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode)
-    throw new Error("Voice input requires HTTPS and microphone support.");
+    throw new VoiceError("Voice input requires HTTPS and microphone support.");
   signal.throwIfAborted();
   const ctx = new AudioContext();
   let stream: MediaStream | undefined;
@@ -50,6 +58,7 @@ export async function capture(signal: AbortSignal, ready: (finish: () => void) =
   signal.addEventListener("abort", close, { once: true });
   const rate = ctx.sampleRate;
   let samples: Float32Array;
+  let cut = false;
   try {
     await ctx.resume();
     signal.throwIfAborted();
@@ -64,12 +73,18 @@ export async function capture(signal: AbortSignal, ready: (finish: () => void) =
     const input = ctx.createMediaStreamSource(stream);
     const track = stream.getAudioTracks()[0];
     samples = await new Promise<Float32Array>((resolve, reject) => {
-      const failed = () => reject(new Error("Recording interrupted. Please try again."));
+      const failed = () => reject(new VoiceError("Recording interrupted. Please try again."));
       recorder.onprocessorerror = failed;
       track.onended = failed;
       recorder.port.onmessage = e => resolve(e.data);
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      timer = window.setTimeout(failed, 32000);
+      // The worklet stops itself after 30 s of audio. If the microphone started late, the
+      // clock gets there first: end the recording as a cut-off draft rather than losing it.
+      timer = window.setTimeout(() => {
+        cut = true;
+        recorder.port.postMessage("finish");
+        timer = window.setTimeout(failed, 3000);
+      }, 31000);
       input.connect(recorder);
       ready(() => recorder.port.postMessage("finish"));
     });
@@ -80,5 +95,5 @@ export async function capture(signal: AbortSignal, ready: (finish: () => void) =
   signal.throwIfAborted();
   // The worklet fills exactly 30 seconds at cutoff. A release during resampling
   // cannot turn a full buffer into a manually finished recording.
-  return { pcm: await convert(samples, rate), reachedLimit: samples.length >= rate * 30 };
+  return { pcm: await convert(samples, rate), reachedLimit: cut || samples.length >= rate * 30 };
 }

@@ -175,7 +175,9 @@ input and stop whisper. Audio output and typed chat can remain enabled.
 ### User controls
 
 - **Text, Audio and Avatar** use dictation. Tap once, allow microphone access, speak and tap
-  **Finish recording**, or hold the button and release when done. Keyboard users can activate
+  **Finish recording**, or hold the button and release when done. Letting go while the
+  microphone is still opening, for instance to answer the browser's permission prompt, counts
+  as a tap: the recording goes on until the next tap. Keyboard users can activate
   the button twice. Check the detected language and edit the draft before sending it.
   Clear the current draft or attachments before recording another message.
 - **Voice** uses push-to-talk without requiring the keyboard. Finishing a recording sends
@@ -198,7 +200,8 @@ The existing chat_settings.multimodal object accepts two additional booleans. Fo
 ```
 
 Here enabled controls output. Microphone defaults to false. Both routes require a conversation
-and an enabled microphone. A first recording may create an empty conversation. The transcription
+and an enabled microphone. A first recording may create a conversation; until a message is sent
+in it, it stays out of the user's list of conversations. The transcription
 route only returns a preview. The normal messages endpoint submits the text.
 
 | POST with Content-Type audio/pcm | Authorization |
@@ -213,9 +216,11 @@ decoding untrusted media. Results are private, no-store JSON such as
 `{"text":"Bonjour","language":"fr"}`. Automatic language detection can be unreliable
 for short clips. The current Kokoro voices remain US English. Recognition does not translate.
 
-The API limits upload time to 15 seconds, provider time to 50 seconds, concurrent requests
-to two per API process and attempts to 20 per conversation per ten minutes. The reference
-recognizer runs one inference at a time, even if the request times out. HTTP 404 covers disabled or inaccessible input,
+The API limits upload time to 15 seconds, provider time to 50 seconds and attempts to 20 per
+conversation per ten minutes. It reads the whole recording before taking one of two recognizer
+slots per API process, so a slow upload never holds a slot; a complete recording waits up to
+10 seconds for a slot. The reference recognizer runs one inference at a time, even if the
+request times out, and queues a second request for up to 10 seconds before answering busy. HTTP 404 covers disabled or inaccessible input,
 408 upload timeout, 413 too large, 415 incorrect format, 422 empty, malformed or silent
 audio, 429 API quota or capacity limits (including a busy recognizer), and 503 provider failure.
 Check microphone site permissions, device selection, HTTPS and the embedding page's
