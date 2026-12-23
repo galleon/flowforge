@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { Icon } from "./ui";
 import { useEffect, useRef, useState } from "react";
-import { capture, VoiceError, type Transcript, type Transcribe } from "./voice";
+import { capture, releaseMic, VoiceError, type Transcript, type Transcribe } from "./voice";
 
 export interface VoiceProps {
   slot: HTMLDivElement | null;
@@ -115,9 +115,7 @@ export function VoiceInput({ slot, transcribe, blocked, interrupt, direct, onBus
         if (!e.isPrimary || e.button !== 0) return;
         const start = pressed.current;
         pressed.current = null;
-        // A release while the mic is still opening (often to answer the permission prompt)
-        // counts as a tap: the recording goes on until the next tap.
-        if ((start === null || performance.now() - start >= 350) && finish.current) finish.current();
+        releaseMic(start === null ? null : performance.now() - start, finish.current, cancel);
       }}
       onPointerCancel={cancel}
       onClick={e => { if (e.detail === 0) toggle(); }}

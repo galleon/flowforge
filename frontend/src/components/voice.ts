@@ -21,6 +21,12 @@ export async function transcribe(id: string, pcm: ArrayBuffer, signal: AbortSign
   return res.json();
 }
 
+/** A second tap finishes a recording. Releasing a hold before permission cancels it. */
+export function releaseMic(heldMs: number | null, finish: (() => void) | null, cancel: () => void) {
+  if (heldMs === null) finish?.();
+  else if (heldMs >= 350) (finish ?? cancel)();
+}
+
 export function pcm16(samples: Float32Array): ArrayBuffer {
   const out = new DataView(new ArrayBuffer(samples.length * 2));
   samples.forEach((v, i) => out.setInt16(i * 2, Math.max(-32768, Math.min(32767, Math.round(v * 32768))), true));

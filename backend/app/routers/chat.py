@@ -60,6 +60,12 @@ def _limit(key: str, rule: tuple[int, int], what: str, record: bool = True) -> N
         q.append(t)
 
 
+def _release_quota(key: str) -> None:
+    _inflight[key] -= 1
+    if not _inflight[key]:
+        del _inflight[key]
+
+
 def _count(key: str) -> None:
     _recent[key].append(time.monotonic())
 
@@ -505,9 +511,7 @@ async def _speech(db: AsyncSession, conv: Conversation, message_id: uuid.UUID) -
     else:
         _count(quota)
     finally:
-        _inflight[quota] -= 1
-        if not _inflight[quota]:
-            del _inflight[quota]
+        _release_quota(quota)
     return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "private, no-store"})
 
 
@@ -532,29 +536,47 @@ async def _transcribe(request: Request, db: AsyncSession, conv: Conversation) ->
         raise HTTPException(415, "expected 16 kHz mono PCM16")
     quota = f"transcribe:{conv.id}"
     await db.rollback()
+    if speech.upload_slots.locked():
+        raise HTTPException(429, "transcription busy")
+    # Reserve before reading any bytes. Parallel uploads share the same quota.
     _limit(quota, PER_CONVERSATION, "recordings", record=False)
-    # Read the whole clip before taking a recognizer slot, so a slow upload holds only its own connection.
+    _inflight[quota] += 1
+    try:
+        async with speech.upload_slots:
+            result = await _recognize(request, vad=options.vad)
+    except HTTPException as exc:
+        if exc.status_code not in (408, 429):
+            _count(quota)
+        raise
+    else:
+        _count(quota)
+    finally:
+        _release_quota(quota)
+    if not result.text.strip():
+        raise HTTPException(422, "no speech detected")
+    return JSONResponse(result.model_dump(), headers={"Cache-Control": "private, no-store"})
+
+
+async def _recognize(request: Request, *, vad: bool) -> speech.Transcript:
+    # Slow uploads consume buffer capacity only. Reserve inference after validation.
     pcm = bytearray()
     try:
         async with asyncio.timeout(15):
             async for chunk in request.stream():
                 if len(pcm) + len(chunk) > 30 * speech.PCM_SECOND:
-                    _count(quota)
                     raise HTTPException(413, "recording exceeds 30 seconds")
                 pcm.extend(chunk)
     except TimeoutError:
         raise HTTPException(408, "audio upload timed out") from None
     if len(pcm) < speech.PCM_SECOND // 4 or len(pcm) % 2:
-        _count(quota)  # limit attempts including malformed recordings
         raise HTTPException(422, "invalid or short recording")
     try:
         await asyncio.wait_for(speech.capture_slots.acquire(), speech.CAPTURE_WAIT)
     except TimeoutError:
         raise HTTPException(429, "transcription busy") from None
     try:
-        _count(quota)  # a busy refusal does not use the quota; silent recordings do
         async with asyncio.timeout(50):
-            result = await speech.recognizer().transcribe(bytes(pcm), vad=options.vad)
+            return await speech.recognizer().transcribe(bytes(pcm), vad=vad)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 429:
             raise HTTPException(429, "transcription busy") from None
@@ -563,9 +585,6 @@ async def _transcribe(request: Request, db: AsyncSession, conv: Conversation) ->
         raise HTTPException(503, "transcription unavailable") from None
     finally:
         speech.capture_slots.release()
-    if not result.text.strip():
-        raise HTTPException(422, "no speech detected")
-    return JSONResponse(result.model_dump(), headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/conversations/{conversation_id}/transcriptions", response_model=speech.Transcript)

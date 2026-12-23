@@ -175,9 +175,9 @@ input and stop whisper. Audio output and typed chat can remain enabled.
 ### User controls
 
 - **Text, Audio and Avatar** use dictation. Tap once, allow microphone access, speak and tap
-  **Finish recording**, or hold the button and release when done. Letting go while the
-  microphone is still opening, for instance to answer the browser's permission prompt, counts
-  as a tap: the recording goes on until the next tap. Keyboard users can activate
+  **Finish recording**, or hold the button and release when done. A short tap (under 350 ms)
+  keeps the microphone request open while you answer the permission prompt. Releasing
+  a longer hold before the microphone is ready cancels the request. Keyboard users can activate
   the button twice. Check the detected language and edit the draft before sending it.
   Clear the current draft or attachments before recording another message.
 - **Voice** uses push-to-talk without requiring the keyboard. Finishing a recording sends
@@ -217,9 +217,10 @@ decoding untrusted media. Results are private, no-store JSON such as
 for short clips. The current Kokoro voices remain US English. Recognition does not translate.
 
 The API limits upload time to 15 seconds, provider time to 50 seconds and attempts to 20 per
-conversation per ten minutes. It reads the whole recording before taking one of two recognizer
-slots per API process, so a slow upload never holds a slot; a complete recording waits up to
-10 seconds for a slot. The reference recognizer runs one inference at a time, even if the
+conversation per ten minutes. Each API process admits up to eight recordings in total,
+including uploads, queued clips and active transcriptions. Each upload reserves a quota
+entry immediately. Busy responses and upload timeouts release it without charging the attempt.
+Only complete recordings compete for the two recognizer slots, waiting up to 10 seconds. The reference recognizer runs one inference at a time, even if the
 request times out, and queues a second request for up to 10 seconds before answering busy. HTTP 404 covers disabled or inaccessible input,
 408 upload timeout, 413 too large, 415 incorrect format, 422 empty, malformed or silent
 audio, 429 API quota or capacity limits (including a busy recognizer), and 503 provider failure.

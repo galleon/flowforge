@@ -212,3 +212,59 @@ async def test_whisper_queues_a_second_request(monkeypatch):
     assert busy.value.status_code == 429
     release.set()
     await blocking
+
+
+async def test_concurrent_voice_uploads_reserve_quota_and_buffers(api, engine, monkeypatch):
+    import asyncio
+    from app.routers import chat as chat_router
+
+    h = await login(api)
+    (stats,) = await services(api, h, "text-stats")
+    inst = await assistant(api, h, stats)
+    await api.put("/api/instances/" + inst["id"], headers=h,
+                  json={"chat_settings": {"multimodal": {"microphone": True}}})
+
+    async def conversation():
+        conv = (await api.post("/api/conversations", headers=h, json={"instance_id": inst["id"]})).json()
+        return "/api/conversations/" + conv["id"] + "/transcriptions"
+
+    first, second, third = await conversation(), await conversation(), await conversation()
+    monkeypatch.setattr(chat_router, "PER_CONVERSATION", (1, 600))
+    monkeypatch.setattr(speech, "upload_slots", asyncio.Semaphore(2))
+    monkeypatch.setattr(speech, "capture_slots", asyncio.Semaphore(1))
+    provider = AsyncMock()
+    provider.transcribe.return_value = speech.Transcript(text="Hello")
+    monkeypatch.setattr(speech, "recognizer", lambda: provider)
+
+    async def record(path, body=PCM):
+        return await api.post(path, headers={**h, "Content-Type": "audio/pcm"}, content=body)
+
+    async def stalled(started):
+        yield PCM
+        started.set()
+        await asyncio.Event().wait()
+
+    tasks = []
+    try:
+        for path in (first, second):
+            started = asyncio.Event()
+            tasks.append(asyncio.create_task(record(path, stalled(started))))
+            await asyncio.wait_for(started.wait(), 3)
+            if path == first:
+                # A free buffer exists, but this conversation has reserved its only attempt.
+                assert (await record(first)).status_code == 429
+        assert not speech.capture_slots.locked()
+        assert (await record(third)).status_code == 429
+        provider.transcribe.assert_not_called()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    # Cancellation releases both reservations. A provider refusal also leaves room to retry.
+    assert (await record(first)).status_code == 200
+    provider.transcribe.side_effect = httpx.HTTPStatusError(
+        "busy", request=httpx.Request("POST", "http://whisper"), response=httpx.Response(429))
+    assert (await record(third)).status_code == 429
+    provider.transcribe.side_effect = None
+    assert (await record(third)).status_code == 200
