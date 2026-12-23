@@ -262,7 +262,7 @@ services:
   # model gemma4.
   gemma4:
     profiles: [gemma4]
-    image: nvcr.io/nvidia/vllm:${VLLM_NGC_TAG:-26.11-py3}
+    image: nvcr.io/nvidia/vllm:${VLLM_NGC_TAG:-26.12-py3}
     restart: unless-stopped
     volumes: &hf-cache
       - ${HF_CACHE_DIR:-./hf_cache}:/root/.cache/huggingface
@@ -320,7 +320,7 @@ services:
   # http://embedgemma2:8000/v1, model embedgemma2, with EmbeddingGemma's task prefixes.
   embedgemma2:
     profiles: [embedgemma2]
-    image: nvcr.io/nvidia/vllm:${VLLM_NGC_TAG:-26.11-py3}
+    image: nvcr.io/nvidia/vllm:${VLLM_NGC_TAG:-26.12-py3}
     restart: unless-stopped
     volumes: *hf-cache
     command:

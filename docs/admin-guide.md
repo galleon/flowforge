@@ -242,7 +242,7 @@ inside the database first (see 10), then update `.env`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `VLLM_NGC_TAG` | `26.11-py3` | Tag of `nvcr.io/nvidia/vllm` used by both model profiles. |
+| `VLLM_NGC_TAG` | `26.12-py3` | Tag of `nvcr.io/nvidia/vllm` used by both model profiles. |
 | `HF_CACHE_DIR` | `./hf_cache` | Host folder where model weights are downloaded (tens of GB). Shared by both profiles. |
 | `HUGGING_FACE_HUB_TOKEN` | empty | Hugging Face token of an account that accepted the Gemma licence. Required to download the weights. |
 | `GEMMA4_MODEL` | `nvidia/Gemma-4-26B-A4B-NVFP4` | Checkpoint served as `gemma4`. |
