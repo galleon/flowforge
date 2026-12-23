@@ -312,7 +312,9 @@ async def _mine(db: AsyncSession, conversation_id: uuid.UUID, user: User) -> Con
 async def list_conversations(instance_id: uuid.UUID | None = None, limit: int = 50, db: AsyncSession = Depends(get_db),
                              user: User = Depends(current_user)):
     """The signed-in user's conversations, most recent first."""
-    stmt = select(Conversation).where(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()) \
+    sent = select(ChatMessage.id).where(ChatMessage.conversation_id == Conversation.id).exists()
+    # A conversation nothing was sent in (a cancelled dictation, an unsent file) stays out of the list.
+    stmt = select(Conversation).where(Conversation.user_id == user.id, sent).order_by(Conversation.updated_at.desc()) \
         .limit(min(max(limit, 1), 200))
     if instance_id:
         stmt = stmt.where(Conversation.instance_id == instance_id)
@@ -526,35 +528,41 @@ async def _transcribe(request: Request, db: AsyncSession, conv: Conversation) ->
     options = speech.stored_settings((inst.chat_settings or {}).get("multimodal"))
     if not inst.chat_enabled or not options or not options.microphone:
         raise HTTPException(404, "voice input unavailable")
-    if request.headers.get("content-type") != "audio/pcm":
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "audio/pcm":
         raise HTTPException(415, "expected 16 kHz mono PCM16")
     quota = f"transcribe:{conv.id}"
     await db.rollback()
-    if speech.capture_slots.locked():
-        raise HTTPException(429, "transcription busy")
-    # Limit attempts including silent and malformed recordings.
-    _limit(quota, PER_CONVERSATION, "recordings")
-    async with speech.capture_slots:
-        pcm = bytearray()
-        try:
-            async with asyncio.timeout(15):
-                async for chunk in request.stream():
-                    if len(pcm) + len(chunk) > 30 * speech.PCM_SECOND:
-                        raise HTTPException(413, "recording exceeds 30 seconds")
-                    pcm.extend(chunk)
-        except TimeoutError:
-            raise HTTPException(408, "audio upload timed out") from None
-        if len(pcm) < speech.PCM_SECOND // 4 or len(pcm) % 2:
-            raise HTTPException(422, "invalid or short recording")
-        try:
-            async with asyncio.timeout(50):
-                result = await speech.recognizer().transcribe(bytes(pcm), vad=options.vad)
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 429:
-                raise HTTPException(429, "transcription busy") from None
-            raise HTTPException(503, "transcription unavailable") from None
-        except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, TimeoutError, ValueError):
-            raise HTTPException(503, "transcription unavailable") from None
+    _limit(quota, PER_CONVERSATION, "recordings", record=False)
+    # Read the whole clip before taking a recognizer slot, so a slow upload holds only its own connection.
+    pcm = bytearray()
+    try:
+        async with asyncio.timeout(15):
+            async for chunk in request.stream():
+                if len(pcm) + len(chunk) > 30 * speech.PCM_SECOND:
+                    _count(quota)
+                    raise HTTPException(413, "recording exceeds 30 seconds")
+                pcm.extend(chunk)
+    except TimeoutError:
+        raise HTTPException(408, "audio upload timed out") from None
+    if len(pcm) < speech.PCM_SECOND // 4 or len(pcm) % 2:
+        _count(quota)  # limit attempts including malformed recordings
+        raise HTTPException(422, "invalid or short recording")
+    try:
+        await asyncio.wait_for(speech.capture_slots.acquire(), speech.CAPTURE_WAIT)
+    except TimeoutError:
+        raise HTTPException(429, "transcription busy") from None
+    try:
+        _count(quota)  # a busy refusal does not use the quota; silent recordings do
+        async with asyncio.timeout(50):
+            result = await speech.recognizer().transcribe(bytes(pcm), vad=options.vad)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 429:
+            raise HTTPException(429, "transcription busy") from None
+        raise HTTPException(503, "transcription unavailable") from None
+    except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, TimeoutError, ValueError):
+        raise HTTPException(503, "transcription unavailable") from None
+    finally:
+        speech.capture_slots.release()
     if not result.text.strip():
         raise HTTPException(422, "no speech detected")
     return JSONResponse(result.model_dump(), headers={"Cache-Control": "private, no-store"})

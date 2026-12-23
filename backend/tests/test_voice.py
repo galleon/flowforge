@@ -34,6 +34,7 @@ async def test_voice_preview(api, engine, monkeypatch):
     assert res.status_code == 200
     assert (await record(path, other)).status_code == 404
     assert (await record(path, h, mime="audio/mpeg")).status_code == 415
+    assert (await record(path, h, PCM[:100], mime="Audio/PCM; rate=16000")).status_code == 422  # parameters are fine
     for audio in [b"", PCM[:7998], PCM[:-1]]:
         assert (await record(path, h, audio)).status_code == 422
     assert (await record(path, h, PCM * 30 + b"xx")).status_code == 413
@@ -43,6 +44,7 @@ async def test_voice_preview(api, engine, monkeypatch):
     assert result.json() == {"text": "Bonjour", "language": "fr"}
     assert "no-store" in result.headers["cache-control"]
     assert (await api.get(path, headers=h)).json()["messages"] == []
+    assert (await api.get("/api/conversations", headers=h)).json() == []  # nothing sent: not in Recent
 
     key = (await api.post(instance + "/chat-key", headers=h)).json()["chat_key"]
     public = f"/api/chat/{key}/conversations"
@@ -100,6 +102,7 @@ async def test_voice_quota_and_capacity(api, engine, monkeypatch):
     headers = {**h, "Content-Type": "audio/pcm"}
     monkeypatch.setattr(chat_router, "PER_CONVERSATION", (1, 600))
     monkeypatch.setattr(speech, "capture_slots", asyncio.Semaphore(1))
+    monkeypatch.setattr(speech, "CAPTURE_WAIT", 0.05)
     provider = AsyncMock()
     provider.transcribe.return_value = speech.Transcript(text="Hello", language="en")
     monkeypatch.setattr(speech, "recognizer", lambda: provider)
@@ -142,7 +145,7 @@ async def test_whisper_keeps_capacity_until_worker_exits(monkeypatch, timeout):
     deadline = asyncio.timeout(None)
     if timeout:
         service.asyncio = Mock(wraps=asyncio)
-        service.asyncio.timeout.side_effect = [deadline, asyncio.timeout(2)]
+        service.asyncio.timeout.side_effect = [deadline] + [asyncio.timeout(2) for _ in range(3)]
     task = asyncio.create_task(service.transcribe(request))
     try:
         await asyncio.wait_for(started.wait(), 2)
@@ -162,3 +165,50 @@ async def test_whisper_keeps_capacity_until_worker_exits(monkeypatch, timeout):
         while service.inference.locked():
             await asyncio.sleep(0.01)
     assert await service.transcribe(request) == {"text": "OK"}
+
+
+async def test_whisper_queues_a_second_request(monkeypatch):
+    import asyncio
+    import sys
+    import threading
+    from unittest.mock import Mock
+
+    from fastapi import HTTPException
+
+    from .conftest import load_service
+
+    for name in ("numpy", "onnxruntime", "faster_whisper"):
+        monkeypatch.setitem(sys.modules, name, Mock())
+    service = load_service("whisper")
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def decode(pcm, vad):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return {"text": "OK"}
+
+    async def stream():
+        yield PCM
+
+    service.decode = Mock(side_effect=decode)
+    request = Mock(stream=stream)
+    first = asyncio.create_task(service.transcribe(request))
+    await asyncio.wait_for(started.wait(), 2)
+    second = asyncio.create_task(service.transcribe(request))  # waits for its turn
+    await asyncio.sleep(0.1)
+    assert not second.done()
+    release.set()
+    assert await first == {"text": "OK"} and await second == {"text": "OK"}
+
+    release.clear()
+    started.clear()
+    monkeypatch.setattr(service, "QUEUE_WAIT", 0.05)
+    blocking = asyncio.create_task(service.transcribe(request))
+    await asyncio.wait_for(started.wait(), 2)
+    with pytest.raises(HTTPException) as busy:  # too long a wait: busy
+        await service.transcribe(request)
+    assert busy.value.status_code == 429
+    release.set()
+    await blocking

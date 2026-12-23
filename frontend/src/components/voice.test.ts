@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { capture, pcm16, transcribe } from "./voice";
+import { capture, pcm16, transcribe, VoiceError } from "./voice";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -89,4 +89,44 @@ it("reports a busy recognizer as retryable", async () => {
   vi.stubGlobal("fetch", async () => new Response("private", { status: 429 }));
   await expect(transcribe("c", new ArrayBuffer(0), new AbortController().signal))
     .rejects.toThrow("Voice input busy. Please try again later.");
+});
+
+it.each([[408, "The upload timed out"], [413, "Recording too long"], [500, "Transcription unavailable"]])(
+  "explains a %i from the API in words the user can act on", async (status, words) => {
+    vi.stubGlobal("fetch", async () => new Response("private", { status }));
+    const failure = transcribe("c", new ArrayBuffer(0), new AbortController().signal);
+    await expect(failure).rejects.toBeInstanceOf(VoiceError);
+    await expect(failure).rejects.toThrow(words);
+  });
+
+it("ends a recording the clock cut off as a draft, even if the microphone started late", async () => {
+  vi.useFakeTimers();
+  try {
+    const sampleRate = 48000;
+    const late = new Float32Array(sampleRate * 28); // 2 s of audio never arrived
+    const port = { onmessage: (_e: { data: Float32Array }) => {}, close() {}, postMessage: vi.fn() };
+    port.postMessage.mockImplementation(() => port.onmessage({ data: late }));
+    class Recorder { port = port; disconnect() {} }
+    vi.stubGlobal("window", { AudioWorkletNode: Recorder, setTimeout, clearTimeout });
+    vi.stubGlobal("AudioWorkletNode", Recorder);
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => ({ getAudioTracks: () => [{}], getTracks: () => [] }) } });
+    vi.stubGlobal("AudioContext", class {
+      sampleRate = sampleRate;
+      audioWorklet = { addModule: async () => {} };
+      resume() {}
+      close() {}
+      createMediaStreamSource() { return { connect() {} }; }
+    });
+    vi.stubGlobal("OfflineAudioContext", class {
+      createBuffer() { return { getChannelData: () => late }; }
+      createBufferSource() { return { connect() {}, start() {} }; }
+      async startRendering() { return { getChannelData: () => new Float32Array(16000 * 28) }; }
+    });
+    const result = capture(new AbortController().signal, () => {});
+    await vi.advanceTimersByTimeAsync(31000);
+    expect(port.postMessage).toHaveBeenCalledWith("finish");
+    expect((await result).reachedLimit).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });

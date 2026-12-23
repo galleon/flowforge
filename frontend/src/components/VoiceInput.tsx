@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { Icon } from "./ui";
 import { useEffect, useRef, useState } from "react";
-import { capture, type Transcript, type Transcribe } from "./voice";
+import { capture, VoiceError, type Transcript, type Transcribe } from "./voice";
 
 export interface VoiceProps {
   slot: HTMLDivElement | null;
@@ -86,7 +86,7 @@ export function VoiceInput({ slot, transcribe, blocked, interrupt, direct, onBus
     } catch (error) {
       if (!signal.aborted) setNotice(error instanceof DOMException && error.name === "NotAllowedError"
         ? "Microphone permission denied. You can still type."
-        : error instanceof Error && !(error instanceof DOMException) ? error.message : "Microphone unavailable. You can still type.");
+        : error instanceof VoiceError ? error.message : "Microphone unavailable. You can still type.");
     } finally {
       if (request.current === controller) cancel();
     }
@@ -115,10 +115,9 @@ export function VoiceInput({ slot, transcribe, blocked, interrupt, direct, onBus
         if (!e.isPrimary || e.button !== 0) return;
         const start = pressed.current;
         pressed.current = null;
-        if (start === null || performance.now() - start >= 350) {
-          if (finish.current) finish.current();
-          else if (phase === "opening") cancel();
-        }
+        // A release while the mic is still opening (often to answer the permission prompt)
+        // counts as a tap: the recording goes on until the next tap.
+        if ((start === null || performance.now() - start >= 350) && finish.current) finish.current();
       }}
       onPointerCancel={cancel}
       onClick={e => { if (e.detail === 0) toggle(); }}

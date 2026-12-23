@@ -11,6 +11,7 @@ onnxruntime.disable_telemetry_events()
 app = FastAPI()
 model = WhisperModel("/model", device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
 slot = asyncio.Lock()
+QUEUE_WAIT = 10  # seconds
 inference = threading.Lock()
 
 
@@ -41,9 +42,7 @@ def decode(pcm: bytearray, vad: bool):
 
 @app.post("/transcribe")
 async def transcribe(request: Request, vad: bool = True):
-    if slot.locked() or inference.locked():
-        raise HTTPException(429, "busy")
-    async with slot, asyncio.timeout(60):
+    async with asyncio.timeout(60):
         pcm = bytearray()
         async for chunk in request.stream():
             if len(pcm) + len(chunk) > 960000:
@@ -51,4 +50,12 @@ async def transcribe(request: Request, vad: bool = True):
             pcm.extend(chunk)
         if len(pcm) < 8000 or len(pcm) % 2:
             raise HTTPException(422)
-        return await asyncio.to_thread(recognize, pcm, vad)
+        # Queue briefly behind the request being decoded rather than refusing it at once.
+        try:
+            await asyncio.wait_for(slot.acquire(), QUEUE_WAIT)
+        except TimeoutError:
+            raise HTTPException(429, "busy") from None
+        try:
+            return await asyncio.to_thread(recognize, pcm, vad)
+        finally:
+            slot.release()

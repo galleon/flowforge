@@ -151,9 +151,10 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
     }
   };
 
-  const send = async (message = draft) => {
+  /** True once the message is sent. */
+  const send = async (message = draft): Promise<boolean> => {
     const text = message.trim();
-    if ((!text && !ready.length) || sending || pending || uploading) return;
+    if ((!text && !ready.length) || sending || pending || uploading) return false;
     setSending(true);
     setError(undefined);
     try {
@@ -161,8 +162,10 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
       setDraft("");
       attached.forEach((a) => a.image && URL.revokeObjectURL(a.image));
       setAttached([]);
+      return true;
     } catch (e) {
       setError(e);
+      return false;
     } finally {
       setSending(false);
     }
@@ -181,9 +184,9 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
               slot: voiceOnly ? null : micSlot,
               transcribe, onBusy: setRecording, blocked: pending || sending || !!draft || !!attached.length,
               onTranscript: ({ text }, direct) => {
-                setDraft(text);
-                if (direct) void send(text);
-                else { if (voiceMode) setShowText(true); box.current?.focus(); }
+                // Sent straight away in Voice mode; kept as a draft only if that fails.
+                if (direct) void send(text).then((ok) => { if (!ok) setDraft(text); });
+                else { setDraft(text); if (voiceMode) setShowText(true); box.current?.focus(); }
               },
             }} />}
       </div>
