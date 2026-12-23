@@ -22,6 +22,7 @@ import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.requests import ClientDisconnect
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,6 +45,7 @@ RECHECK_S = 15
 PER_CONVERSATION = (20, 600)  # at most 20 messages per 10 minutes in one conversation
 PER_CLIENT = (30, 3600)  # at most 30 new visitor conversations per hour from one address
 PER_CONVERSATION_FILES = (20, 600)  # at most 20 files per 10 minutes in one conversation
+UPLOADS_PER_CLIENT = 2  # voice recordings one user or visitor address may be uploading at once
 _recent: dict[str, deque] = defaultdict(deque)
 _inflight: Counter[str] = Counter()
 
@@ -527,7 +529,7 @@ async def visitor_speech(key: str, conversation_id: uuid.UUID, message_id: uuid.
     return await _speech(db, await _visitor(db, key, conversation_id, x_chat_token), message_id)
 
 
-async def _transcribe(request: Request, db: AsyncSession, conv: Conversation) -> Response:
+async def _transcribe(request: Request, db: AsyncSession, conv: Conversation, client: str) -> Response:
     inst = conv.instance
     options = speech.stored_settings((inst.chat_settings or {}).get("multimodal"))
     if not inst.chat_enabled or not options or not options.microphone:
@@ -536,22 +538,27 @@ async def _transcribe(request: Request, db: AsyncSession, conv: Conversation) ->
         raise HTTPException(415, "expected 16 kHz mono PCM16")
     quota = f"transcribe:{conv.id}"
     await db.rollback()
-    if speech.upload_slots.locked():
+    uploads = f"uploads:{client}"
+    # One client cannot hold every upload buffer; the global cap only bounds memory.
+    if _inflight[uploads] >= UPLOADS_PER_CLIENT or speech.upload_slots.locked():
         raise HTTPException(429, "transcription busy")
     # Reserve before reading any bytes. Parallel uploads share the same quota.
     _limit(quota, PER_CONVERSATION, "recordings", record=False)
     _inflight[quota] += 1
+    _inflight[uploads] += 1
     try:
         async with speech.upload_slots:
             result = await _recognize(request, vad=options.vad)
     except HTTPException as exc:
-        if exc.status_code not in (408, 429):
+        # Only a busy refusal is free. Timed-out and abandoned uploads count, so they cannot be repeated forever.
+        if exc.status_code != 429:
             _count(quota)
         raise
     else:
         _count(quota)
     finally:
         _release_quota(quota)
+        _release_quota(uploads)
     if not result.text.strip():
         raise HTTPException(422, "no speech detected")
     return JSONResponse(result.model_dump(), headers={"Cache-Control": "private, no-store"})
@@ -561,13 +568,15 @@ async def _recognize(request: Request, *, vad: bool) -> speech.Transcript:
     # Slow uploads consume buffer capacity only. Reserve inference after validation.
     pcm = bytearray()
     try:
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(speech.UPLOAD_TIMEOUT):
             async for chunk in request.stream():
                 if len(pcm) + len(chunk) > 30 * speech.PCM_SECOND:
                     raise HTTPException(413, "recording exceeds 30 seconds")
                 pcm.extend(chunk)
     except TimeoutError:
         raise HTTPException(408, "audio upload timed out") from None
+    except ClientDisconnect:
+        raise HTTPException(400, "audio upload interrupted") from None
     if len(pcm) < speech.PCM_SECOND // 4 or len(pcm) % 2:
         raise HTTPException(422, "invalid or short recording")
     try:
@@ -591,10 +600,10 @@ async def _recognize(request: Request, *, vad: bool) -> speech.Transcript:
 async def transcribe(conversation_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db),
                      user: User = Depends(current_user)):
     """Preview a voice message. Only the normal messages endpoint can start a run."""
-    return await _transcribe(request, db, await _mine(db, conversation_id, user))
+    return await _transcribe(request, db, await _mine(db, conversation_id, user), f"user:{user.id}")
 
 
 @router.post("/chat/{key}/conversations/{conversation_id}/transcriptions", response_model=speech.Transcript)
 async def visitor_transcribe(key: str, conversation_id: uuid.UUID, request: Request,
                              db: AsyncSession = Depends(get_db), x_chat_token: str | None = Header(None)):
-    return await _transcribe(request, db, await _visitor(db, key, conversation_id, x_chat_token))
+    return await _transcribe(request, db, await _visitor(db, key, conversation_id, x_chat_token), f"ip:{_client(request)}")
