@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { capture, pcm16, transcribe, VoiceError } from "./voice";
+import { capture, releaseMic, pcm16, transcribe, VoiceError } from "./voice";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -21,11 +21,11 @@ it("uses the visitor's token and sends only the binary recording", async () => {
   expect([...new Headers(init.headers).entries()]).toEqual([["content-type", "audio/pcm"], ["x-chat-token", "secret"]]);
 });
 
-it("releases a microphone granted after cancellation", async () => {
+it("releases a microphone granted after a hold ended during startup", async () => {
   const stop = vi.fn(), close = vi.fn(), ready = vi.fn();
   const controller = new AbortController();
   const getUserMedia = vi.fn(async () => {
-    controller.abort();
+    releaseMic(350, null, () => controller.abort());
     return { getTracks: () => [{ stop }] };
   });
   vi.stubGlobal("window", { AudioWorkletNode: class {}, clearTimeout });
@@ -129,4 +129,15 @@ it("ends a recording the clock cut off as a draft, even if the microphone starte
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("keeps a short tap active during startup and finishes on a second tap or hold release", () => {
+  const cancel = vi.fn(), finish = vi.fn();
+  releaseMic(349, null, cancel);
+  releaseMic(100, finish, cancel);
+  expect(finish).not.toHaveBeenCalled();
+  releaseMic(null, finish, cancel);
+  releaseMic(350, finish, cancel);
+  expect(finish).toHaveBeenCalledTimes(2);
+  expect(cancel).not.toHaveBeenCalled();
 });
