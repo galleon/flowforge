@@ -268,3 +268,52 @@ async def test_concurrent_voice_uploads_reserve_quota_and_buffers(api, engine, m
     assert (await record(third)).status_code == 429
     provider.transcribe.side_effect = None
     assert (await record(third)).status_code == 200
+
+
+async def test_one_client_cannot_hold_every_upload(api, engine, monkeypatch):
+    import asyncio
+    from app.routers import chat as chat_router
+
+    h = await login(api)
+    other = await make_user(api, h, "talker@test.io", "viewer")
+    (stats,) = await services(api, h, "text-stats")
+    inst = await assistant(api, h, stats)
+    await api.put("/api/instances/" + inst["id"], headers=h,
+                  json={"chat_settings": {"multimodal": {"microphone": True}}})
+
+    async def conversation(who):
+        conv = (await api.post("/api/conversations", headers=who, json={"instance_id": inst["id"]})).json()
+        return "/api/conversations/" + conv["id"] + "/transcriptions"
+
+    async def record(path, who, body=PCM):
+        return await api.post(path, headers={**who, "Content-Type": "audio/pcm"}, content=body)
+
+    async def stalled(started):
+        yield PCM
+        started.set()
+        await asyncio.Event().wait()
+
+    provider = AsyncMock()
+    provider.transcribe.return_value = speech.Transcript(text="Hello")
+    monkeypatch.setattr(speech, "recognizer", lambda: provider)
+    mine = [await conversation(h) for _ in range(3)]
+    tasks = []
+    try:
+        for path in mine[:2]:  # two slow uploads: this client's share
+            started = asyncio.Event()
+            tasks.append(asyncio.create_task(record(path, h, stalled(started))))
+            await asyncio.wait_for(started.wait(), 3)
+        assert (await record(mine[2], h)).status_code == 429
+        assert (await record(await conversation(other), other)).status_code == 200  # others are not blocked
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert (await record(mine[2], h)).status_code == 200  # released
+
+    # A timed-out upload uses an attempt, so it cannot be repeated for free.
+    monkeypatch.setattr(chat_router, "PER_CONVERSATION", (1, 600))
+    monkeypatch.setattr(speech, "UPLOAD_TIMEOUT", 0.1)
+    slow = await conversation(h)
+    assert (await record(slow, h, stalled(asyncio.Event()))).status_code == 408
+    assert (await record(slow, h)).status_code == 429

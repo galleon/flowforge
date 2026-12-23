@@ -66,7 +66,8 @@ def provider() -> TextToSpeechProvider:
 # Signed little-endian 16-bit mono at 16 kHz. Fixed rate makes duration enforceable
 # before decoding and avoids accepting arbitrary media containers.
 PCM_SECOND = 32000
-upload_slots = asyncio.Semaphore(8)  # bound buffered recordings, including queued clips
+upload_slots = asyncio.Semaphore(32)  # memory guard: at most ~30 MB of buffered recordings per process
+UPLOAD_TIMEOUT = 15.0  # seconds to receive a whole recording
 capture_slots = asyncio.Semaphore(2)
 CAPTURE_WAIT = 10.0  # seconds a complete recording may queue for a slot before "busy"
 

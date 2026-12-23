@@ -115,7 +115,11 @@ export function VoiceInput({ slot, transcribe, blocked, interrupt, direct, onBus
         if (!e.isPrimary || e.button !== 0) return;
         const start = pressed.current;
         pressed.current = null;
-        releaseMic(start === null ? null : performance.now() - start, finish.current, cancel);
+        releaseMic(start === null ? null : performance.now() - start, finish.current, () => {
+          cancel();
+          // Often the hand let go to answer the permission prompt: say what happened.
+          setNotice("Released before the microphone was ready. Hold the button again to talk.");
+        });
       }}
       onPointerCancel={cancel}
       onClick={e => { if (e.detail === 0) toggle(); }}
