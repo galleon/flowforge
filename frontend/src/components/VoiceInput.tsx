@@ -65,13 +65,11 @@ export function VoiceInput({ slot, transcribe, blocked, interrupt, direct, onBus
     setNotice("");
     onBusy(true);
     setPhase("opening");
-    let explicitFinish = false;
     try {
-      const pcm = await capture(signal, stop => {
+      const { pcm, reachedLimit } = await capture(signal, stop => {
         setSeconds(0);
         setPhase("recording");
         finish.current = () => {
-          explicitFinish = true;
           finish.current = null;
           stop();
         };
@@ -82,7 +80,7 @@ export function VoiceInput({ slot, transcribe, blocked, interrupt, direct, onBus
       const result = await transcribe(pcm, signal);
       signal.throwIfAborted();
       // The safety cut-off always produces a draft, even in Voice mode.
-      const send = direct && explicitFinish;
+      const send = direct && !reachedLimit;
       setNotice(send ? "" : [result.language?.toUpperCase(), "Review the message before sending."].filter(Boolean).join(" · "));
       onTranscript(result, send);
     } catch (error) {

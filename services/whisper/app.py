@@ -1,5 +1,6 @@
 """Private batch recognizer. Mono 16 kHz signed little-endian PCM stays in memory."""
 import asyncio
+import threading
 
 import numpy as np
 import onnxruntime
@@ -10,6 +11,7 @@ onnxruntime.disable_telemetry_events()
 app = FastAPI()
 model = WhisperModel("/model", device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
 slot = asyncio.Lock()
+inference = threading.Lock()
 
 
 @app.get("/health")
@@ -18,6 +20,17 @@ async def health():
 
 
 def recognize(pcm: bytearray, vad: bool):
+    # A timed-out or cancelled request leaves its worker running. Only the
+    # worker can safely release inference capacity.
+    if not inference.acquire(blocking=False):
+        raise HTTPException(429, "busy")
+    try:
+        return decode(pcm, vad)
+    finally:
+        inference.release()
+
+
+def decode(pcm: bytearray, vad: bool):
     samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
     if np.max(np.abs(samples)) < 0.001:
         return {"text": "", "language": None}
@@ -28,7 +41,7 @@ def recognize(pcm: bytearray, vad: bool):
 
 @app.post("/transcribe")
 async def transcribe(request: Request, vad: bool = True):
-    if slot.locked():
+    if slot.locked() or inference.locked():
         raise HTTPException(429, "busy")
     async with slot, asyncio.timeout(60):
         pcm = bytearray()

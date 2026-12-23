@@ -59,6 +59,12 @@ async def test_voice_preview(api, engine, monkeypatch):
     provider.transcribe.side_effect = httpx.ConnectError("private address")
     failure = await record(url, auth)
     assert failure.status_code == 503 and "private address" not in failure.text
+    for upstream, expected in [(429, 429), (500, 503)]:
+        request = httpx.Request("POST", "http://whisper/transcribe")
+        response = httpx.Response(upstream, request=request)
+        provider.transcribe.side_effect = httpx.HTTPStatusError("private detail", request=request, response=response)
+        failure = await record(url, auth)
+        assert failure.status_code == expected and "private detail" not in failure.text
     await api.delete(instance + "/chat-key", headers=h)
     assert (await record(url, auth)).status_code == 404
 
@@ -102,3 +108,57 @@ async def test_voice_quota_and_capacity(api, engine, monkeypatch):
     assert (await api.post(path, headers=headers, content=PCM * 30)).status_code == 200
     assert (await api.post(path, headers=headers, content=PCM)).status_code == 429
     provider.transcribe.assert_awaited_once_with(PCM * 30, vad=True)
+
+
+@pytest.mark.parametrize("timeout", [True, False], ids=["timeout", "cancellation"])
+async def test_whisper_keeps_capacity_until_worker_exits(monkeypatch, timeout):
+    import asyncio
+    import sys
+    import threading
+    from unittest.mock import Mock
+
+    from fastapi import HTTPException
+
+    from .conftest import load_service
+
+    for name in ("numpy", "onnxruntime", "faster_whisper"):
+        monkeypatch.setitem(sys.modules, name, Mock())
+    service = load_service("whisper")
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def decode(pcm, vad):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return {"text": "OK"}
+
+    async def stream():
+        yield PCM
+
+    service.decode = Mock(side_effect=decode)
+    request = Mock(stream=stream)
+    # Trigger the service deadline only after the inference thread is running.
+    deadline = asyncio.timeout(None)
+    if timeout:
+        service.asyncio = Mock(wraps=asyncio)
+        service.asyncio.timeout.side_effect = [deadline, asyncio.timeout(2)]
+    task = asyncio.create_task(service.transcribe(request))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if timeout:
+            deadline.reschedule(loop.time())
+        else:
+            task.cancel()
+        with pytest.raises(TimeoutError if timeout else asyncio.CancelledError):
+            await task
+        with pytest.raises(HTTPException) as busy:
+            await service.transcribe(request)
+        assert busy.value.status_code == 429
+        service.decode.assert_called_once()
+    finally:
+        release.set()
+    async with asyncio.timeout(2):
+        while service.inference.locked():
+            await asyncio.sleep(0.01)
+    assert await service.transcribe(request) == {"text": "OK"}

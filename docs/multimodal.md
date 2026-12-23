@@ -215,9 +215,9 @@ for short clips. The current Kokoro voices remain US English. Recognition does n
 
 The API limits upload time to 15 seconds, provider time to 50 seconds, concurrent requests
 to two per API process and attempts to 20 per conversation per ten minutes. The reference
-recognizer runs one inference at a time. HTTP 404 covers disabled or inaccessible input,
+recognizer runs one inference at a time, even if the request times out. HTTP 404 covers disabled or inaccessible input,
 408 upload timeout, 413 too large, 415 incorrect format, 422 empty, malformed or silent
-audio, 429 API capacity or quota, and 503 provider failure or overload.
+audio, 429 API quota or capacity limits (including a busy recognizer), and 503 provider failure.
 Check microphone site permissions, device selection, HTTPS and the embedding page's
 Permissions-Policy for microphone errors. The supplied widget delegates microphone access
 to its frame origin. An embedding site's stricter policy can block that delegation.
