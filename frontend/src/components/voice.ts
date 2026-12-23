@@ -78,5 +78,7 @@ export async function capture(signal: AbortSignal, ready: (finish: () => void) =
     close();
   }
   signal.throwIfAborted();
-  return convert(samples, rate);
+  // The worklet fills exactly 30 seconds at cutoff. A release during resampling
+  // cannot turn a full buffer into a manually finished recording.
+  return { pcm: await convert(samples, rate), reachedLimit: samples.length >= rate * 30 };
 }

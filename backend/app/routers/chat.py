@@ -549,6 +549,10 @@ async def _transcribe(request: Request, db: AsyncSession, conv: Conversation) ->
         try:
             async with asyncio.timeout(50):
                 result = await speech.recognizer().transcribe(bytes(pcm), vad=options.vad)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                raise HTTPException(429, "transcription busy") from None
+            raise HTTPException(503, "transcription unavailable") from None
         except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, TimeoutError, ValueError):
             raise HTTPException(503, "transcription unavailable") from None
     if not result.text.strip():

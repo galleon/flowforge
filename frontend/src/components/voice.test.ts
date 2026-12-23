@@ -46,3 +46,47 @@ it("keeps the provider error private on transcription failure", async () => {
   await expect(transcribe("c", new ArrayBuffer(0), new AbortController().signal))
     .rejects.toThrow("Transcription unavailable. You can still type.");
 });
+
+it.each([1, 30])("preserves the stop reason through resampling a %is clip", async seconds => {
+  const sampleRate = 48000;
+  const samples = new Float32Array(sampleRate * seconds);
+  const port = { onmessage: (_e: { data: Float32Array }) => {}, close() {}, postMessage: vi.fn() };
+  let release: () => void;
+  class Recorder {
+    port = port;
+    disconnect() {}
+  }
+  vi.stubGlobal("window", { AudioWorkletNode: Recorder, setTimeout, clearTimeout });
+  vi.stubGlobal("AudioWorkletNode", Recorder);
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => ({
+    getAudioTracks: () => [{}], getTracks: () => [],
+  }) } });
+  vi.stubGlobal("AudioContext", class {
+    sampleRate = sampleRate;
+    audioWorklet = { addModule: async () => {} };
+    resume() {}
+    close() {}
+    createMediaStreamSource() { return { connect() {} }; }
+  });
+  vi.stubGlobal("OfflineAudioContext", class {
+    createBuffer() { return { getChannelData: () => samples }; }
+    createBufferSource() { return { connect() {}, start() {} }; }
+    async startRendering() {
+      if (seconds === 30) release(); // Pointer up after the worklet already stopped.
+      return { getChannelData: () => new Float32Array(16000 * seconds) };
+    }
+  });
+  const result = await capture(new AbortController().signal, stop => {
+    release = stop;
+    if (seconds < 30) release();
+    port.onmessage({ data: samples });
+  });
+  expect(result.reachedLimit).toBe(seconds === 30);
+  expect(result.pcm.byteLength).toBe(seconds * 32000);
+});
+
+it("reports a busy recognizer as retryable", async () => {
+  vi.stubGlobal("fetch", async () => new Response("private", { status: 429 }));
+  await expect(transcribe("c", new ArrayBuffer(0), new AbortController().signal))
+    .rejects.toThrow("Voice input busy. Please try again later.");
+});
