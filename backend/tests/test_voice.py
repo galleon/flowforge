@@ -319,20 +319,55 @@ async def test_one_client_cannot_hold_every_upload(api, engine, monkeypatch):
     assert (await record(slow, h)).status_code == 429
 
 
-def test_only_the_ui_may_tell_the_visitor_address(monkeypatch):
+async def test_only_the_ui_may_tell_the_visitor_address(monkeypatch):
     from types import SimpleNamespace
 
     from app.routers import chat as chat_router
-    from .conftest import reset_settings
 
     def client(peer, fwd=None):
         headers = {"x-forwarded-for": fwd} if fwd else {}
         return chat_router._client(SimpleNamespace(client=SimpleNamespace(host=peer), headers=headers))
 
-    monkeypatch.setenv("FLOWFORGE_FORWARDED_FROM", "172.18.0.0/16, localhost, not-running-yet")
-    reset_settings()
-    monkeypatch.setattr(chat_router, "_trusted", (0.0, []))
-    assert client("172.18.0.5", "192.0.2.99, 198.51.100.7") == "198.51.100.7"  # the UI's last entry
-    assert client("127.0.0.1", "198.51.100.8") == "198.51.100.8"  # a name, resolved
-    assert client("203.0.113.4", "198.51.100.7") == "203.0.113.4"  # a direct caller cannot choose
-    assert client("203.0.113.4") == "203.0.113.4"
+    import asyncio
+    import socket
+
+    async def lookup(host, *args, **kwargs):
+        if host != "localhost":
+            raise socket.gaierror()
+        return [(None, None, None, None, ("127.0.0.1", 0))]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    settings = SimpleNamespace(forwarded_from="172.18.0.0/16, localhost, not-running-yet")
+    monkeypatch.setattr(chat_router, "get_settings", lambda: settings)
+    monkeypatch.setattr(chat_router, "_trusted", (float("-inf"), []))
+    assert await client("172.18.0.5", "192.0.2.99, 198.51.100.7") == "198.51.100.7"  # the UI's last entry
+    assert await client("127.0.0.1", "198.51.100.8") == "198.51.100.8"  # a name, resolved
+    assert await client("203.0.113.4", "198.51.100.7") == "203.0.113.4"  # a direct caller cannot choose
+    assert await client("203.0.113.4") == "203.0.113.4"
+
+
+async def test_proxy_dns_timeout_is_shared_and_falls_back_to_peer(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app.routers import chat as router
+
+    started = asyncio.Event()
+
+    async def stalled(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    lookup = AsyncMock(side_effect=stalled)
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    monkeypatch.setattr(router, "get_settings", lambda: SimpleNamespace(forwarded_from="ui"))
+    monkeypatch.setattr(router, "_trusted", (float("-inf"), []))
+    monkeypatch.setattr(router, "_trusted_lock", asyncio.Lock())
+    monkeypatch.setattr(router, "_DNS_TIMEOUT", 0.1)
+    request = SimpleNamespace(client=SimpleNamespace(host="192.0.2.1"), headers={"x-forwarded-for": "192.0.2.2"})
+    async with asyncio.timeout(2):
+        first = asyncio.create_task(router._client(request))
+        await started.wait()
+        assert not first.done()  # The event loop is still servicing other work.
+        assert await asyncio.gather(first, router._client(request)) == ["192.0.2.1"] * 2
+        assert await router._client(request) == "192.0.2.1"
+    lookup.assert_awaited_once()

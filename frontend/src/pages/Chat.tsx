@@ -1,6 +1,6 @@
 import { transcribe } from "../components/voice";
 import type { SpeechMode } from "../components/SpeechPanel";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api, uploadFile, type ArtifactRef, type Assistant, type Conversation, type ConversationSummary } from "../api";
 import { ChatView, useLiveConversation, type ChatFiles } from "../components/ChatView";
@@ -25,19 +25,32 @@ export function Chat() {
     loadHistory();
   }, [loadHistory]);
 
+  const chosen = search.get("assistant");
+  const route = useRef(0);
+  useLayoutEffect(() => {
+    // Invalidate pending loads and sends as soon as the route changes.
+    return () => { route.current++; };
+  }, [id, chosen]);
+
   useEffect(() => {
+    const version = route.current;
     setError(undefined);
     if (!id) return setConv(null);
-    api.get<Conversation>(`/conversations/${id}`).then(setConv, (e) => { setConv(null); setError(e); });
-  }, [id]);
+    api.get<Conversation>(`/conversations/${id}`).then(
+      result => { if (version === route.current) setConv(result); },
+      e => { if (version === route.current) { setConv(null); setError(e); } },
+    );
+  }, [id, chosen]);
 
-  const [live] = useLiveConversation(conv, conv ? `/conversations/${conv.id}/events` : null);
+  // Both the fetched conversation and the stream snapshot can lag navigation.
+  const active = conv?.id === id ? conv : null;
+  const [snapshot] = useLiveConversation(active, active ? `/conversations/${active.id}/events` : null);
+  const live = snapshot?.id === id ? snapshot : null;
   const lastStatus = live?.messages[live.messages.length - 1]?.status;
   useEffect(() => { if (lastStatus === "done") loadHistory(); }, [lastStatus, loadHistory]);
 
-  const chosen = search.get("assistant");
-  const assistant: Assistant | undefined = live?.assistant
-    ?? assistants?.find((a) => a.instance_id === chosen) ?? (!id && !chosen ? assistants?.[0] : undefined);
+  const assistant: Assistant | undefined = id ? live?.assistant
+    : chosen ? assistants?.find((a) => a.instance_id === chosen) : assistants?.[0];
 
   // Files and dictation can need a conversation before the first send.
   const started = useRef<{ assistant: string; conv: Promise<Conversation> } | null>(null);
@@ -60,8 +73,11 @@ export function Chat() {
   }, [live, assistant]);
 
   const send = async (text: string, attachments: ArtifactRef[]) => {
+    const version = route.current;
     const c = await ensure();
+    if (version !== route.current) return;
     const updated = await api.post<Conversation>(`/conversations/${c.id}/messages`, { content: text, attachments });
+    if (version !== route.current) return;
     started.current = null;
     if (c.id !== id) navigate(`/chat/${c.id}`, { replace: !id });
     setConv(updated);
@@ -140,7 +156,7 @@ export function Chat() {
             header={<div className="chat-head"><strong>{assistant.title}</strong>
               {assistant.description && <span className="muted small-text ellipsis">{assistant.description}</span>}</div>}
           />
-        ) : !error && assistants && <Empty title="Choose an assistant" />}
+        ) : !id && !error && assistants && <Empty title="Choose an assistant" />}
       </section>
     </div>
   );

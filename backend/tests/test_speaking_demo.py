@@ -152,3 +152,80 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
             assert "return" in result["messages"][2]["content"].lower()
             await expect(speaking).to_be_visible(timeout=60000)
         await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("TEST_CHAT_UI"), reason="requires built UI and Playwright")
+async def test_voice_navigation():
+    """Switch chats during capture and transcription, then resolve the older GET last."""
+    from playwright.async_api import async_playwright, expect
+
+    waiting, release, transcribing = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    messages = []
+    assistants = {key: {"instance_id": key, "title": f"Assistant {key}",
+                        "multimodal": {"enabled": True, "microphone": True}} for key in "abc"}
+    history = [{"id": key, "title": key, "assistant": a["title"], "updated_at": "2026-01-01T00:00:00Z"}
+               for key, a in assistants.items()]
+
+    async def proxy(route):
+        path = route.request.url.split("/api/", 1)[1]
+        if path.endswith("/events"):
+            return await route.fulfill(content_type="text/event-stream", body="")
+        if path.endswith("/messages"):
+            messages.append(path)
+        if path.endswith("/transcriptions"):
+            transcribing.set()
+            await release.wait()
+            return await route.fulfill(json={"text": "Do not send"})
+        if path.startswith("conversations/") and path.count("/") == 1:
+            key = path.split("/")[1]
+            if key == "b":
+                waiting.set()
+                await release.wait()
+            return await route.fulfill(json={"id": key, "assistant": assistants[key], "messages": []})
+        data = {"auth/me": {"role": "viewer", "email": "visitor@example.org"},
+                "assistants": list(assistants.values()), "conversations": history}
+        await route.fulfill(json=data.get(path, []))
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+        page = await browser.new_page()
+        await page.route("**/api/**", proxy)
+        await page.add_init_script("""localStorage.setItem('flowforge.token', 'test');
+            const fetch = window.fetch;
+            window.fetch = (url, opts) => {
+                if (String(url).endsWith('/transcriptions')) window.transcriptSignal = opts.signal;
+                return fetch(url, opts);
+            };
+            const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+            navigator.mediaDevices.getUserMedia = async options => {
+                const stream = await get(options);
+                window.track = stream.getAudioTracks()[0];
+                return stream;
+            };""")
+        await page.goto(os.environ["TEST_CHAT_UI"] + "/chat/a")
+        mode = page.locator("section[aria-label='Spoken replies'] select")
+        await mode.select_option("Voice", timeout=5000)
+        mic = page.get_by_role("button", name="Push to talk", exact=True)
+        finish = page.get_by_role("button", name="Finish & send", exact=True)
+        await mic.click()
+        await expect(finish).to_be_visible()
+        await page.locator('a[href="/chat/c"]').click()
+        await page.wait_for_function("window.track.readyState === 'ended'", timeout=3000)
+        await expect(page.locator(".chat-head strong")).to_have_text("Assistant c")
+        await mic.click()
+        await expect(finish).to_be_visible()
+        await page.wait_for_timeout(600)
+        await finish.click()
+        await asyncio.wait_for(transcribing.wait(), 5)
+        await page.locator('a[href="/chat/b"]').click()
+        await asyncio.wait_for(waiting.wait(), 5)
+        await expect(mode).to_have_count(0)
+        assert await page.evaluate("window.transcriptSignal.aborted")
+        await page.locator('a[href="/chat/a"]').click()
+        await expect(page.locator(".chat-head strong")).to_have_text("Assistant a")
+        async with page.expect_response("**/api/conversations/b"):
+            release.set()
+        await page.wait_for_load_state("networkidle")
+        await expect(page.locator(".chat-head strong")).to_have_text("Assistant a")
+        assert not messages
+        await browser.close()

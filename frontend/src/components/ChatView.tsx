@@ -21,6 +21,7 @@ export function useLiveConversation(conv: Conversation | null, eventsPath: strin
     const connect = async () => {
       try {
         await readEvents(eventsPath, (e) => {
+          if (ctrl.signal.aborted) return;
           if (e.event === "snapshot") setLive(e.data as Conversation);
           else if (e.event === "message") {
             const m = e.data as ChatMessage;
