@@ -30,10 +30,6 @@ export function Chat() {
   // Files and dictation can need a conversation before the first send. It belongs to this chat
   // only: a new chat, even with the same assistant, never reuses it.
   const started = useRef<{ assistant: string; conv: Promise<Conversation> } | null>(null);
-  useLayoutEffect(() => {
-    // Invalidate pending loads, sends and the pending conversation as soon as the route changes.
-    return () => { route.current++; started.current = null; };
-  }, [id, chosen]);
 
   useEffect(() => {
     const version = route.current;
@@ -43,7 +39,7 @@ export function Chat() {
       result => { if (version === route.current) setConv(result); },
       e => { if (version === route.current) { setConv(null); setError(e); } },
     );
-  }, [id, chosen]);
+  }, [id]);
 
   // Both the fetched conversation and the stream snapshot can lag navigation.
   const active = conv?.id === id ? conv : null;
@@ -54,6 +50,14 @@ export function Chat() {
 
   const assistant: Assistant | undefined = id ? live?.assistant
     : chosen ? assistants?.find((a) => a.instance_id === chosen) : assistants?.[0];
+
+  // The chat on screen: a conversation, or a new chat with one assistant (ChatView's key too).
+  // Picking the default assistant in the sidebar keeps the same chat, its draft and its files.
+  const chat = id ?? `new-${assistant?.instance_id ?? ""}`;
+  useLayoutEffect(() => {
+    // Invalidate pending loads, sends and the pending conversation as soon as the chat changes.
+    return () => { route.current++; started.current = null; };
+  }, [chat]);
 
   const current = useRef<string | null>(null);
   current.current = live?.id ?? null;
