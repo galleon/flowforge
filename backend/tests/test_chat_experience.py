@@ -182,3 +182,23 @@ async def test_authoring_and_default_mode(api, engine, monkeypatch):
             assert await mode.locator("option").all_text_contents() == ["Text", "Audio"]
             await expect(page.locator(".mic-button")).to_have_count(0)
         await browser.close()
+
+
+async def test_workflow_microphone_language(api, engine, monkeypatch):
+    h = await login(api)
+    (stats,) = await services(api, h, "text-stats")
+    graph = GRAPH(stats)
+    graph["chat_experience"] = {**PROFILE, "microphone": True, "input_language": "en"}
+    wid = await publish(api, h, graph)
+    inst = (await api.post(f"/api/workflows/{wid}/instances", headers=h, json={"name": "chat"})).json()
+    path = "/api/instances/" + inst["id"]
+    await api.put(path, headers=h, json={"chat_enabled": True})
+    conv = (await api.post("/api/conversations", headers=h, json={"instance_id": inst["id"]})).json()
+    provider = AsyncMock()
+    provider.transcribe.return_value = speech.Transcript(text="Hello", language="en")
+    monkeypatch.setattr(speech, "recognizer", lambda: provider)
+    pcm = bytes(speech.PCM_SECOND)
+    result = await api.post(f"/api/conversations/{conv['id']}/transcriptions",
+                            headers={**h, "Content-Type": "audio/pcm"}, content=pcm)
+    assert result.json() == {"text": "Hello", "language": "en"}
+    provider.transcribe.assert_awaited_once_with(pcm, vad=True, language="en")

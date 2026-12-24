@@ -14,6 +14,7 @@ class ChatExperience(BaseModel, extra="forbid"):
     captions: Literal["synchronized", "immediate"] = "synchronized"
     microphone: bool = False
     vad: bool = True
+    input_language: Literal["auto", "en", "fr"] = "auto"
     voice: Voice = "af_heart"
     speed: float = Field(1, ge=0.5, le=2)
     avatar_preset: Literal["portrait", "relaxed"] = "portrait"

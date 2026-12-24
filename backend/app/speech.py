@@ -93,13 +93,13 @@ class Transcript(BaseModel):
 
 class SpeechToTextProvider(Protocol):
     async def healthy(self) -> bool: ...
-    async def transcribe(self, audio: bytes, *, vad: bool) -> Transcript: ...
+    async def transcribe(self, audio: bytes, *, vad: bool, language: str | None = None) -> Transcript: ...
 
 
 class FasterWhisper(_SpeechEndpoint):
-    async def transcribe(self, audio: bytes, *, vad: bool) -> Transcript:
+    async def transcribe(self, audio: bytes, *, vad: bool, language: str | None = None) -> Transcript:
         async with httpx.AsyncClient(timeout=45) as client:
-            response = await client.post(f"{self.base_url}/transcribe", params={"vad": vad},
+            response = await client.post(f"{self.base_url}/transcribe", params={"vad": vad, "language": language} if language else {"vad": vad},
                                          content=audio, headers={"Content-Type": "audio/pcm"})
             response.raise_for_status()
             return Transcript.model_validate(response.json())

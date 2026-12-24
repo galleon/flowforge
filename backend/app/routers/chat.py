@@ -636,7 +636,8 @@ async def _transcribe(request: Request, db: AsyncSession, conv: Conversation, cl
     _inflight[uploads] += 1
     try:
         async with speech.upload_slots:
-            result = await _recognize(request, vad=options.vad, binding=settings.get("stt_binding"))
+            language = options.experience.input_language if options.experience else "auto"
+            result = await _recognize(request, vad=options.vad, binding=settings.get("stt_binding"), language=language)
     except HTTPException as exc:
         # Only a busy refusal is free. Timed-out and abandoned uploads count, so they cannot be repeated forever.
         if exc.status_code != 429:
@@ -652,7 +653,7 @@ async def _transcribe(request: Request, db: AsyncSession, conv: Conversation, cl
     return JSONResponse(result.model_dump(), headers={"Cache-Control": "private, no-store"})
 
 
-async def _recognize(request: Request, *, vad: bool, binding: str | None) -> speech.Transcript:
+async def _recognize(request: Request, *, vad: bool, binding: str | None, language: str) -> speech.Transcript:
     # Slow uploads consume buffer capacity only. Reserve inference after validation.
     pcm = bytearray()
     try:
@@ -673,7 +674,10 @@ async def _recognize(request: Request, *, vad: bool, binding: str | None) -> spe
         raise HTTPException(429, "transcription busy") from None
     try:
         async with asyncio.timeout(50):
-            return await speech.recognition(binding).transcribe(bytes(pcm), vad=vad)
+            provider = speech.recognition(binding)
+            if language == "auto":
+                return await provider.transcribe(bytes(pcm), vad=vad)
+            return await provider.transcribe(bytes(pcm), vad=vad, language=language)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 429:
             raise HTTPException(429, "transcription busy") from None

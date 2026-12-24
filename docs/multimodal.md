@@ -343,3 +343,12 @@ pytest -q tests/test_chat_experience.py tests/test_voice.py tests/test_speaking_
 Set TEST_CHAT_UI and TEST_KOKORO_URL as described above. This tests browser recording,
 real local recognition, editing before submission, an approval pause, interrupting a
 spoken response, cancel, replay and direct Voice submission without writing to Odoo.
+
+### Microphone language
+
+In the workflow editor, enable the microphone under **Chat experience** and choose **Spoken language**.
+Publish the workflow to apply the choice. Automatic detection remains the default. For short utterances
+or frequent language mix-ups, choose English or French. This sets `chat_experience.input_language`
+to `en` or `fr` and passes a language hint to Whisper. Omitting the field or using `auto` keeps the
+original request format. Update the Whisper service alongside the API for explicit languages.
+This setting does not change the assistant's reply language or voice.

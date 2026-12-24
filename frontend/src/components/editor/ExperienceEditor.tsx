@@ -36,6 +36,14 @@ export function ExperienceEditor({ value, change, readOnly }: {
         <label><input type="checkbox" checked={value.allow_switch} onChange={e => update({ allow_switch: e.target.checked })} /> Let visitors change mode</label>
         <label><input type="checkbox" checked={value.microphone} disabled={value.modes.includes("Voice")}
           onChange={e => update({ microphone: e.target.checked })} /> Enable push-to-talk</label>
+        {value.microphone && <label>Spoken language
+          <select value={value.input_language ?? "auto"}
+            onChange={e => update({ input_language: e.target.value as ChatExperience["input_language"] })}>
+            <option value="auto">Detect automatically</option>
+            <option value="en">English</option>
+            <option value="fr">French</option>
+          </select>
+        </label>}
         {value.microphone && <label><input type="checkbox" checked={value.vad} onChange={e => update({ vad: e.target.checked })} /> Filter silence</label>}
         {value.modes.includes("Voice") && <p className="field-help">Voice sends on release. Other modes create editable drafts.</p>}
         {spoken && <>
