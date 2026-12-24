@@ -27,9 +27,12 @@ export function Chat() {
 
   const chosen = search.get("assistant");
   const route = useRef(0);
+  // Files and dictation can need a conversation before the first send. It belongs to this chat
+  // only: a new chat, even with the same assistant, never reuses it.
+  const started = useRef<{ assistant: string; conv: Promise<Conversation> } | null>(null);
   useLayoutEffect(() => {
-    // Invalidate pending loads and sends as soon as the route changes.
-    return () => { route.current++; };
+    // Invalidate pending loads, sends and the pending conversation as soon as the route changes.
+    return () => { route.current++; started.current = null; };
   }, [id, chosen]);
 
   useEffect(() => {
@@ -52,33 +55,33 @@ export function Chat() {
   const assistant: Assistant | undefined = id ? live?.assistant
     : chosen ? assistants?.find((a) => a.instance_id === chosen) : assistants?.[0];
 
-  // Files and dictation can need a conversation before the first send.
-  const started = useRef<{ assistant: string; conv: Promise<Conversation> } | null>(null);
   const current = useRef<string | null>(null);
   current.current = live?.id ?? null;
-  const ensure = useCallback(async (): Promise<Conversation> => {
-    if (live) return live;
+  /** The conversation to use, and the pending one it came from (null for an open conversation). */
+  const pending = useCallback(async () => {
+    if (live) return { conv: live, request: null };
     const aid = assistant!.instance_id;
     if (started.current?.assistant !== aid) {
       started.current = { assistant: aid, conv: api.post<Conversation>("/conversations", { instance_id: aid }) };
     }
     const request = started.current;
     try {
-      return await request.conv;
+      return { conv: await request.conv, request };
     } catch (error) {
       // A failed first dictation must not poison future sends.
       if (started.current === request) started.current = null;
       throw error;
     }
   }, [live, assistant]);
+  const ensure = useCallback(async (): Promise<Conversation> => (await pending()).conv, [pending]);
 
   const send = async (text: string, attachments: ArtifactRef[]) => {
     const version = route.current;
-    const c = await ensure();
+    const { conv: c, request: mine } = await pending();
     if (version !== route.current) return;
     const updated = await api.post<Conversation>(`/conversations/${c.id}/messages`, { content: text, attachments });
-    // The message is in: never reuse this conversation for a new chat, even if the user moved on.
-    started.current = null;
+    // The message is in: this pending conversation is done. Clear only our own, never another chat's.
+    if (mine && started.current === mine) started.current = null;
     if (version !== route.current) return;
     if (c.id !== id) navigate(`/chat/${c.id}`, { replace: !id });
     setConv(updated);

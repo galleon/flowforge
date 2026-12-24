@@ -229,3 +229,107 @@ async def test_voice_navigation():
         await expect(page.locator(".chat-head strong")).to_have_text("Assistant a")
         assert not messages
         await browser.close()
+
+
+class _ChatApi:
+    """A mocked chat API: numbered new conversations; the first message of `delayed` waits for `release`."""
+
+    def __init__(self, delayed):
+        self.assistants = {key: {"instance_id": key, "title": f"Assistant {key}", "accepts_files": True,
+                                 "file_types": ["image/*"], "max_file_mb": 20} for key in "ab"}
+        self.convs = {"old": "b"}  # an existing conversation with B
+        self.calls, self.delayed = [], delayed
+        self.release, self.waiting = asyncio.Event(), asyncio.Event()
+
+    def conversation(self, cid, messages=()):
+        return {"id": cid, "title": "", "assistant": self.assistants[self.convs[cid]], "messages": list(messages)}
+
+    async def route(self, route):
+        req = route.request
+        path = req.url.split("/api/", 1)[1].split("?")[0]
+        parts = path.split("/")
+        if path == "conversations" and req.method == "POST":
+            cid = f"n{len(self.convs)}"
+            self.convs[cid] = json.loads(req.post_data)["instance_id"]
+            self.calls.append(("new", cid))
+            return await route.fulfill(status=201, json=self.conversation(cid))
+        if parts[0] == "conversations" and len(parts) == 3 and parts[2] == "events":
+            return await route.fulfill(content_type="text/event-stream", body="")
+        if parts[0] == "conversations" and len(parts) == 3 and parts[2] == "files":
+            self.calls.append(("file", parts[1]))
+            return await route.fulfill(status=201, json={"$artifact": f"s3://f/uploads/{parts[1]}/a.png",
+                                                         "filename": "a.png", "content_type": "image/png", "size": 9})
+        if parts[0] == "conversations" and len(parts) == 3 and parts[2] == "messages":
+            body = json.loads(req.post_data)
+            self.calls.append(("message", parts[1], [a["$artifact"] for a in body.get("attachments", [])]))
+            if parts[1] == self.delayed:
+                self.waiting.set()
+                await self.release.wait()
+            return await route.fulfill(json=self.conversation(parts[1], [
+                {"id": "m", "role": "user", "content": body["content"], "status": "done", "attachments": []}]))
+        if parts[0] == "conversations" and len(parts) == 2:
+            return await route.fulfill(json=self.conversation(parts[1]))
+        data = {"auth/me": {"role": "viewer", "email": "visitor@example.org"},
+                "assistants": list(self.assistants.values()),
+                "conversations": [{"id": "old", "title": "Earlier", "assistant": "Assistant b",
+                                   "updated_at": "2026-01-01T00:00:00Z"}]}
+        await route.fulfill(json=data.get(path, []))
+
+
+async def _chat_page(pw, mock, start):
+    browser = await pw.chromium.launch()
+    page = await browser.new_page()
+    await page.route("**/api/**", mock.route)
+    await page.add_init_script("localStorage.setItem('flowforge.token', 'test');")
+    await page.goto(os.environ["TEST_CHAT_UI"] + start)
+    return browser, page
+
+
+@pytest.mark.skipif(not os.getenv("TEST_CHAT_UI"), reason="requires built UI and Playwright")
+async def test_a_new_chat_never_reuses_a_conversation_still_sending():
+    """Send A's first message, switch away while it is delayed, then start a new chat with A."""
+    from playwright.async_api import async_playwright, expect
+
+    mock = _ChatApi(delayed="n1")
+    async with async_playwright() as pw:
+        browser, page = await _chat_page(pw, mock, "/chat?assistant=a")
+        await page.locator("textarea").fill("first")
+        await page.locator("textarea").press("Enter")
+        await asyncio.wait_for(mock.waiting.wait(), 5)
+        await page.locator('a[href="/chat/old"]').click()
+        await expect(page.locator(".chat-head strong")).to_have_text("Assistant b")
+        await page.locator('a[href="/chat?assistant=a"]').click()
+        await expect(page.locator(".chat-head strong")).to_have_text("Assistant a")
+        await page.locator("textarea").fill("second")
+        await page.locator("textarea").press("Enter")
+        await page.wait_for_url("**/chat/n2")
+        mock.release.set()
+        await page.wait_for_load_state("networkidle")
+        assert mock.calls == [("new", "n1"), ("message", "n1", []), ("new", "n2"), ("message", "n2", [])]
+        await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("TEST_CHAT_UI"), reason="requires built UI and Playwright")
+async def test_a_late_send_keeps_another_chats_file_and_message_together():
+    """While A's first message is delayed, attach a file in a new chat with B, release A, then send B's."""
+    from playwright.async_api import async_playwright, expect
+
+    mock = _ChatApi(delayed="n1")
+    async with async_playwright() as pw:
+        browser, page = await _chat_page(pw, mock, "/chat?assistant=a")
+        await page.locator("textarea").fill("first")
+        await page.locator("textarea").press("Enter")
+        await asyncio.wait_for(mock.waiting.wait(), 5)
+        await page.locator('a[href="/chat?assistant=b"]').click()
+        await expect(page.locator(".chat-head strong")).to_have_text("Assistant b")
+        await page.locator('input[type="file"]').set_input_files(
+            files=[{"name": "a.png", "mimeType": "image/png", "buffer": b"\x89PNG\r\n\x1a\n0"}])
+        await expect(page.get_by_role("button", name="Send")).to_be_enabled()  # the file is uploaded
+        mock.release.set()
+        await page.wait_for_load_state("networkidle")
+        await page.locator("textarea").fill("photo")
+        await page.locator("textarea").press("Enter")
+        await page.wait_for_url("**/chat/n2")
+        assert mock.calls == [("new", "n1"), ("message", "n1", []), ("new", "n2"), ("file", "n2"),
+                              ("message", "n2", ["s3://f/uploads/n2/a.png"])]
+        await browser.close()
