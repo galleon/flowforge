@@ -13,7 +13,9 @@ A visitor's files belong to the instance's owner; only that conversation can sen
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
+import socket
 import time
 import uuid
 from collections import Counter, defaultdict, deque
@@ -399,12 +401,40 @@ async def conversation_events(conversation_id: uuid.UUID, request: Request, db: 
 
 
 # ----------------------------------------------------------------------- public visitors
+_trusted: tuple[float, list] = (0.0, [])
+
+
+def _trusted_peers() -> list:
+    """The networks allowed to tell the visitor's address (FLOWFORGE_FORWARDED_FROM), names resolved every 30 s."""
+    global _trusted
+    if time.monotonic() - _trusted[0] < 30:
+        return _trusted[1]
+    nets = []
+    for item in filter(None, (x.strip() for x in get_settings().forwarded_from.split(","))):
+        try:
+            nets.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            try:
+                nets += [ipaddress.ip_network(a[4][0]) for a in socket.getaddrinfo(item, None, type=socket.SOCK_STREAM)]
+            except OSError:
+                pass  # not running (yet): trust it next time
+    _trusted = (time.monotonic(), nets)
+    return nets
+
+
 def _client(request: Request) -> str:
-    """The visitor's address: the one our proxy (nginx) appended to X-Forwarded-For, else the peer's."""
+    """The visitor's address: the one our UI's nginx passes on, else the caller's own.
+
+    A caller that reaches the API directly cannot choose its address with X-Forwarded-For."""
+    peer = request.client.host if request.client else "?"
     fwd = request.headers.get("x-forwarded-for")
     if fwd:
-        return fwd.split(",")[-1].strip()
-    return request.client.host if request.client else "?"
+        try:
+            if any(ipaddress.ip_address(peer) in n for n in _trusted_peers()):
+                return fwd.split(",")[-1].strip()
+        except ValueError:
+            pass
+    return peer
 
 
 async def _public(db: AsyncSession, key: str) -> Instance:
