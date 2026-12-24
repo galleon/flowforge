@@ -333,3 +333,25 @@ async def test_a_late_send_keeps_another_chats_file_and_message_together():
         assert mock.calls == [("new", "n1"), ("message", "n1", []), ("new", "n2"), ("file", "n2"),
                               ("message", "n2", ["s3://f/uploads/n2/a.png"])]
         await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("TEST_CHAT_UI"), reason="requires built UI and Playwright")
+async def test_choosing_the_default_assistant_keeps_the_attached_file():
+    """At /chat, attach a file to the default assistant, then pick that same assistant in the sidebar."""
+    from playwright.async_api import async_playwright, expect
+
+    mock = _ChatApi(delayed=None)
+    async with async_playwright() as pw:
+        browser, page = await _chat_page(pw, mock, "/chat")
+        await expect(page.locator(".chat-head strong")).to_have_text("Assistant a")
+        await page.locator('input[type="file"]').set_input_files(
+            files=[{"name": "a.png", "mimeType": "image/png", "buffer": b"\x89PNG\r\n\x1a\n0"}])
+        await expect(page.get_by_role("button", name="Send")).to_be_enabled()
+        await page.locator('a[href="/chat?assistant=a"]').click()
+        await page.wait_for_url("**/chat?assistant=a")
+        await expect(page.locator(".chat-chip")).to_have_count(1)  # the file is still there
+        await page.locator("textarea").fill("photo")
+        await page.locator("textarea").press("Enter")
+        await page.wait_for_url("**/chat/n1")
+        assert mock.calls == [("new", "n1"), ("file", "n1"), ("message", "n1", ["s3://f/uploads/n1/a.png"])]
+        await browser.close()
