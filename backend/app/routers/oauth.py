@@ -13,7 +13,8 @@ from urllib.parse import unquote, urlencode, urlparse
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import oauth
@@ -30,8 +31,8 @@ REGISTRATIONS = (20, 3600)  # new clients per hour from one address (in memory, 
 METADATA_FETCHES = (60, 3600)  # client metadata documents fetched per hour for one address
 
 
-def _base(request: Request) -> str:
-    base = oauth.issuer(request)
+async def _base(request: Request) -> str:
+    base = await oauth.issuer(request)
     if base is None:
         raise HTTPException(404, "MCP sign-in is off: set FLOWFORGE_PUBLIC_URL to Flowforge's https address")
     return base
@@ -46,12 +47,12 @@ def _resource_metadata(base: str) -> dict:
 @public.get("/.well-known/oauth-protected-resource/api/mcp")
 @public.get("/.well-known/oauth-protected-resource")
 async def protected_resource(request: Request):
-    return _resource_metadata(_base(request))
+    return _resource_metadata(await _base(request))
 
 
 @public.get("/.well-known/oauth-authorization-server")
 async def authorization_server(request: Request):
-    base = _base(request)
+    base = await _base(request)
     return {
         "issuer": base,
         "authorization_endpoint": f"{base}/oauth/authorize",
@@ -76,19 +77,20 @@ def _oauth_error(error: str, description: str, status: int = 400) -> JSONRespons
 
 
 async def _prune(db: AsyncSession) -> None:
-    """Forget what has run out: codes, grants, and registrations nobody connected within a day."""
+    """Forget what has run out: codes, grants, and registrations never connected within a day.
+
+    A client that was connected once is kept: it still holds its client_id, to sign in again later."""
     now = oauth.utcnow()
     await db.execute(delete(OAuthCode).where(OAuthCode.expires_at < now))
     await db.execute(delete(OAuthGrant).where(OAuthGrant.expires_at < now))
-    used = select(OAuthGrant.client_id)
     await db.execute(delete(OAuthClient).where(OAuthClient.created_at < now - timedelta(days=1),
-                                               OAuthClient.id.not_in(used)))
+                                               OAuthClient.connected_at.is_(None)))
 
 
 @public.post("/oauth/register", status_code=201)
 async def register(request: Request, db: AsyncSession = Depends(get_db)):
     """Dynamic client registration (RFC 7591)."""
-    _base(request)
+    await _base(request)
     _limit(f"oauth-register:{await _address(request)}", REGISTRATIONS, "app registrations")
     try:
         body = await request.json()
@@ -159,13 +161,17 @@ async def _client(db: AsyncSession, client_id: str) -> OAuthClient | None:
     client.client_uri = uri if isinstance(uri, str) and uri.startswith("https://") and len(uri) <= 500 else None
     client.redirect_uris = doc["redirect_uris"]
     db.add(client)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:  # another request stored it at the same moment, from the same document
+        await db.rollback()
+        return await db.get(OAuthClient, client_id)
     return client
 
 
 @public.get("/oauth/authorize")
 async def authorize(request: Request, db: AsyncSession = Depends(get_db)):
-    base = _base(request)
+    base = await _base(request)
     q = request.query_params
     client_id = q.get("client_id") or ""
     if oauth.is_metadata_client_id(client_id):
@@ -194,7 +200,8 @@ async def authorize(request: Request, db: AsyncSession = Depends(get_db)):
     wanted = q.get("resource")
     if wanted is not None and wanted.rstrip("/") != oauth.resource(base):
         return fail("invalid_target", f"the only resource is {oauth.resource(base)}")
-    signed = oauth.sign_request({"client_id": client.id, "redirect_uri": redirect_uri, "code_challenge": challenge,
+    signed = oauth.sign_request({"client_id": client.id, "redirect_uri": redirect_uri,
+                                 "redirect_given": q.get("redirect_uri") is not None, "code_challenge": challenge,
                                  "state": state, "iss": base, "resource": oauth.resource(base)})
     return RedirectResponse(f"{base}/connect?{urlencode({'request': signed})}", 302)
 
@@ -228,7 +235,8 @@ async def consent(token: str, body: ConsentIn, db: AsyncSession = Depends(get_db
         return {"redirect": _back(req["redirect_uri"], {"error": "access_denied", "error_description": "the user said no",
                                                         "state": req.get("state"), "iss": req["iss"]})}
     code = oauth.new_secret("ffac_")
-    db.add(OAuthCode(code_hash=oauth.digest(code), client_id=client.id, user_id=user.id, redirect_uri=req["redirect_uri"],
+    db.add(OAuthCode(code_hash=oauth.digest(code), client_id=client.id, user_id=user.id,
+                     redirect_uri=req["redirect_uri"] if req.get("redirect_given", True) else None,
                      code_challenge=req["code_challenge"], resource=req["resource"], scope=oauth.SCOPE,
                      expires_at=oauth.utcnow() + oauth.CODE_TTL))
     await db.commit()
@@ -261,7 +269,7 @@ def _tokens(grant: OAuthGrant, refresh: str, iss: str) -> JSONResponse:
 
 @public.post("/oauth/token")
 async def token(request: Request, db: AsyncSession = Depends(get_db)):
-    base = _base(request)
+    base = await _base(request)
     form = await request.form()
     client = await _authenticate(request, form, db)
     if isinstance(client, JSONResponse):
@@ -273,12 +281,17 @@ async def token(request: Request, db: AsyncSession = Depends(get_db)):
     grant_type = form.get("grant_type")
 
     if grant_type == "authorization_code":
-        code = await db.get(OAuthCode, oauth.digest(form.get("code") or ""))
-        if code is None or code.client_id != client.id or oauth.aware(code.expires_at) <= now:
-            return _oauth_error("invalid_grant", "the code is unknown, used or expired")
-        await db.delete(code)  # once only, whatever follows
+        # Taken in one statement: of two requests with the same code, only one gets it.
+        code = (await db.execute(
+            delete(OAuthCode).where(OAuthCode.code_hash == oauth.digest(form.get("code") or ""),
+                                    OAuthCode.client_id == client.id)
+            .returning(OAuthCode.user_id, OAuthCode.redirect_uri, OAuthCode.code_challenge, OAuthCode.resource,
+                       OAuthCode.scope, OAuthCode.expires_at))).first()
         await db.commit()
-        if form.get("redirect_uri") != code.redirect_uri:
+        if code is None or oauth.aware(code.expires_at) <= now:
+            return _oauth_error("invalid_grant", "the code is unknown, used or expired")
+        # Compared when the authorization request named it (OAuth 2.1 §4.1.3).
+        if code.redirect_uri is not None and form.get("redirect_uri") != code.redirect_uri:
             return _oauth_error("invalid_grant", "redirect_uri differs from the authorization request")
         if not oauth.pkce_ok(form.get("code_verifier") or "", code.code_challenge):
             return _oauth_error("invalid_grant", "the code_verifier does not match the code_challenge")
@@ -290,6 +303,8 @@ async def token(request: Request, db: AsyncSession = Depends(get_db)):
                            refresh_hash=oauth.digest(refresh), created_at=now, last_used_at=now,
                            expires_at=now + oauth.REFRESH_TTL)
         db.add(grant)
+        await db.execute(update(OAuthClient).where(OAuthClient.id == client.id, OAuthClient.connected_at.is_(None))
+                         .values(connected_at=now))
         await db.commit()
         return _tokens(grant, refresh, base)
 
@@ -306,8 +321,16 @@ async def token(request: Request, db: AsyncSession = Depends(get_db)):
         if grant.client_id != client.id or oauth.aware(grant.expires_at) <= now or not grant.user.is_active:
             return _oauth_error("invalid_grant", "the refresh token is expired or not this client's")
         refresh = oauth.new_secret("ffrt_")
-        grant.previous_refresh_hash, grant.refresh_hash = grant.refresh_hash, oauth.digest(refresh)
-        grant.expires_at, grant.last_used_at = now + oauth.REFRESH_TTL, now
+        # Rotated only if the token is still the current one: of two refreshes with it, one wins.
+        rotated = await db.execute(
+            update(OAuthGrant).where(OAuthGrant.id == grant.id, OAuthGrant.refresh_hash == presented)
+            .values(previous_refresh_hash=presented, refresh_hash=oauth.digest(refresh),
+                    expires_at=now + oauth.REFRESH_TTL, last_used_at=now)
+            .execution_options(synchronize_session=False))
+        if rotated.rowcount != 1:  # used again while being rotated: reuse, like any later use
+            await db.execute(delete(OAuthGrant).where(OAuthGrant.id == grant.id))
+            await db.commit()
+            return _oauth_error("invalid_grant", "the refresh token is unknown, used or revoked")
         await db.commit()
         return _tokens(grant, refresh, base)
 
@@ -317,7 +340,7 @@ async def token(request: Request, db: AsyncSession = Depends(get_db)):
 @public.post("/oauth/revoke")
 async def revoke(request: Request, db: AsyncSession = Depends(get_db)):
     """Token revocation (RFC 7009): a refresh or access token signs its app out."""
-    base = _base(request)
+    base = await _base(request)
     form = await request.form()
     client = await _authenticate(request, form, db)
     if isinstance(client, JSONResponse):

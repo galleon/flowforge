@@ -63,6 +63,7 @@ class OAuthClient(Base):
     auth_method: Mapped[str] = mapped_column(String(40), default="none")
     from_metadata: Mapped[bool] = mapped_column(default=False)  # its id is a metadata document URL
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # first grant; None: prunable
 
 
 class OAuthCode(Base):
@@ -73,7 +74,7 @@ class OAuthCode(Base):
     code_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     client_id: Mapped[str] = mapped_column(ForeignKey("oauth_clients.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    redirect_uri: Mapped[str] = mapped_column(Text)
+    redirect_uri: Mapped[str | None] = mapped_column(Text)  # None: not in the request, not checked at the token
     code_challenge: Mapped[str] = mapped_column(String(128))
     resource: Mapped[str] = mapped_column(String(500))
     scope: Mapped[str] = mapped_column(String(200))

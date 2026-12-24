@@ -301,3 +301,78 @@ async def test_a_client_known_by_its_metadata_document(api, monkeypatch):
                        headers={"Authorization": f"Bearer {tokens['access_token']}"})
     assert r.status_code == 401
     assert json.dumps((await api.get("/api/oauth/clients", headers=admin)).json()).find(cid) == -1
+
+
+async def test_a_client_may_leave_out_its_only_redirect_uri(api):
+    admin = await login(api)
+    cid = (await register(api)).json()["client_id"]
+    v = pkce()
+    q = httpx.QueryParams({"response_type": "code", "client_id": cid, "code_challenge": v[1],
+                           "code_challenge_method": "S256", "state": "st8"})
+    code = (await consent(api, admin, f"{BASE}/oauth/authorize?{q}"))["code"]
+    r = await api.post("/oauth/token", data={"grant_type": "authorization_code", "client_id": cid, "code": code,
+                                             "code_verifier": v[0]})
+    assert r.status_code == 200, r.text
+
+
+async def test_a_code_and_a_refresh_token_are_used_once_even_at_the_same_time(api):
+    import asyncio
+
+    admin = await login(api)
+    cid = (await register(api)).json()["client_id"]
+    v = pkce()
+    code = (await code_for(api, admin, cid, v))["code"]
+    both = await asyncio.gather(*(exchange(api, cid, code, v[0]) for _ in range(2)))
+    assert sorted(r.status_code for r in both) == [200, 400]
+    assert len((await api.get("/api/me/apps", headers=admin)).json()) == 1
+
+    refresh = next(r for r in both if r.status_code == 200).json()["refresh_token"]
+    data = {"grant_type": "refresh_token", "refresh_token": refresh, "client_id": cid}
+    both = await asyncio.gather(*(api.post("/oauth/token", data=data) for _ in range(2)))
+    assert sorted(r.status_code for r in both) == [200, 400]
+    # The second use is reuse, during the rotation or after it: the app is signed out.
+    winner = next(r for r in both if r.status_code == 200).json()["refresh_token"]
+    assert (await api.post("/oauth/token", data=data | {"refresh_token": winner})).status_code == 400
+    assert (await api.get("/api/me/apps", headers=admin)).json() == []
+
+
+async def test_a_disconnected_app_can_sign_in_again_later(api, monkeypatch):
+    from datetime import timedelta
+
+    from app import oauth
+
+    admin = await login(api)
+    connected = (await register(api, client_name="Was connected")).json()["client_id"]
+    never = (await register(api, client_name="Never connected")).json()["client_id"]
+    v = pkce()
+    tokens = (await exchange(api, connected, (await code_for(api, admin, connected, v))["code"], v[0])).json()
+    (app,) = (await api.get("/api/me/apps", headers=admin)).json()
+    assert (await api.delete(f"/api/me/apps/{app['id']}", headers=admin)).status_code == 204
+    assert tokens["access_token"]
+
+    later = oauth.utcnow() + timedelta(days=2)
+    monkeypatch.setattr(oauth, "utcnow", lambda: later)
+    await register(api, client_name="Someone else")  # registering prunes
+    names = {c["name"] for c in (await api.get("/api/oauth/clients", headers=admin)).json()}
+    assert "Was connected" in names and "Never connected" not in names
+    assert "code" in await code_for(api, admin, connected, pkce())
+    assert never
+
+
+async def test_the_host_header_does_not_turn_the_sign_in_on(api, monkeypatch):
+    monkeypatch.setenv("FLOWFORGE_PUBLIC_URL", "")
+    reset_settings()
+    app = api._transport.app
+
+    async def get(client, headers):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(client, 4321)),
+                                     base_url="http://api") as c:
+            return await c.get("/.well-known/oauth-authorization-server", headers=headers)
+
+    assert (await get("93.184.216.34", {"host": "localhost:3000"})).status_code == 404  # from the internet
+    lan = await get("192.168.1.20", {"host": "localhost:3000"})
+    assert lan.status_code == 200 and lan.json()["issuer"] == "http://localhost:3000"
+    # Forwarded headers count only from a trusted proxy (here: none).
+    spoofed = await get("127.0.0.1", {"host": "localhost:3000", "x-forwarded-host": "evil.example",
+                                      "x-forwarded-proto": "https"})
+    assert spoofed.json()["issuer"] == "http://localhost:3000"
