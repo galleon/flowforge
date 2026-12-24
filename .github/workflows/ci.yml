@@ -63,3 +63,5 @@ jobs:
         run: |
           cp .env.example .env
           docker compose build
+      - name: Check visitor addresses through nginx
+        run: sh frontend/test-proxy.sh flowforge-ui

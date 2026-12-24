@@ -181,7 +181,7 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
         {assistant.multimodal && (assistant.multimodal.enabled || assistant.multimodal.microphone) &&
           <SpeechPanel mode={mode} showText={showText} setShowText={setShowText} visitor={visitor} conversation={conversation} settings={assistant.multimodal}
             voice={{
-              slot: voiceOnly ? null : micSlot,
+              slot: voiceOnly ? null : micSlot, hasDraft: !!draft,
               transcribe, onBusy: setRecording, blocked: pending || sending || !!draft || !!attached.length,
               onTranscript: ({ text }, direct) => {
                 // Sent straight away in Voice mode; kept as a draft only if that fails.

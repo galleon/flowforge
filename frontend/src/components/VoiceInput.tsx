@@ -7,6 +7,7 @@ export interface VoiceProps {
   slot: HTMLDivElement | null;
   transcribe: Transcribe;
   blocked: boolean;
+  hasDraft: boolean;
   onBusy: (busy: boolean) => void;
   onTranscript: (result: Transcript, send: boolean) => void;
 }
@@ -16,12 +17,14 @@ interface Props extends VoiceProps {
   direct: boolean;
 }
 
-export function VoiceInput({ slot, transcribe, blocked, interrupt, direct, onBusy, onTranscript }: Props) {
+export function VoiceInput({ slot, transcribe, blocked, hasDraft, interrupt, direct, onBusy, onTranscript }: Props) {
   const request = useRef<AbortController | null>(null);
   const finish = useRef<(() => void) | null>(null);
   const pressed = useRef<number | null>(null);
   const [phase, setPhase] = useState<"idle" | "opening" | "recording" | "processing">("idle");
   const [notice, setNotice] = useState("");
+  const [review, setReview] = useState("");
+  useEffect(() => { if (!hasDraft) setReview(""); }, [hasDraft]);
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     if (phase !== "recording") return;
@@ -81,7 +84,7 @@ export function VoiceInput({ slot, transcribe, blocked, interrupt, direct, onBus
       signal.throwIfAborted();
       // The safety cut-off always produces a draft, even in Voice mode.
       const send = direct && !reachedLimit;
-      setNotice(send ? "" : [result.language?.toUpperCase(), "Review the message before sending."].filter(Boolean).join(" · "));
+      setReview(send ? "" : [result.language?.toUpperCase(), "Review the message before sending."].filter(Boolean).join(" · "));
       onTranscript(result, send);
     } catch (error) {
       if (!signal.aborted) setNotice(error instanceof DOMException && error.name === "NotAllowedError"
@@ -99,7 +102,7 @@ export function VoiceInput({ slot, transcribe, blocked, interrupt, direct, onBus
 
   const label = phase === "recording" ? direct ? "Finish & send" : "Finish recording"
     : phase === "opening" ? "Opening mic…" : phase === "processing" ? "Transcribing…" : "Push to talk";
-  const feedback = phase === "idle" ? notice || (direct ? "Release to send. For a draft, choose Text." : "")
+  const feedback = phase === "idle" ? notice || (hasDraft && review) || (direct ? "Release to send. For a draft, choose Text." : "")
     : phase === "recording" ? "Recording" : label;
   const controls = <>
     <button type="button" className="mic-button" aria-label={label}

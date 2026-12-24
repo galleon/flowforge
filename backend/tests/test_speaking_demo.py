@@ -123,8 +123,25 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
             await page.locator("select").select_option("Voice")
             fake.turns.append(([{"type": "text", "text": "Thank you for confirming."}], "end_turn"))
             await expect(page.locator("textarea")).to_be_hidden()
-            await page.get_by_text("Show text", exact=True).click()
-            await expect(page.locator("textarea")).to_be_visible()
+            # Force only the wall-clock cutoff early. The next recording must again warn
+            # that it sends immediately after the user discards the review draft.
+            await page.evaluate("""() => {
+                const original = window.setTimeout;
+                window.setTimeout = (fn, ms, ...args) => {
+                    if (ms === 31000) {
+                        window.setTimeout = original;
+                        return original(fn, 3600, ...args);
+                    }
+                    return original(fn, ms, ...args);
+                };
+            }""")
+            await mic.click()
+            review = page.get_by_text("Review the message before sending.", exact=False)
+            await expect(review).to_be_visible(timeout=50000)
+            await expect(page.locator("textarea")).not_to_have_value("")
+            await page.locator("textarea").fill("")
+            await expect(review).to_have_count(0)
+            await expect(page.get_by_text("Release to send.", exact=False)).to_be_visible()
             await page.get_by_text("Hide text", exact=True).click()
             await mic.hover()
             await page.mouse.down()

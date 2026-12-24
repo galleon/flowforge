@@ -97,6 +97,8 @@ services:
 
   ui:
     build: ./frontend
+    environment:
+      FLOWFORGE_TRUSTED_PROXY: ${FLOWFORGE_TRUSTED_PROXY:-127.0.0.1}
     ports:
       - "3000:80"
     depends_on:
