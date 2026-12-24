@@ -694,4 +694,9 @@ The API reports its state at `GET /api/health`, and every container's logs are a
 
 See [Speaking assistants](multimodal.md) for optional deployment, settings, API, security and validation.
 
+Configure starting modes, captions and named speech services in
+[Workflow chat experience](multimodal.md#workflow-chat-experience). Optional
+`FLOWFORGE_TTS_BINDINGS` and `FLOWFORGE_STT_BINDINGS` map deployment names to compatible
+private service URLs. They default to empty maps. Recreate the API after changing them.
+
 See [Microphone setup and privacy](multimodal.md#phase-2-voice-input) for the optional voice profile.

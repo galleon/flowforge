@@ -26,7 +26,7 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
     setup = runpy.run_path(str(demo / "flowforge/setup_flowforge.py"))
     h = await login(api)
     ag, _ = await services(api, h, "agent", "text-stats")
-    graph = setup["chat_graph"]({"agent": ag}, "", (demo / "data/policy.md").read_text(), [])
+    graph = setup["chat_graph"]({"agent": ag}, "", (demo / "data/policy.md").read_text(), [], avatar_first=True, voice=bool(wav))
     config = graph["nodes"][0]["config"]
     assert "cs.create_return" in config["tool_approval"]["tools"]
     # Exercise the real gate without a live model, Odoo credentials or a business write.
@@ -34,7 +34,8 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
     config["tools"] = config["tool_approval"]["tools"] = ["text-stats"]
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
     agent.APPROVAL_POLL_FACTOR = 0.02
-    reply = "The return request for your damaged gripper has been approved."
+    first = "The return request for your damaged gripper has been approved."
+    reply = first + " Please keep the original packaging and include the return label with your parcel."
     fake = FakeClaude([
         ([use(1, "text-stats", {"text": "return damaged gripper"})], "tool_use"),
         ([{"type": "text", "text": reply}], "end_turn"),
@@ -44,7 +45,7 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
     inst = (await api.post(f"/api/workflows/{wid}/instances", headers=h, json={"name": "website"})).json()
     path = "/api/instances/" + inst["id"]
     await api.put(path, headers=h, json={"chat_enabled": True, "chat_settings": {
-        "title": "Northwind Robotics support", "multimodal": {"enabled": True, "avatar": True, "microphone": bool(wav)}}})
+        "title": "Northwind Robotics support"}})
     key = (await api.post(path + "/chat-key", headers=h)).json()["chat_key"]
     base = f"/api/chat/{key}/conversations"
     visitor = (await api.post(base)).json()
@@ -71,7 +72,7 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
                 # ASGITransport buffers endless responses. Deliver a fresh snapshot on reconnect.
                 return await route.fulfill(content_type="text/event-stream",
                                            body="event: snapshot\ndata: " + json.dumps(await read()) + "\n\n")
-            if path.endswith("/speech"):
+            if path.endswith("/speech?progressive=true"):
                 requests.append(path)
             headers = {"X-Chat-Token": request.headers.get("x-chat-token", ""), "Content-Type": request.headers.get("content-type", "application/json")}
             res = await api.request(request.method, "/api/" + path, headers=headers, content=request.post_data_buffer)
@@ -91,7 +92,7 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
             await expect(page.locator("textarea")).not_to_have_value("", timeout=50000)
             assert "return" in (await page.locator("textarea").input_value()).lower()
             assert (await read())["messages"] == []
-        await page.locator("select").select_option("Avatar")
+        await expect(page.locator("select")).to_have_value("Avatar")
         await expect(page.locator("canvas")).to_be_visible(timeout=20000)
         await expect(page.get_by_text("Loading avatar…")).to_have_count(0, timeout=30000)
         await page.locator("textarea").fill("Please return the damaged gripper on S00001.")
@@ -105,6 +106,10 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
         assert (await answered(read, 2))["messages"][-1]["content"] == reply
         speaking = page.get_by_text("Speaking", exact=True)
         await expect(speaking).to_be_visible(timeout=60000)
+        await expect(page.get_by_text(first, exact=True)).to_be_visible()
+        await expect(page.get_by_text(reply, exact=True)).to_have_count(0)
+        await page.get_by_text("Show full reply", exact=True).click()
+        await expect(page.get_by_text(reply)).to_be_visible()
         if wav:
             await mic.click()
             await expect(speaking).to_have_count(0)

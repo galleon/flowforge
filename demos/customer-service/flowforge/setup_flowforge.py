@@ -276,8 +276,12 @@ The policy:
 {{ policy }}"""
 
 
-def chat_graph(ids: dict, chat_model: str, policy: str, approvers: list[str]) -> dict:
+def chat_graph(ids: dict, chat_model: str, policy: str, approvers: list[str],
+               avatar_first: bool = False, voice: bool = False) -> dict:
+    experience = {"default_mode": "Avatar", "captions": "synchronized", "microphone": voice,
+                  "modes": ["Text", "Audio", "Avatar"] + (["Voice"] if voice else [])}
     return {
+        **({"chat_experience": experience} if avatar_first else {}),
         "params_schema": {
             "type": "object", "required": ["message"],
             "properties": {
@@ -322,10 +326,10 @@ def publish(api: "Api", name: str, title: str, description: str, g: dict) -> dic
 
 
 def setup_chat(api: "Api", ids: dict, chat_model: str, policy: str, approvers: list[str], public: str,
-               speaking: bool = False, voice: bool = False) -> None:
+               speaking: bool = False, voice: bool = False, avatar_first: bool = False) -> None:
     wf = publish(api, CHAT_WORKFLOW, "Customer service chat",
                  "The customer service assistant as a chat: order status, returns, refunds and delivery changes "
-                 "(which wait for a person).", chat_graph(ids, chat_model, policy, approvers))
+                 "(which wait for a person).", chat_graph(ids, chat_model, policy, approvers, avatar_first, voice))
     inst = next((i for i in api("GET", f"/instances?workflow_id={wf['id']}") if i["name"] == CHAT_INSTANCE), None)
     if inst is None:
         inst = api("POST", f"/workflows/{wf['id']}/instances", {"name": CHAT_INSTANCE,
@@ -369,6 +373,7 @@ def main() -> None:
     ap.add_argument("--llm-url", default="http://llm:8000")
     ap.add_argument("--keep-webhook", action="store_true", help="keep the current webhook URL")
     ap.add_argument("--ui-url", default="http://localhost:3000", help="Flowforge's web address (chat page links)")
+    ap.add_argument("--avatar-first", action="store_true", help="Publish Avatar as the default with synchronized speech")
     ap.add_argument("--speaking", action="store_true", help="Offer spoken answers and a local avatar")
     ap.add_argument("--voice", action="store_true", help="Enable push-to-talk, spoken replies and avatar")
     a = ap.parse_args()
@@ -395,7 +400,7 @@ def main() -> None:
     wf = publish(api, WORKFLOW, "Customer service assistant",
                  "Answers a customer's message from their Odoo orders and the policy; returns, refunds and delivery "
                  "changes wait for a person, and so does the reply.", graph(ids, a.chat_model, policy, approvers))
-    setup_chat(api, ids, a.chat_model, policy, approvers, a.ui_url.rstrip("/"), a.speaking, a.voice)
+    setup_chat(api, ids, a.chat_model, policy, approvers, a.ui_url.rstrip("/"), a.speaking, a.voice, a.avatar_first)
 
     inst = next((i for i in api("GET", f"/instances?workflow_id={wf['id']}") if i["name"] == INSTANCE), None)
     if inst is None:

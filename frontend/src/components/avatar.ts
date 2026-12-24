@@ -1,6 +1,6 @@
 import type { AvatarDriver } from "./speech";
 
-export async function loadAvatar(host: HTMLElement, cancelled: () => boolean): Promise<AvatarDriver | undefined> {
+export async function loadAvatar(host: HTMLElement, cancelled: () => boolean, preset = "portrait"): Promise<AvatarDriver | undefined> {
   const [{ TalkingHead }, { loadModel, shapes, track }] = await Promise.all([
     import("@met4citizen/talkinghead"), import("./visemes"),
   ]);
@@ -8,7 +8,7 @@ export async function loadAvatar(host: HTMLElement, cancelled: () => boolean): P
   const head = new TalkingHead(host, {
     avatarIdleEyeContact: 0.95, avatarIdleHeadMove: 0.12,
     lightDirectIntensity: 6, lightAmbientIntensity: 1.15,
-    lipsyncModules: [], cameraView: "head", avatarMood: "neutral",
+    lipsyncModules: [], cameraView: preset === "relaxed" ? "upper" : "head", avatarMood: "neutral",
   });
   const dispose = () => {
     head.dispose();

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ExperienceEditor } from "./ExperienceEditor";
 import { Link } from "react-router";
 import type { Graph, GraphNode, Issue, JSONSchema, Service, VersionSummary } from "../../api";
 import { ancestors, descendants } from "../../lib/graph";
@@ -13,6 +14,7 @@ export interface EditorActions {
   removeNode: (id: string) => void;
   addEdge: (source: string, target: string) => void;
   setParamsSchema: (s: JSONSchema) => void;
+  setExperience: (value: Graph["chat_experience"]) => void;
   setOutputs: (o: Record<string, string>) => void;
   select: (id: string | null) => void;
 }
@@ -340,6 +342,9 @@ export function WorkflowPanel(c: Common & {
       </section>
 
       <IssuesSection issues={c.issues} select={c.actions.select} />
+
+      {(c.graph.chat_experience || (properties(c.graph.params_schema).some(([key]) => key === "message") && "reply" in c.graph.outputs)) &&
+        <ExperienceEditor value={c.graph.chat_experience} change={c.actions.setExperience} readOnly={c.readOnly} />}
 
       <section>
         <h3>Run parameters</h3>

@@ -13,6 +13,7 @@ A visitor's files belong to the instance's owner; only that conversation can sen
 from __future__ import annotations
 
 import asyncio
+import base64
 import ipaddress
 import json
 import socket
@@ -36,7 +37,7 @@ from ..deps import current_user
 from ..config import get_settings
 from ..contract import is_artifact_ref
 from ..models import ChatMessage, Conversation, Instance, Role, Upload, User, WorkflowVersion
-from ..schemas import SpeechSettings
+from ..schemas import EffectiveSpeech, SpeechSettings
 from ..storage import Storage, StorageError, get_storage, safe_filename
 from .artifacts import LinkIn, LinkOut, storage
 from .runs import launch
@@ -75,7 +76,7 @@ def _count(key: str) -> None:
 
 
 class AssistantOut(BaseModel):
-    multimodal: SpeechSettings | None = None
+    multimodal: EffectiveSpeech | None = None
     instance_id: uuid.UUID
     title: str
     description: str = ""
@@ -119,7 +120,7 @@ def assistant_out(inst: Instance, graph: dict | None = None) -> AssistantOut:
     st = inst.chat_settings or {}
     files = chat.accepts_files(graph)
     cfg = get_settings()
-    return AssistantOut(multimodal=speech.stored_settings(st.get("multimodal")), instance_id=inst.id,
+    return AssistantOut(multimodal=speech.effective(st, graph), instance_id=inst.id,
                         title=st.get("title") or inst.workflow.title or inst.workflow.name,
                         description=inst.description or inst.workflow.description or "",
                         welcome=st.get("welcome") or "", placeholder=st.get("placeholder") or "",
@@ -527,9 +528,50 @@ async def public_events(key: str, conversation_id: uuid.UUID, request: Request, 
     return _stream(conversation_id, False, request, alive)
 
 
-async def _speech(db: AsyncSession, conv: Conversation, message_id: uuid.UUID) -> Response:
+class _SpeechStream(StreamingResponse):
+    """Release the reservation even on disconnect before the first byte."""
+    def __init__(self, quota: str, text: str, options: SpeechSettings, binding: str | None):
+        self.quota = quota
+        self.charged = False
+        super().__init__(self.segments(text, options, binding), media_type="application/x-ndjson",
+                         headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"})
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            speech.slots.release()
+            if not self.charged:
+                _release_quota(self.quota)
+
+    async def segments(self, text: str, options: SpeechSettings, binding: str | None):
+        parts = speech.phrases(text)
+        remaining = speech.MAX_BYTES
+        deadline = asyncio.get_running_loop().time() + 60
+        try:
+            provider = speech.synthesis(binding)
+            for index, phrase in enumerate(parts):
+                async with asyncio.timeout_at(deadline):
+                    audio = await provider.synthesize(phrase, options)
+                remaining -= len(audio)
+                if not audio or remaining < 0:
+                    raise ValueError("invalid speech size")
+                if index == 0:
+                    _count(self.quota)
+                    _release_quota(self.quota)
+                    self.charged = True
+                yield json.dumps({"index": index, "text": phrase, "last": index == len(parts) - 1,
+                                  "audio": base64.b64encode(audio).decode("ascii")}) + "\n"
+        except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, TimeoutError, ValueError):
+            yield '{"error":"speech unavailable"}\n'
+
+
+async def _speech(db: AsyncSession, conv: Conversation, message_id: uuid.UUID, progressive: bool = False) -> Response:
     inst = conv.instance
-    options = speech.stored_settings((inst.chat_settings or {}).get("multimodal")) or SpeechSettings()
+    settings = inst.chat_settings or {}
+    effective = speech.effective(settings, await _graph(db, inst))
+    options = SpeechSettings(**effective.model_dump(exclude={"experience"})) if effective else SpeechSettings()
+    binding = settings.get("tts_binding")
     msg = await db.get(ChatMessage, message_id)
     if (not options.enabled or not inst.chat_enabled or msg is None or msg.conversation_id != conv.id
             or msg.role != "assistant" or msg.status != "done" or not msg.content.strip()):
@@ -544,10 +586,14 @@ async def _speech(db: AsyncSession, conv: Conversation, message_id: uuid.UUID) -
     # Check and reserve without yielding. Only successful replies enter the
     # rolling window, and cancellation must release the reservation too.
     _limit(quota, PER_CONVERSATION, "spoken replies", record=False)
+    if progressive:
+        await speech.slots.acquire()
+        _inflight[quota] += 1
+        return _SpeechStream(quota, text, options, binding)
     _inflight[quota] += 1
     try:
         async with speech.slots, asyncio.timeout(60):
-            audio = await speech.provider().synthesize(text, options)
+            audio = await speech.synthesis(binding).synthesize(text, options)
     except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, TimeoutError, ValueError):
         raise HTTPException(503, "speech unavailable") from None
     else:
@@ -558,20 +604,22 @@ async def _speech(db: AsyncSession, conv: Conversation, message_id: uuid.UUID) -
 
 
 @router.post("/conversations/{conversation_id}/messages/{message_id}/speech", response_class=Response)
-async def spoken_reply(conversation_id: uuid.UUID, message_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+async def spoken_reply(conversation_id: uuid.UUID, message_id: uuid.UUID, progressive: bool = False,
+                       db: AsyncSession = Depends(get_db),
                        user: User = Depends(current_user)):
-    return await _speech(db, await _mine(db, conversation_id, user), message_id)
+    return await _speech(db, await _mine(db, conversation_id, user), message_id, progressive)
 
 
 @router.post("/chat/{key}/conversations/{conversation_id}/messages/{message_id}/speech", response_class=Response)
-async def visitor_speech(key: str, conversation_id: uuid.UUID, message_id: uuid.UUID,
+async def visitor_speech(key: str, conversation_id: uuid.UUID, message_id: uuid.UUID, progressive: bool = False,
                          db: AsyncSession = Depends(get_db), x_chat_token: str | None = Header(None)):
-    return await _speech(db, await _visitor(db, key, conversation_id, x_chat_token), message_id)
+    return await _speech(db, await _visitor(db, key, conversation_id, x_chat_token), message_id, progressive)
 
 
 async def _transcribe(request: Request, db: AsyncSession, conv: Conversation, client: str) -> Response:
     inst = conv.instance
-    options = speech.stored_settings((inst.chat_settings or {}).get("multimodal"))
+    settings = inst.chat_settings or {}
+    options = speech.effective(settings, await _graph(db, inst))
     if not inst.chat_enabled or not options or not options.microphone:
         raise HTTPException(404, "voice input unavailable")
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "audio/pcm":
@@ -588,7 +636,7 @@ async def _transcribe(request: Request, db: AsyncSession, conv: Conversation, cl
     _inflight[uploads] += 1
     try:
         async with speech.upload_slots:
-            result = await _recognize(request, vad=options.vad)
+            result = await _recognize(request, vad=options.vad, binding=settings.get("stt_binding"))
     except HTTPException as exc:
         # Only a busy refusal is free. Timed-out and abandoned uploads count, so they cannot be repeated forever.
         if exc.status_code != 429:
@@ -604,7 +652,7 @@ async def _transcribe(request: Request, db: AsyncSession, conv: Conversation, cl
     return JSONResponse(result.model_dump(), headers={"Cache-Control": "private, no-store"})
 
 
-async def _recognize(request: Request, *, vad: bool) -> speech.Transcript:
+async def _recognize(request: Request, *, vad: bool, binding: str | None) -> speech.Transcript:
     # Slow uploads consume buffer capacity only. Reserve inference after validation.
     pcm = bytearray()
     try:
@@ -625,7 +673,7 @@ async def _recognize(request: Request, *, vad: bool) -> speech.Transcript:
         raise HTTPException(429, "transcription busy") from None
     try:
         async with asyncio.timeout(50):
-            return await speech.recognizer().transcribe(bytes(pcm), vad=vad)
+            return await speech.recognition(binding).transcribe(bytes(pcm), vad=vad)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 429:
             raise HTTPException(429, "transcription busy") from None

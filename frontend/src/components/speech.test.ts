@@ -64,3 +64,58 @@ it("sends no Authorization header without a token (no storage here)", async () =
   await fetchSpeech("c", "r", new AbortController().signal);
   expect(new Headers(fetch.mock.calls[0][1].headers).has("authorization")).toBe(false);
 });
+
+it("reads fragmented and coalesced speech records without waiting for the end", async () => {
+  const { fetchSegments } = await import("./speech");
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } });
+  vi.stubGlobal("fetch", async () => new Response(body));
+  const parts = fetchSegments("c", "m", new AbortController().signal);
+  const write = (str: string) => stream.enqueue(new TextEncoder().encode(str));
+  write('{"index":0,"text":"First ",');
+  write('"audio":"YQ==","last":false}\n');
+  expect((await parts.next()).value.text).toBe("First ");
+  write('{"index":1,"text":"next","audio":"Yg==","last":false}\n{"index":2,"text":".","audio":"Yw==","last":true}\n');
+  expect((await parts.next()).value.text).toBe("next");
+  expect((await parts.next()).value.text).toBe(".");
+  expect((await parts.next()).done).toBe(true);
+});
+
+it.each(['{"index":1,"text":"bad","audio":"YQ=="}\n', '{"error":"failed"}\n', '{"index":0'])(
+  "rejects broken progressive responses: %s", async body => {
+    const { fetchSegments } = await import("./speech");
+    vi.stubGlobal("fetch", async () => new Response(body));
+    await expect(fetchSegments("c", "m", new AbortController().signal).next()).rejects.toThrow();
+  });
+
+it("decodes ahead but reveals the next phrase only when its audio starts", async () => {
+  const caption = vi.fn(), status = vi.fn(), decode = vi.fn(async () => ({}));
+  const nodes: { onended?: () => void }[] = [];
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("AudioContext", class {
+    state = "running";
+    currentTime = 0;
+    resume = async () => {};
+    decodeAudioData = decode;
+    createBufferSource() {
+      const node = { connect() {}, disconnect() {}, start() {}, stop() {}, onended: undefined };
+      nodes.push(node);
+      return node;
+    }
+  });
+  const player = new Player();
+  const playing = player.play(async function* () {
+    yield { text: "One. ", bytes: new ArrayBuffer(4) };
+    yield { text: "Two.", bytes: new ArrayBuffer(4) };
+  }, status, caption);
+  await vi.waitFor(() => expect(decode).toHaveBeenCalledTimes(2));
+  expect(caption.mock.calls).toEqual([["One. "]]);
+  expect(nodes).toHaveLength(1);
+  nodes[0].onended!();
+  await vi.waitFor(() => expect(nodes).toHaveLength(2));
+  expect(caption.mock.calls).toEqual([["One. "], ["One. Two."]]);
+  nodes[1].onended!();
+  await playing;
+  expect(status).toHaveBeenLastCalledWith("");
+});

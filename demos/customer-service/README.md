@@ -200,6 +200,21 @@ republishing workflows or rotating any webhook. The inbox workflow stays unchang
 For a reproducible check without Odoo writes, use the optional browser test in the
 [speaking assistant guide](../../docs/multimodal.md#validation).
 
+## Start in Avatar with synchronized captions
+
+Use the [workflow chat experience](../../docs/multimodal.md#workflow-chat-experience)
+controls on the customer-service chat workflow. For a fresh setup, add `--avatar-first`
+to the usual setup command, plus `--voice` if you want push-to-talk. This publishes a
+new chat workflow version when needed. Running the installer without `--avatar-first`
+publishes the original instance-controlled graph. For an existing installation, use
+the editor to preserve any custom workflow changes.
+
+Open the public page on HTTPS. Verify that the avatar appears without selecting a mode.
+Ask for order status and a two-sentence explanation of the next steps. Check that the
+second phrase appears as it is spoken. Click **Show full reply**, then **Stop** and
+**Replay**. Verify that switching to Text keeps the answer. For the approval scenario
+above, confirm that pending and internal tool messages are silent.
+
 ## Voice customer service demo
 
 Follow [Phase 2 setup](../../docs/multimodal.md#phase-2-voice-input) and enable microphone

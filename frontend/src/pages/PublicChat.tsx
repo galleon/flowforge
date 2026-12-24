@@ -1,5 +1,5 @@
 import { transcribe } from "../components/voice";
-import type { SpeechMode } from "../components/SpeechPanel";
+import { useChatMode } from "../components/SpeechPanel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { ApiError, uploadFile, type ArtifactRef, type Assistant, type Conversation } from "../api";
@@ -12,7 +12,8 @@ import { Icon } from "../components/ui";
  * token are kept in this browser, so a visitor finds it again on the next visit.
  */
 export function PublicChat() {
-  const [mode, setMode] = useState<SpeechMode>("Text");
+  const [assistant, setAssistant] = useState<Assistant>();
+  const [mode, setMode] = useChatMode(assistant);
   const { key = "" } = useParams();
   const [search] = useSearchParams();
   const embed = search.get("embed") === "1";
@@ -25,7 +26,6 @@ export function PublicChat() {
     return () => window.removeEventListener("message", onMessage);
   }, [embed]);
   const store = `ffchat:${key}`;
-  const [assistant, setAssistant] = useState<Assistant>();
   const [unavailable, setUnavailable] = useState(false);
   const [saved, setSaved] = useState<{ id: string; token: string } | null>(() => read(store));
   const [conv, setConv] = useState<Conversation | null>(null);

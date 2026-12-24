@@ -29,10 +29,11 @@ it("follows speaker time, clears the pose on Stop and ignores stale frames", asy
   try {
     const player = new Player();
     player.avatar = { start: () => update, reset, dispose: vi.fn() };
-    await player.play(async () => new ArrayBuffer(4), vi.fn());
-    expect(update).toHaveBeenCalledWith(0.125);
+    const playing = player.play(async () => new ArrayBuffer(4), vi.fn());
+    await vi.waitFor(() => expect(update).toHaveBeenCalledWith(0.125));
     reset.mockClear();
     player.stop();
+    await playing;
     expect(reset).toHaveBeenCalledOnce();
     frames.mock.calls[0][0]();
     expect(update).toHaveBeenCalledOnce();

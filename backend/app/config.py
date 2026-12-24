@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     # history takes at most ~2 MB per value, and the context of every later node carries them).
     inline_value_kb: float = 64
 
+    # Optional named, operator-managed endpoints compatible with the built-in adapters.
+    tts_bindings: dict[str, str] = {}
+    stt_bindings: dict[str, str] = {}
     stt_url: str = "http://whisper:8000"
     # Callers whose X-Forwarded-For the API believes: host names (looked up again every 30 s),
     # addresses or networks, comma-separated. Others are known by their own address.
