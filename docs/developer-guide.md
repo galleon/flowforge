@@ -382,6 +382,10 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 | `GET/PUT/DELETE /api/dashboard` (your Overview layout; DELETE: back to the default) | viewer+ |
 | `GET/POST /api/me/tokens`, `DELETE /api/me/tokens/{id}` (personal API tokens `ffk_…`, usable as `Bearer` everywhere) | viewer+ |
 | `POST /api/mcp` (MCP server: instances offered as tools, plus `get_run`) | editor+ to call |
+| `GET /.well-known/oauth-protected-resource[/api/mcp]`, `GET /.well-known/oauth-authorization-server`, `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` (standard MCP sign-in, OAuth 2.1; at the root, not under `/api`) | public (client auth where OAuth asks) |
+| `GET/POST /api/oauth/requests/{request}` (the consent page: details, allow or refuse) | viewer+ |
+| `GET /api/me/apps`, `DELETE /api/me/apps/{id}` (your connected MCP apps) | viewer+ |
+| `GET /api/oauth/clients`, `DELETE /api/oauth/clients?client_id=` (registered MCP apps; revoke) | admin |
 | `POST /api/tools/call` (agent nodes call their tools; tool token from `context.tools`) | tool token |
 | `GET /api/approvals` (`?status=pending\|decided\|all`, `run_id`, `mine`), `GET /api/approvals/{id}` | viewer+ |
 | `GET /api/approvals/events` (SSE: `pending`, the requests you may decide, again on every change) | viewer+ |
@@ -466,7 +470,7 @@ After changing `app/models.py`: `cd backend && alembic revision --autogenerate -
      of platform metrics: runs, success rate, durations, tokens, cost, Claude-equivalent cost and
      savings; one layout per user
    - ✅ MCP in both directions: Flowforge is an MCP server too (`/api/mcp`): instances offered as
-     tools, files inline, personal API tokens; the `agent` node: Claude or a declared chat model
+     tools, files inline, personal API tokens, sign-in by URL (standard MCP OAuth, #20); the `agent` node: Claude or a declared chat model
      (gemma4) calling registered services as tools through the platform (REST and MCP ones
      included), typed final answer, tools' tokens counted in the node's usage
    - ✅ human approval: the built-in Approval node pauses a run (durable Temporal wait, no worker

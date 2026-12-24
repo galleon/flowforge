@@ -21,6 +21,10 @@ if [ "$FLOWFORGE_TRUSTED_PROXY" = 127.0.0.1 ]; then
 else
     # Direct requests cannot choose their address.
     check 192.0.2.10 "$path" 127.0.0.1
+    # The MCP sign-in reaches the API; its consent page is the app, never framed.
+    check 192.0.2.10 /.well-known/oauth-authorization-server 127.0.0.1
+    check 192.0.2.10 /oauth/token 127.0.0.1
+    wget -qS -O /dev/null http://127.0.0.1/connect 2>&1 | grep -q "X-Frame-Options: DENY" || { echo "/connect can be framed"; exit 1; }
 fi
 NGINX
 done

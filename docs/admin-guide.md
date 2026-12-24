@@ -204,7 +204,7 @@ Compose they both read `.env`.
 | `FLOWFORGE_TEMPORAL_TASK_QUEUE` | `flowforge` | Temporal task queue shared by `api` and `worker`. Give each Flowforge installation its own queue if several use one Temporal cluster. |
 | `FLOWFORGE_MODEL_CHECK_INTERVAL_S` | `60` | How often the API checks the declared models, in seconds. |
 | `FLOWFORGE_FORWARDED_FROM` | `ui` | Callers whose `X-Forwarded-For` the API believes for visitor limits: host names, addresses or networks, comma-separated. Keep the default unless another trusted proxy calls the API directly. The API refreshes names every 30 seconds. If a lookup fails or exceeds two seconds, that name grants no trust until the next refresh. |
-| `FLOWFORGE_PUBLIC_URL` | empty | Where people open Flowforge (`https://flowforge.example.com`): links in approval notifications. Read by the worker. |
+| `FLOWFORGE_PUBLIC_URL` | empty | Where people open Flowforge (`https://flowforge.example.com`): links in approval notifications (read by the worker), and the address of the MCP sign-in (6.7), which is off without it unless Flowforge is opened on `localhost`. HTTPS, except on `localhost`. |
 | `FLOWFORGE_INTERNAL_API_URL` | `http://api:8000` | The API as service containers reach it: agent nodes call their tools back there. |
 | `FLOWFORGE_AGENT_TOOLS_TTL_S` | `3600` | How long an agent node may call its tools (lifetime of its tool token), in seconds. |
 | `FLOWFORGE_MCP_WAIT_S` | `240` | How long an MCP tool call waits for its run before answering with the run id (`get_run` then gives the state). |
@@ -497,6 +497,31 @@ are yours. Before you open one:
   minutes in a conversation, `FLOWFORGE_CHAT_MAX_FILE_MB` each, the types in
   `FLOWFORGE_CHAT_FILE_TYPES`). They are stored as the instance owner's uploads and follow the
   retention rules (5.5). The default types leave out HTML and scripts, and files open in a sandbox.
+
+### 6.7 MCP clients that sign in by URL
+
+Flowforge is an MCP server (`https://<flowforge>/api/mcp`). Clients that take only a URL, such as
+the hosted chat assistants, connect with the standard MCP sign-in flow (OAuth 2.1, as the MCP
+specification defines it), with Flowforge as its own authorization server:
+
+1. Set `FLOWFORGE_PUBLIC_URL` to Flowforge's HTTPS address, and restart the `api`. Without it the
+   sign-in is offered only to a Flowforge opened on `localhost` (to try it on one computer).
+2. Hosted assistants connect from their provider's servers: that address must be reachable from
+   the internet, with a certificate they trust (7.3). The TLS proxy must pass
+   `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/oauth/`
+   and `/connect` to port 3000 like the rest.
+3. A user adds `https://<flowforge>/api/mcp` in the client. The client registers itself (dynamic
+   client registration, or a client metadata document at an HTTPS URL), the browser opens
+   Flowforge's sign-in page, then a consent page naming the app and the account. Once allowed,
+   the client sees the instances offered as tools and runs them as that user (an editor or an
+   admin; a viewer sees none).
+
+Access tokens last an hour and work only on `/api/mcp`; the client renews them with a refresh
+token that changes at each use (an old one used again signs the app out) and lapses after 30 days
+unused. Users see and disconnect their apps on the *Account* page; admins see every registered
+app on the *Users* page, and *Revoke* signs all its users out. Registrations nobody connected are
+forgotten after a day. Disabling a user stops their apps at once. Personal API tokens keep working
+for clients that take a header.
 
 ## 7. Production checklist
 

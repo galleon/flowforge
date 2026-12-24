@@ -3,6 +3,7 @@ import { api } from "../api";
 import { useAuth } from "../auth";
 import { ErrorText, timeAgo, useLoad, useToast } from "../components/ui";
 
+interface ConnectedApp { id: string; client_name: string; client_uri: string | null; created_at: string; last_used_at: string | null }
 interface ApiToken { id: string; name: string; prefix: string; created_at: string; last_used_at: string | null; expires_at: string | null }
 
 export function Account() {
@@ -45,6 +46,7 @@ export function Account() {
           <div><button className="primary">Change password</button></div>
         </div>
       </form>
+      <ConnectedApps />
       <ApiTokens />
     </div>
   );
@@ -80,7 +82,7 @@ function ApiTokens() {
       <div className="panel-head"><h2>API tokens</h2></div>
       <div className="panel-body stack">
         <p className="muted small-text">
-          Sign in from scripts and MCP clients (Claude Code, Claude Desktop…) without your password:
+          Sign in from scripts, and from MCP clients that take a header, without your password:
           <code> Authorization: Bearer ffk_…</code>. A token acts as you, with your role. Revoke it when it is no longer used.
         </p>
         {created && (
@@ -116,6 +118,43 @@ function ApiTokens() {
           </select>
           <button className="primary">Create token</button>
         </form>
+      </div>
+    </section>
+  );
+}
+
+/** Apps signed in with the standard MCP sign-in flow (OAuth). */
+function ConnectedApps() {
+  const toast = useToast();
+  const { data, error, reload } = useLoad(() => api.get<ConnectedApp[]>("/me/apps"), []);
+  const disconnect = async (a: ConnectedApp) => {
+    if (!confirm(`Disconnect ${a.client_name}? It is signed out at once.`)) return;
+    try { await api.del(`/me/apps/${a.id}`); reload(); } catch (x) { toast((x as Error).message, "error"); }
+  };
+  return (
+    <section className="panel" style={{ marginTop: 16 }}>
+      <div className="panel-head"><h2>Connected apps</h2></div>
+      <div className="panel-body stack">
+        <p className="muted small-text">
+          Apps you allowed to use your workflows as MCP tools, after signing in to Flowforge from the app.
+        </p>
+        <ErrorText error={error} />
+        {data && !data.length && <span className="small-text muted">None.</span>}
+        {!!data?.length && (
+          <table>
+            <thead><tr><th>App</th><th>Connected</th><th>Last used</th><th /></tr></thead>
+            <tbody>
+              {data.map((a) => (
+                <tr key={a.id}>
+                  <td dir="auto">{a.client_name}{a.client_uri && <div className="muted small-text">{a.client_uri}</div>}</td>
+                  <td className="muted">{timeAgo(a.created_at)}</td>
+                  <td className="muted">{a.last_used_at ? timeAgo(a.last_used_at) : "never"}</td>
+                  <td style={{ textAlign: "right" }}><button className="ghost small danger" onClick={() => disconnect(a)}>Disconnect</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
     </section>
   );

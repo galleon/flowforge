@@ -1,0 +1,399 @@
+"""MCP sign-in with OAuth (#20): metadata, client registration, authorize + consent, tokens,
+connected apps (Account page) and clients (admin). The protocol is in app/oauth.py."""
+from __future__ import annotations
+
+import base64
+import html
+import secrets
+import uuid
+from datetime import datetime, timedelta
+from typing import Any
+from urllib.parse import unquote, urlencode, urlparse
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import oauth
+from ..db import get_db
+from ..deps import current_user, require
+from ..models import OAuthClient, OAuthCode, OAuthGrant, Role, User
+from .chat import _client as _address, _limit
+
+public = APIRouter(tags=["oauth"])  # at the root: /.well-known/…, /oauth/…
+router = APIRouter(tags=["oauth"])  # under /api
+
+NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+REGISTRATIONS = (20, 3600)  # new clients per hour from one address (in memory, per API process)
+METADATA_FETCHES = (60, 3600)  # client metadata documents fetched per hour for one address
+
+
+def _base(request: Request) -> str:
+    base = oauth.issuer(request)
+    if base is None:
+        raise HTTPException(404, "MCP sign-in is off: set FLOWFORGE_PUBLIC_URL to Flowforge's https address")
+    return base
+
+
+# --------------------------------------------------------------------------- metadata
+def _resource_metadata(base: str) -> dict:
+    return {"resource": oauth.resource(base), "authorization_servers": [base], "scopes_supported": [oauth.SCOPE],
+            "bearer_methods_supported": ["header"], "resource_name": "Flowforge"}
+
+
+@public.get("/.well-known/oauth-protected-resource/api/mcp")
+@public.get("/.well-known/oauth-protected-resource")
+async def protected_resource(request: Request):
+    return _resource_metadata(_base(request))
+
+
+@public.get("/.well-known/oauth-authorization-server")
+async def authorization_server(request: Request):
+    base = _base(request)
+    return {
+        "issuer": base,
+        "authorization_endpoint": f"{base}/oauth/authorize",
+        "token_endpoint": f"{base}/oauth/token",
+        "registration_endpoint": f"{base}/oauth/register",
+        "revocation_endpoint": f"{base}/oauth/revoke",
+        "scopes_supported": [oauth.SCOPE],
+        "response_types_supported": ["code"],
+        "response_modes_supported": ["query"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+        "revocation_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+        "client_id_metadata_document_supported": True,
+        "authorization_response_iss_parameter_supported": True,
+    }
+
+
+# --------------------------------------------------------------------------- registration
+def _oauth_error(error: str, description: str, status: int = 400) -> JSONResponse:
+    return JSONResponse({"error": error, "error_description": description}, status, headers=NO_STORE)
+
+
+async def _prune(db: AsyncSession) -> None:
+    """Forget what has run out: codes, grants, and registrations nobody connected within a day."""
+    now = oauth.utcnow()
+    await db.execute(delete(OAuthCode).where(OAuthCode.expires_at < now))
+    await db.execute(delete(OAuthGrant).where(OAuthGrant.expires_at < now))
+    used = select(OAuthGrant.client_id)
+    await db.execute(delete(OAuthClient).where(OAuthClient.created_at < now - timedelta(days=1),
+                                               OAuthClient.id.not_in(used)))
+
+
+@public.post("/oauth/register", status_code=201)
+async def register(request: Request, db: AsyncSession = Depends(get_db)):
+    """Dynamic client registration (RFC 7591)."""
+    _base(request)
+    _limit(f"oauth-register:{await _address(request)}", REGISTRATIONS, "app registrations")
+    try:
+        body = await request.json()
+    except ValueError:
+        return _oauth_error("invalid_client_metadata", "the body is not JSON")
+    if not isinstance(body, dict):
+        return _oauth_error("invalid_client_metadata", "the body is not a JSON object")
+    uris = body.get("redirect_uris")
+    if not isinstance(uris, list) or not uris or len(uris) > 10 or \
+            not all(isinstance(u, str) and oauth.redirect_uri_ok(u) for u in uris):
+        return _oauth_error("invalid_redirect_uri", "redirect_uris: 1 to 10 https URLs, http on localhost, or an app's own scheme")
+    method = body.get("token_endpoint_auth_method", "client_secret_basic")
+    if method not in ("none", "client_secret_post", "client_secret_basic"):
+        return _oauth_error("invalid_client_metadata", f"token_endpoint_auth_method {method!r} is not supported")
+    if not set(body.get("grant_types") or ["authorization_code"]) <= {"authorization_code", "refresh_token"}:
+        return _oauth_error("invalid_client_metadata", "grant_types: authorization_code and refresh_token only")
+    if not set(body.get("response_types") or ["code"]) <= {"code"}:
+        return _oauth_error("invalid_client_metadata", "response_types: code only")
+    name = body.get("client_name") if isinstance(body.get("client_name"), str) else ""
+    name = " ".join(name.split())[:200] or urlparse(uris[0]).hostname or "An unnamed app"
+    client_uri = body.get("client_uri") if isinstance(body.get("client_uri"), str) else None
+    if client_uri and (urlparse(client_uri).scheme != "https" or len(client_uri) > 500):
+        client_uri = None
+
+    await _prune(db)
+    secret = oauth.new_secret("ffcs_") if method != "none" else None
+    client = OAuthClient(id="ffc_" + uuid.uuid4().hex, name=name, client_uri=client_uri, redirect_uris=uris,
+                         secret_hash=oauth.digest(secret) if secret else None, auth_method=method,
+                         from_metadata=False, created_at=oauth.utcnow())
+    db.add(client)
+    await db.commit()
+    out: dict[str, Any] = {
+        "client_id": client.id, "client_id_issued_at": int(client.created_at.timestamp()),
+        "client_name": name, "redirect_uris": uris, "token_endpoint_auth_method": method,
+        "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "scope": oauth.SCOPE,
+    }
+    if client_uri:
+        out["client_uri"] = client_uri
+    if secret:
+        out |= {"client_secret": secret, "client_secret_expires_at": 0}
+    return JSONResponse(out, 201, headers=NO_STORE)
+
+
+# --------------------------------------------------------------------------- authorize
+def _error_page(message: str, status: int = 400) -> HTMLResponse:
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+        "<title>Flowforge sign-in</title><body style='font-family:system-ui;max-width:36rem;margin:4rem auto;padding:0 1rem'>"
+        f"<h1>This app cannot sign in</h1><p>{html.escape(message)}</p>"
+        "<p>Ask whoever runs the app, or connect it again from the start.</p></body>", status)
+
+
+def _back(redirect_uri: str, params: dict) -> str:
+    sep = "&" if urlparse(redirect_uri).query else "?"
+    return redirect_uri + sep + urlencode({k: v for k, v in params.items() if v is not None})
+
+
+async def _client(db: AsyncSession, client_id: str) -> OAuthClient | None:
+    """A registered client, or one known by its metadata document (fetched again, then kept)."""
+    if not oauth.is_metadata_client_id(client_id):
+        return await db.get(OAuthClient, client_id)
+    doc = await oauth.fetch_client_metadata(client_id)
+    client = await db.get(OAuthClient, client_id) or OAuthClient(id=client_id, created_at=oauth.utcnow(),
+                                                                 from_metadata=True, auth_method="none")
+    name = doc.get("client_name") if isinstance(doc.get("client_name"), str) else ""
+    client.name = " ".join(name.split())[:200] or urlparse(client_id).hostname
+    uri = doc.get("client_uri")
+    client.client_uri = uri if isinstance(uri, str) and uri.startswith("https://") and len(uri) <= 500 else None
+    client.redirect_uris = doc["redirect_uris"]
+    db.add(client)
+    await db.commit()
+    return client
+
+
+@public.get("/oauth/authorize")
+async def authorize(request: Request, db: AsyncSession = Depends(get_db)):
+    base = _base(request)
+    q = request.query_params
+    client_id = q.get("client_id") or ""
+    if oauth.is_metadata_client_id(client_id):
+        _limit(f"oauth-metadata:{await _address(request)}", METADATA_FETCHES, "sign-in attempts")
+    try:
+        client = await _client(db, client_id) if client_id else None
+    except oauth.MetadataError as e:
+        return _error_page(f"Its client metadata document was refused: {e}.")
+    if client is None:
+        return _error_page("Flowforge does not know this app (no such client_id).")
+    redirect_uri = q.get("redirect_uri") or (client.redirect_uris[0] if len(client.redirect_uris) == 1 else "")
+    if not redirect_uri or not oauth.redirect_matches(client.redirect_uris, redirect_uri):
+        return _error_page("The address it asked to return to is not one the app registered.")
+
+    state = q.get("state")
+
+    def fail(error: str, description: str):
+        return RedirectResponse(_back(redirect_uri, {"error": error, "error_description": description,
+                                                      "state": state, "iss": base}), 302)
+
+    if q.get("response_type") != "code":
+        return fail("unsupported_response_type", "response_type must be code")
+    challenge = q.get("code_challenge") or ""
+    if q.get("code_challenge_method") != "S256" or not 43 <= len(challenge) <= 128:
+        return fail("invalid_request", "PKCE is required: code_challenge with code_challenge_method S256")
+    wanted = q.get("resource")
+    if wanted is not None and wanted.rstrip("/") != oauth.resource(base):
+        return fail("invalid_target", f"the only resource is {oauth.resource(base)}")
+    signed = oauth.sign_request({"client_id": client.id, "redirect_uri": redirect_uri, "code_challenge": challenge,
+                                 "state": state, "iss": base, "resource": oauth.resource(base)})
+    return RedirectResponse(f"{base}/connect?{urlencode({'request': signed})}", 302)
+
+
+class ConsentIn(BaseModel):
+    approve: bool
+
+
+async def _pending(db: AsyncSession, token: str) -> tuple[dict, OAuthClient]:
+    req = oauth.read_request(token)
+    client = await db.get(OAuthClient, req["client_id"]) if req else None
+    if req is None or client is None:
+        raise HTTPException(404, "this sign-in request has expired: start again from the app")
+    return req, client
+
+
+@router.get("/oauth/requests/{token}")
+async def consent_details(token: str, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """What the consent page shows: which app, where it sends you back, as whom."""
+    req, client = await _pending(db, token)
+    u = urlparse(req["redirect_uri"])
+    return {"client_name": client.name, "client_uri": client.client_uri, "client_id": client.id,
+            "verified_by_url": client.from_metadata, "redirect_host": u.hostname or u.scheme,
+            "user": user.email, "role": user.role.value}
+
+
+@router.post("/oauth/requests/{token}")
+async def consent(token: str, body: ConsentIn, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    req, client = await _pending(db, token)
+    if not body.approve:
+        return {"redirect": _back(req["redirect_uri"], {"error": "access_denied", "error_description": "the user said no",
+                                                        "state": req.get("state"), "iss": req["iss"]})}
+    code = oauth.new_secret("ffac_")
+    db.add(OAuthCode(code_hash=oauth.digest(code), client_id=client.id, user_id=user.id, redirect_uri=req["redirect_uri"],
+                     code_challenge=req["code_challenge"], resource=req["resource"], scope=oauth.SCOPE,
+                     expires_at=oauth.utcnow() + oauth.CODE_TTL))
+    await db.commit()
+    return {"redirect": _back(req["redirect_uri"], {"code": code, "state": req.get("state"), "iss": req["iss"]})}
+
+
+# --------------------------------------------------------------------------- token
+async def _authenticate(request: Request, form, db: AsyncSession) -> OAuthClient | JSONResponse:
+    client_id, secret = form.get("client_id"), form.get("client_secret")
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("basic "):
+        try:
+            cid, _, sec = base64.b64decode(auth[6:]).decode().partition(":")
+            client_id, secret = unquote(cid), unquote(sec)
+        except (ValueError, UnicodeDecodeError):
+            return _oauth_error("invalid_client", "malformed Basic credentials", 401)
+    client = await db.get(OAuthClient, client_id) if client_id else None
+    if client is None:
+        return _oauth_error("invalid_client", "unknown client", 401)
+    if client.secret_hash and not (secret and secrets.compare_digest(oauth.digest(secret), client.secret_hash)):
+        return _oauth_error("invalid_client", "wrong or missing client secret", 401)
+    return client
+
+
+def _tokens(grant: OAuthGrant, refresh: str, iss: str) -> JSONResponse:
+    return JSONResponse({"access_token": oauth.access_token(grant, iss), "token_type": "Bearer",
+                         "expires_in": int(oauth.ACCESS_TTL.total_seconds()), "refresh_token": refresh,
+                         "scope": grant.scope}, headers=NO_STORE)
+
+
+@public.post("/oauth/token")
+async def token(request: Request, db: AsyncSession = Depends(get_db)):
+    base = _base(request)
+    form = await request.form()
+    client = await _authenticate(request, form, db)
+    if isinstance(client, JSONResponse):
+        return client
+    wanted = form.get("resource")
+    if wanted is not None and wanted.rstrip("/") != oauth.resource(base):
+        return _oauth_error("invalid_target", f"the only resource is {oauth.resource(base)}")
+    now = oauth.utcnow()
+    grant_type = form.get("grant_type")
+
+    if grant_type == "authorization_code":
+        code = await db.get(OAuthCode, oauth.digest(form.get("code") or ""))
+        if code is None or code.client_id != client.id or oauth.aware(code.expires_at) <= now:
+            return _oauth_error("invalid_grant", "the code is unknown, used or expired")
+        await db.delete(code)  # once only, whatever follows
+        await db.commit()
+        if form.get("redirect_uri") != code.redirect_uri:
+            return _oauth_error("invalid_grant", "redirect_uri differs from the authorization request")
+        if not oauth.pkce_ok(form.get("code_verifier") or "", code.code_challenge):
+            return _oauth_error("invalid_grant", "the code_verifier does not match the code_challenge")
+        user = await db.get(User, code.user_id)
+        if user is None or not user.is_active:
+            return _oauth_error("invalid_grant", "the user is disabled")
+        refresh = oauth.new_secret("ffrt_")
+        grant = OAuthGrant(client_id=client.id, user_id=user.id, resource=code.resource, scope=code.scope,
+                           refresh_hash=oauth.digest(refresh), created_at=now, last_used_at=now,
+                           expires_at=now + oauth.REFRESH_TTL)
+        db.add(grant)
+        await db.commit()
+        return _tokens(grant, refresh, base)
+
+    if grant_type == "refresh_token":
+        presented = oauth.digest(form.get("refresh_token") or "")
+        grant = (await db.execute(select(OAuthGrant).where(OAuthGrant.refresh_hash == presented))).scalar_one_or_none()
+        if grant is None:
+            # An old refresh token used again: someone else may hold it. Sign the app out.
+            reused = (await db.execute(select(OAuthGrant).where(OAuthGrant.previous_refresh_hash == presented))).scalar_one_or_none()
+            if reused is not None and reused.client_id == client.id:
+                await db.delete(reused)
+                await db.commit()
+            return _oauth_error("invalid_grant", "the refresh token is unknown, used or revoked")
+        if grant.client_id != client.id or oauth.aware(grant.expires_at) <= now or not grant.user.is_active:
+            return _oauth_error("invalid_grant", "the refresh token is expired or not this client's")
+        refresh = oauth.new_secret("ffrt_")
+        grant.previous_refresh_hash, grant.refresh_hash = grant.refresh_hash, oauth.digest(refresh)
+        grant.expires_at, grant.last_used_at = now + oauth.REFRESH_TTL, now
+        await db.commit()
+        return _tokens(grant, refresh, base)
+
+    return _oauth_error("unsupported_grant_type", "grant_type: authorization_code or refresh_token")
+
+
+@public.post("/oauth/revoke")
+async def revoke(request: Request, db: AsyncSession = Depends(get_db)):
+    """Token revocation (RFC 7009): a refresh or access token signs its app out."""
+    base = _base(request)
+    form = await request.form()
+    client = await _authenticate(request, form, db)
+    if isinstance(client, JSONResponse):
+        return client
+    value = form.get("token") or ""
+    grant = (await db.execute(select(OAuthGrant).where(OAuthGrant.refresh_hash == oauth.digest(value)))).scalar_one_or_none()
+    if grant is None and oauth.is_mcp_token(value):
+        try:
+            payload = oauth.jwt.decode(value, oauth.get_settings().secret_key, algorithms=[oauth.ALGO],
+                                       audience=oauth.resource(base), options={"verify_exp": False})
+            grant = await db.get(OAuthGrant, uuid.UUID(payload["gid"]))
+        except (oauth.jwt.PyJWTError, KeyError, ValueError):
+            grant = None
+    if grant is not None and grant.client_id == client.id:
+        await db.delete(grant)
+        await db.commit()
+    return JSONResponse({}, headers=NO_STORE)
+
+
+# --------------------------------------------------------------------------- connected apps, clients
+class ConnectedApp(BaseModel):
+    id: uuid.UUID
+    client_name: str
+    client_uri: str | None
+    created_at: datetime
+    last_used_at: datetime | None
+
+
+@router.get("/me/apps", response_model=list[ConnectedApp])
+async def my_apps(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    rows = (await db.execute(select(OAuthGrant).where(OAuthGrant.user_id == user.id,
+                                                      OAuthGrant.expires_at > oauth.utcnow())
+                             .order_by(OAuthGrant.created_at))).scalars()
+    return [ConnectedApp(id=g.id, client_name=g.client.name, client_uri=g.client.client_uri, created_at=g.created_at,
+                         last_used_at=g.last_used_at) for g in rows]
+
+
+@router.delete("/me/apps/{grant_id}", status_code=204)
+async def disconnect(grant_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    g = await db.get(OAuthGrant, grant_id)
+    if g is None or g.user_id != user.id:
+        raise HTTPException(404, "connected app not found")
+    await db.delete(g)
+    await db.commit()
+
+
+class ClientOut(BaseModel):
+    client_id: str
+    name: str
+    client_uri: str | None
+    redirect_uris: list[str]
+    verified_by_url: bool
+    created_at: datetime
+    users: int
+    last_used_at: datetime | None
+
+
+@router.get("/oauth/clients", response_model=list[ClientOut])
+async def clients(db: AsyncSession = Depends(get_db), _: User = Depends(require(Role.admin))):
+    now = oauth.utcnow()
+    stats = {cid: (n, last) for cid, n, last in (await db.execute(
+        select(OAuthGrant.client_id, func.count(func.distinct(OAuthGrant.user_id)), func.max(OAuthGrant.last_used_at))
+        .where(OAuthGrant.expires_at > now).group_by(OAuthGrant.client_id))).all()}
+    rows = (await db.execute(select(OAuthClient).order_by(OAuthClient.created_at.desc()))).scalars()
+    return [ClientOut(client_id=c.id, name=c.name, client_uri=c.client_uri, redirect_uris=c.redirect_uris,
+                      verified_by_url=c.from_metadata, created_at=c.created_at, users=stats.get(c.id, (0, None))[0],
+                      last_used_at=stats.get(c.id, (0, None))[1]) for c in rows]
+
+
+@router.delete("/oauth/clients", status_code=204)
+async def delete_client(client_id: str, db: AsyncSession = Depends(get_db), _: User = Depends(require(Role.admin))):
+    """Revoke a client: every user it signed in is signed out, and it must register again."""
+    c = await db.get(OAuthClient, client_id)
+    if c is None:
+        raise HTTPException(404, "client not found")
+    await db.execute(delete(OAuthGrant).where(OAuthGrant.client_id == client_id))
+    await db.execute(delete(OAuthCode).where(OAuthCode.client_id == client_id))
+    await db.delete(c)
+    await db.commit()
