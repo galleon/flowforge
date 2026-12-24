@@ -282,13 +282,31 @@ named `<workflow>__<instance>`:
   did not succeed or the arguments were refused;
 - `get_run {run_id}` returns a run's state later, for runs that outlast the wait.
 
-Clients sign in with `Authorization: Bearer <token>`: a personal API token (`ffk_…`, Account page),
-which also works for the whole REST API. Tools run as that user, who must be an editor or an admin.
+Tools run as the signed-in user, who must be an editor or an admin. Clients sign in in one of
+three ways:
 
-```bash
-claude mcp add --transport http flowforge http://<flowforge>:3000/api/mcp \
-  --header "Authorization: Bearer ffk_…"
-```
+- **By URL alone** (the standard MCP sign-in flow, OAuth 2.1 with PKCE): add
+  `https://<flowforge>/api/mcp` in the client, sign in to Flowforge in the browser when it asks,
+  and allow the app. Needs `FLOWFORGE_PUBLIC_URL` (admin guide 6.7). Without a token, `/api/mcp`
+  answers `401` with `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/api/mcp"`;
+  the authorization server metadata is at `/.well-known/oauth-authorization-server` (dynamic
+  client registration at `/oauth/register`, client ID metadata documents, `S256` only, resource
+  indicators, rotating refresh tokens, revocation at `/oauth/revoke`).
+- **With a header**: `Authorization: Bearer <token>`, a personal API token (`ffk_…`, Account
+  page), which also works for the whole REST API:
+
+  ```bash
+  claude mcp add --transport http flowforge https://<flowforge>/api/mcp \
+    --header "Authorization: Bearer ffk_…"
+  ```
+
+- **Through a local bridge**, for a client that only starts local servers and cannot sign in:
+
+  ```json
+  "flowforge": { "command": "npx", "args": ["mcp-remote", "https://<flowforge>/api/mcp",
+                 "--header", "Authorization: Bearer ${FLOWFORGE_TOKEN}"],
+                 "env": { "FLOWFORGE_TOKEN": "ffk_…" } }
+  ```
 
 ### Agent tools
 

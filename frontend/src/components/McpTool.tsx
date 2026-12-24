@@ -33,9 +33,10 @@ export function McpTool({ inst, editable, onChange }: { inst: Instance; editable
         {editable && inst.mcp_enabled && <button className="danger ghost" onClick={() => toggle(false)} disabled={busy}>Stop offering</button>}
       </div>
       <p className="muted small-text">
-        Flowforge is an MCP server: Claude Code, Claude Desktop or any agent can call this instance as a tool, with the
-        workflow's parameters as arguments (saved values are defaults; files go inline, base64). The call waits for the
-        run and returns its outputs. Clients sign in with a personal API token, as an editor.
+        Flowforge is an MCP server: any MCP client or agent can call this instance as a tool, with the workflow's
+        parameters as arguments (saved values are defaults; files go inline, base64). The call waits for the run and
+        returns its outputs. Add the server's address in the client and sign in to Flowforge when it asks (the standard
+        MCP sign-in), or give it a personal API token in a header. Tools run as you, as an editor.
       </p>
       {!inst.mcp_enabled ? <span className="small-text muted">Not offered.</span> : (
         <div className="stack tight">
@@ -44,7 +45,7 @@ export function McpTool({ inst, editable, onChange }: { inst: Instance; editable
             <span className="muted">Server</span> <code style={{ wordBreak: "break-all" }}>{server}</code>
             <button className="ghost small" onClick={() => copy(server)}>Copy</button>
           </div>
-          <span className="small-text muted">Claude Code:</span>
+          <span className="small-text muted">A client that takes a header, with an API token (e.g. Claude Code):</span>
           <pre className="code small-text">{claudeCode}</pre>
           <span className="field-help">Create the token on your <Link to="/account">Account</Link> page.</span>
         </div>
