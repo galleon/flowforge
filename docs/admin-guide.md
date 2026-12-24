@@ -203,7 +203,7 @@ Compose they both read `.env`.
 | `FLOWFORGE_TEMPORAL_NAMESPACE` | `default` | Temporal namespace. |
 | `FLOWFORGE_TEMPORAL_TASK_QUEUE` | `flowforge` | Temporal task queue shared by `api` and `worker`. Give each Flowforge installation its own queue if several use one Temporal cluster. |
 | `FLOWFORGE_MODEL_CHECK_INTERVAL_S` | `60` | How often the API checks the declared models, in seconds. |
-| `FLOWFORGE_FORWARDED_FROM` | `ui` | Callers whose `X-Forwarded-For` the API believes for visitor limits: host names, addresses or networks, comma-separated. Keep the default unless another trusted proxy calls the API directly. |
+| `FLOWFORGE_FORWARDED_FROM` | `ui` | Callers whose `X-Forwarded-For` the API believes for visitor limits: host names, addresses or networks, comma-separated. Keep the default unless another trusted proxy calls the API directly. The API refreshes names every 30 seconds. If a lookup fails or exceeds two seconds, that name grants no trust until the next refresh. |
 | `FLOWFORGE_PUBLIC_URL` | empty | Where people open Flowforge (`https://flowforge.example.com`): links in approval notifications. Read by the worker. |
 | `FLOWFORGE_INTERNAL_API_URL` | `http://api:8000` | The API as service containers reach it: agent nodes call their tools back there. |
 | `FLOWFORGE_AGENT_TOOLS_TTL_S` | `3600` | How long an agent node may call its tools (lifetime of its tool token), in seconds. |

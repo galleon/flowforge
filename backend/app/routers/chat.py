@@ -401,28 +401,36 @@ async def conversation_events(conversation_id: uuid.UUID, request: Request, db: 
 
 
 # ----------------------------------------------------------------------- public visitors
-_trusted: tuple[float, list] = (0.0, [])
+_trusted: tuple[float, list] = (float("-inf"), [])
+_trusted_lock = asyncio.Lock()
+_DNS_TIMEOUT = 2.0
 
 
-def _trusted_peers() -> list:
-    """The networks allowed to tell the visitor's address (FLOWFORGE_FORWARDED_FROM), names resolved every 30 s."""
+async def _proxy_networks(item: str) -> list:
+    try:
+        return [ipaddress.ip_network(item, strict=False)]
+    except ValueError:
+        pass
+    try:
+        async with asyncio.timeout(_DNS_TIMEOUT):
+            addresses = await asyncio.get_running_loop().getaddrinfo(item, None, type=socket.SOCK_STREAM)
+    except OSError:  # Includes TimeoutError. An unresolved proxy is not trusted.
+        return []
+    return [ipaddress.ip_network(a[4][0]) for a in addresses]
+
+
+async def _trusted_peers() -> list:
+    """Share one bounded DNS refresh across concurrent visitor requests."""
     global _trusted
-    if time.monotonic() - _trusted[0] < 30:
+    async with _trusted_lock:
+        if time.monotonic() - _trusted[0] >= 30:
+            items = get_settings().forwarded_from.split(",")
+            groups = await asyncio.gather(*(_proxy_networks(x.strip()) for x in items if x.strip()))
+            _trusted = (time.monotonic(), [net for group in groups for net in group])
         return _trusted[1]
-    nets = []
-    for item in filter(None, (x.strip() for x in get_settings().forwarded_from.split(","))):
-        try:
-            nets.append(ipaddress.ip_network(item, strict=False))
-        except ValueError:
-            try:
-                nets += [ipaddress.ip_network(a[4][0]) for a in socket.getaddrinfo(item, None, type=socket.SOCK_STREAM)]
-            except OSError:
-                pass  # not running (yet): trust it next time
-    _trusted = (time.monotonic(), nets)
-    return nets
 
 
-def _client(request: Request) -> str:
+async def _client(request: Request) -> str:
     """The visitor's address: the one our UI's nginx passes on, else the caller's own.
 
     A caller that reaches the API directly cannot choose its address with X-Forwarded-For."""
@@ -430,7 +438,8 @@ def _client(request: Request) -> str:
     fwd = request.headers.get("x-forwarded-for")
     if fwd:
         try:
-            if any(ipaddress.ip_address(peer) in n for n in _trusted_peers()):
+            address = ipaddress.ip_address(peer)
+            if any(address in n for n in await _trusted_peers()):
                 return fwd.split(",")[-1].strip()
         except ValueError:
             pass
@@ -465,8 +474,9 @@ async def public_assistant(key: str, db: AsyncSession = Depends(get_db)):
 @router.post("/chat/{key}/conversations", status_code=201)
 async def public_start(key: str, request: Request, db: AsyncSession = Depends(get_db)):
     """Start a visitor's conversation: the answer carries its token (keep it: it is the only access)."""
+    client = await _client(request)
     inst = await _public(db, key)
-    _limit(f"ip:{_client(request)}", PER_CLIENT, "conversations")
+    _limit(f"ip:{client}", PER_CLIENT, "conversations")
     token, digest = chat.new_token()
     conv = Conversation(instance_id=inst.id, user_id=None, channel="web", token_hash=digest, title="")
     db.add(conv)
@@ -636,4 +646,5 @@ async def transcribe(conversation_id: uuid.UUID, request: Request, db: AsyncSess
 @router.post("/chat/{key}/conversations/{conversation_id}/transcriptions", response_model=speech.Transcript)
 async def visitor_transcribe(key: str, conversation_id: uuid.UUID, request: Request,
                              db: AsyncSession = Depends(get_db), x_chat_token: str | None = Header(None)):
-    return await _transcribe(request, db, await _visitor(db, key, conversation_id, x_chat_token), f"ip:{_client(request)}")
+    client = await _client(request)
+    return await _transcribe(request, db, await _visitor(db, key, conversation_id, x_chat_token), f"ip:{client}")

@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { Icon } from "./ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { capture, releaseMic, VoiceError, type Transcript, type Transcribe } from "./voice";
 
 export interface VoiceProps {
@@ -42,7 +42,7 @@ export function VoiceInput({ slot, transcribe, blocked, hasDraft, interrupt, dir
     onBusy(false);
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const hide = () => { if (document.hidden) cancel(); };
     const hiddenWidget = (e: MessageEvent) => {
       if (e.source === window.parent && e.data?.type === "flowforge-chat:hidden") cancel();
