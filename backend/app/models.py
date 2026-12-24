@@ -49,6 +49,57 @@ class ApiToken(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class OAuthClient(Base):
+    """An app that signs users in to the MCP server with OAuth (#20): registered by the app itself
+    (dynamic client registration) or known by the URL of its client metadata document."""
+
+    __tablename__ = "oauth_clients"
+
+    id: Mapped[str] = mapped_column(String(500), primary_key=True)  # the client_id
+    name: Mapped[str] = mapped_column(String(200))
+    client_uri: Mapped[str | None] = mapped_column(String(500))
+    redirect_uris: Mapped[list] = mapped_column(JSON)
+    secret_hash: Mapped[str | None] = mapped_column(String(64))  # None: a public client (PKCE only)
+    auth_method: Mapped[str] = mapped_column(String(40), default="none")
+    from_metadata: Mapped[bool] = mapped_column(default=False)  # its id is a metadata document URL
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class OAuthCode(Base):
+    """An authorization code: given once, exchanged once, within a few minutes."""
+
+    __tablename__ = "oauth_codes"
+
+    code_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(ForeignKey("oauth_clients.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    redirect_uri: Mapped[str] = mapped_column(Text)
+    code_challenge: Mapped[str] = mapped_column(String(128))
+    resource: Mapped[str] = mapped_column(String(500))
+    scope: Mapped[str] = mapped_column(String(200))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OAuthGrant(Base):
+    """A connected app: a user allowed a client in. Its refresh token is rotated on each use;
+    deleting the grant signs the app out (its access tokens stop at once)."""
+
+    __tablename__ = "oauth_grants"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    client_id: Mapped[str] = mapped_column(ForeignKey("oauth_clients.id", ondelete="CASCADE"), index=True)
+    client: Mapped[OAuthClient] = relationship(lazy="joined")
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user: Mapped[User] = relationship(lazy="joined")
+    resource: Mapped[str] = mapped_column(String(500))
+    scope: Mapped[str] = mapped_column(String(200))
+    refresh_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    previous_refresh_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # pushed back on each refresh
+
+
 class Service(Base):
     """A registered service = manifest (contract) + adapter settings."""
 

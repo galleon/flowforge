@@ -64,6 +64,7 @@ export function Users() {
           </tbody>
         </table>
       </div>
+      <McpClients />
       {creating && <CreateUser onClose={() => setCreating(false)} onDone={reload} />}
     </div>
   );
@@ -93,5 +94,58 @@ function CreateUser({ onClose, onDone }: { onClose: () => void; onDone: () => vo
       </label>
       <ErrorText error={error} />
     </Dialog>
+  );
+}
+
+interface McpClient {
+  client_id: string; name: string; client_uri: string | null; redirect_uris: string[]; verified_by_url: boolean;
+  created_at: string; users: number; last_used_at: string | null;
+}
+
+/** Apps that sign users in to the MCP server with OAuth: revoking one signs all its users out. */
+function McpClients() {
+  const toast = useToast();
+  const { data, error, reload } = useLoad(() => api.get<McpClient[]>("/oauth/clients"), []);
+  const revoke = async (c: McpClient) => {
+    if (!confirm(`Revoke ${c.name}? Everyone it signed in is signed out; it must register again.`)) return;
+    try {
+      await api.del(`/oauth/clients?client_id=${encodeURIComponent(c.client_id)}`);
+      reload();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
+  };
+  return (
+    <section className="panel" style={{ marginTop: 16, overflowX: "auto" }}>
+      <div className="panel-head"><h2>MCP apps</h2></div>
+      <div className="panel-body stack">
+        <p className="muted small-text">
+          Apps registered for the standard MCP sign-in flow. Registrations nobody connected are forgotten after a day.
+        </p>
+        <ErrorText error={error} />
+        {data && !data.length && <span className="small-text muted">None.</span>}
+        {!!data?.length && (
+          <table>
+            <thead><tr><th>App</th><th>Returns to</th><th>Users</th><th>Last used</th><th /></tr></thead>
+            <tbody>
+              {data.map((c) => (
+                <tr key={c.client_id}>
+                  <td>
+                    <strong dir="auto">{c.name}</strong>
+                    <div className="muted small-text" style={{ wordBreak: "break-all" }}>
+                      {c.verified_by_url ? c.client_id : `registered ${timeAgo(c.created_at)}`}
+                    </div>
+                  </td>
+                  <td className="small-text" style={{ wordBreak: "break-all" }}>{c.redirect_uris.join(", ")}</td>
+                  <td>{c.users}</td>
+                  <td className="muted">{c.last_used_at ? timeAgo(c.last_used_at) : "never"}</td>
+                  <td style={{ textAlign: "right" }}><button className="ghost small danger" onClick={() => revoke(c)}>Revoke</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </section>
   );
 }

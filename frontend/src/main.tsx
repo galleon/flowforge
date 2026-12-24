@@ -10,6 +10,7 @@ import { ApprovalsProvider } from "./lib/approvals";
 import { Account } from "./pages/Account";
 import { Approvals } from "./pages/Approvals";
 import { Chat } from "./pages/Chat";
+import { Connect } from "./pages/Connect";
 import { PublicChat } from "./pages/PublicChat";
 import { Login } from "./pages/Login";
 import { Models } from "./pages/Models";
@@ -29,7 +30,7 @@ function Shell() {
   const { user, ready, logout } = useAuth();
   const location = useLocation();
   if (!ready) return null;
-  if (!user) return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  if (!user) return <Navigate to="/login" state={{ from: location.pathname + location.search }} replace />;
   return (
     <ApprovalsProvider>
     <div className="shell">
@@ -69,6 +70,7 @@ function Shell() {
 const router = createBrowserRouter([
   { path: "/login", element: <Login /> },
   { path: "/c/:key", element: <PublicChat /> },
+  { path: "/connect", element: <Connect /> },
   {
     element: <Shell />,
     children: [

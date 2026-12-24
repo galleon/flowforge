@@ -1,0 +1,303 @@
+"""MCP sign-in with OAuth (#20): the standard flow, driven by the official MCP client, and its refusals."""
+import base64
+import hashlib
+import json
+import secrets
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import httpx2
+import pytest
+from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider
+from mcp.client.session import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.auth import OAuthClientMetadata
+
+from .conftest import login, reset_settings
+from .test_api import make_user
+from .test_mcp_server import GRAPH
+from .test_runs import publish, services
+
+BASE = "https://ff.test"
+MCP = f"{BASE}/api/mcp"
+CALLBACK = "http://localhost:3333/callback"
+
+
+@pytest.fixture(autouse=True)
+def public_url(monkeypatch):
+    from app.routers import chat
+
+    monkeypatch.setattr(chat, "_recent", chat.defaultdict(chat.deque))  # registrations per address
+    monkeypatch.setenv("FLOWFORGE_PUBLIC_URL", BASE)
+    reset_settings()
+    yield
+    monkeypatch.undo()
+    reset_settings()
+
+
+class Memory:
+    def __init__(self):
+        self.tokens = self.client = None
+
+    async def get_tokens(self):
+        return self.tokens
+
+    async def set_tokens(self, tokens):
+        self.tokens = tokens
+
+    async def get_client_info(self):
+        return self.client
+
+    async def set_client_info(self, info):
+        self.client = info
+
+
+def pkce():
+    verifier = secrets.token_urlsafe(48)
+    return verifier, base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+
+
+async def consent(api, user, authorize_url: str, approve=True) -> dict:
+    """What the browser does: open the authorize URL, land on /connect, the user agrees."""
+    r = await api.get(authorize_url.removeprefix(BASE))
+    assert r.status_code == 302, r.text
+    to = urlparse(r.headers["location"])
+    if f"{to.scheme}://{to.netloc}" != BASE:  # an error straight back to the app
+        return {k: v[0] for k, v in parse_qs(to.query).items()}
+    assert to.path == "/connect"
+    req = parse_qs(to.query)["request"][0]
+    details = (await api.get(f"/api/oauth/requests/{req}", headers=user)).json()
+    back = (await api.post(f"/api/oauth/requests/{req}", headers=user, json={"approve": approve})).json()["redirect"]
+    return {k: v[0] for k, v in parse_qs(urlparse(back).query).items()} | {"_details": details}
+
+
+async def code_for(api, user, client_id, verifier_challenge, redirect=CALLBACK, approve=True, **extra):
+    _, challenge = verifier_challenge
+    q = httpx.QueryParams({"response_type": "code", "client_id": client_id, "redirect_uri": redirect,
+                           "code_challenge": challenge, "code_challenge_method": "S256", "state": "st8"} | extra)
+    return await consent(api, user, f"{BASE}/oauth/authorize?{q}", approve)
+
+
+async def register(api, **body):
+    return await api.post("/oauth/register", json={"client_name": "Test client", "redirect_uris": [CALLBACK],
+                                                   "token_endpoint_auth_method": "none"} | body)
+
+
+async def exchange(api, client_id, code, verifier, redirect=CALLBACK, **extra):
+    return await api.post("/oauth/token", data={"grant_type": "authorization_code", "client_id": client_id, "code": code,
+                                                "code_verifier": verifier, "redirect_uri": redirect} | extra)
+
+
+async def test_an_mcp_client_signs_in_by_url_alone(api, engine, s3):
+    admin = await login(api)
+    (stats,) = await services(api, admin, "text-stats")
+    GRAPH["nodes"][0]["service_id"] = stats
+    wid = await publish(api, admin, GRAPH, name="counter")
+    inst = (await api.post(f"/api/workflows/{wid}/instances", headers=admin, json={
+        "name": "prod", "params": {"text": "saved default text"}})).json()
+    await api.put(f"/api/instances/{inst['id']}", headers=admin, json={"mcp_enabled": True})
+    ann = await make_user(api, admin, "ann@test.io", "editor")
+
+    # No token: the 401 says where to sign in.
+    r = await api.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert r.status_code == 401
+    assert f'resource_metadata="{BASE}/.well-known/oauth-protected-resource/api/mcp"' in r.headers["www-authenticate"]
+
+    # The official client: discovery, registration, PKCE, consent (as Ann), token, tools.
+    storage, pending = Memory(), {}
+
+    async def redirect_handler(url: str):
+        pending["result"] = await consent(api, ann, url)
+
+    async def callback_handler():
+        res = pending.pop("result")
+        assert res["_details"]["client_name"] == "Test client" and res["_details"]["user"] == "ann@test.io"
+        assert res["_details"]["redirect_host"] == "localhost" and res["iss"] == BASE
+        return AuthorizationCodeResult(code=res["code"], state=res["state"], iss=res.get("iss"))
+
+    auth = OAuthClientProvider(
+        server_url=MCP, storage=storage, redirect_handler=redirect_handler, callback_handler=callback_handler,
+        client_metadata=OAuthClientMetadata(client_name="Test client", redirect_uris=[CALLBACK],
+                                            grant_types=["authorization_code", "refresh_token"],
+                                            response_types=["code"], token_endpoint_auth_method="none"))
+    http = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=api._transport.app), base_url=BASE, auth=auth, timeout=60)
+    async with http, streamable_http_client(MCP, http_client=http) as streams:
+        async with ClientSession(streams[0], streams[1]) as session:
+            await session.initialize()
+            assert "counter__prod" in [t.name for t in (await session.list_tools()).tools]
+            res = await session.call_tool("counter__prod", {})
+            assert not res.is_error and res.structured_content["outputs"]["words"] == 3
+    run = (await api.get(f"/api/runs/{res.structured_content['run_id']}", headers=admin)).json()
+    assert run["trigger"] == "mcp" and run["created_by_email"] == "ann@test.io"
+
+    access, refresh, client_id = storage.tokens.access_token, storage.tokens.refresh_token, storage.client.client_id
+    bearer = {"Authorization": f"Bearer {access}"}
+    assert (await api.get("/api/auth/me", headers=bearer)).status_code == 401  # for the MCP server only
+    (app,) = (await api.get("/api/me/apps", headers=ann)).json()
+    assert app["client_name"] == "Test client" and app["last_used_at"]
+    assert (await api.get("/api/me/apps", headers=admin)).json() == []
+
+    # Refresh: rotated; the old refresh token used again signs the app out.
+    new = (await api.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": refresh,
+                                                 "client_id": client_id})).json()
+    assert new["refresh_token"] != refresh and new["token_type"] == "Bearer" and new["expires_in"] == 3600
+    ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    assert (await api.post("/api/mcp", json=ping, headers={"Authorization": f"Bearer {new['access_token']}"})).status_code == 200
+    again = await api.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id})
+    assert again.status_code == 400 and again.json()["error"] == "invalid_grant"
+    stopped = await api.post("/api/mcp", json=ping, headers={"Authorization": f"Bearer {new['access_token']}"})
+    assert stopped.status_code == 401 and 'error="invalid_token"' in stopped.headers["www-authenticate"]
+    assert (await api.get("/api/me/apps", headers=ann)).json() == []
+
+    # Signing in again, then disconnecting on the Account page.
+    v = pkce()
+    code = (await code_for(api, ann, client_id, v))["code"]
+    tokens = (await exchange(api, client_id, code, v[0])).json()
+    h = {"Authorization": f"Bearer {tokens['access_token']}"}
+    assert (await api.post("/api/mcp", json=ping, headers=h)).status_code == 200
+    (app,) = (await api.get("/api/me/apps", headers=ann)).json()
+    assert (await api.delete(f"/api/me/apps/{app['id']}", headers=admin)).status_code == 404  # not his
+    assert (await api.delete(f"/api/me/apps/{app['id']}", headers=ann)).status_code == 204
+    assert (await api.post("/api/mcp", json=ping, headers=h)).status_code == 401
+
+    # API tokens keep working.
+    tok = (await api.post("/api/me/tokens", headers=ann, json={"name": "cli"})).json()["token"]
+    assert (await api.post("/api/mcp", json=ping, headers={"Authorization": f"Bearer {tok}"})).status_code == 200
+
+
+async def test_metadata(api):
+    pr = (await api.get("/.well-known/oauth-protected-resource/api/mcp")).json()
+    assert pr["resource"] == MCP and pr["authorization_servers"] == [BASE]
+    assert (await api.get("/.well-known/oauth-protected-resource")).json() == pr
+    md = (await api.get("/.well-known/oauth-authorization-server")).json()
+    assert md["issuer"] == BASE and md["code_challenge_methods_supported"] == ["S256"]
+    assert md["token_endpoint"] == f"{BASE}/oauth/token" and md["client_id_metadata_document_supported"] is True
+
+
+@pytest.mark.parametrize("url", ["", "http://flowforge.example.com"])
+async def test_off_without_an_https_address(api, monkeypatch, url):
+    monkeypatch.setenv("FLOWFORGE_PUBLIC_URL", url)
+    reset_settings()
+    assert (await api.get("/.well-known/oauth-authorization-server")).status_code == 404
+    assert (await register(api)).status_code == 404
+    r = await api.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert r.status_code == 401 and r.headers["www-authenticate"] == "Bearer"
+    # On this computer, no public address is needed.
+    local = await api.get("/.well-known/oauth-authorization-server", headers={"host": "localhost:3000"})
+    assert local.status_code == 200 if not url else local.status_code == 404
+    if not url:
+        assert local.json()["issuer"] == "http://localhost:3000"
+
+
+async def test_what_is_refused(api):
+    admin = await login(api)
+    bad = await register(api, redirect_uris=["http://evil.example/cb"])
+    assert bad.status_code == 400 and bad.json()["error"] == "invalid_redirect_uri"
+    assert (await register(api, redirect_uris=["javascript:alert(1)"])).status_code == 400
+    assert (await register(api, token_endpoint_auth_method="private_key_jwt")).status_code == 400
+    cid = (await register(api)).json()["client_id"]
+    v = pkce()
+
+    page = await api.get("/oauth/authorize", params={"client_id": cid, "redirect_uri": "https://evil.example/cb",
+                                                     "response_type": "code", "code_challenge": v[1],
+                                                     "code_challenge_method": "S256"})
+    assert page.status_code == 400 and "not one the app registered" in page.text  # never sent there
+    assert (await api.get("/oauth/authorize", params={"client_id": "nobody"})).status_code == 400
+    no_pkce = await code_for(api, admin, cid, v, code_challenge_method="plain")
+    assert no_pkce["error"] == "invalid_request" and no_pkce["state"] == "st8"
+    elsewhere = await code_for(api, admin, cid, v, resource="https://other.example/mcp")
+    assert elsewhere["error"] == "invalid_target"
+
+    # A native app may come back on any loopback port.
+    assert "code" in await code_for(api, admin, cid, v, redirect="http://localhost:49152/callback")
+
+    code = (await code_for(api, admin, cid, v))["code"]
+    wrong = await exchange(api, cid, code, pkce()[0])
+    assert wrong.status_code == 400 and wrong.json()["error"] == "invalid_grant"
+    reused = await exchange(api, cid, code, v[0])  # the failed attempt used it up
+    assert reused.json()["error"] == "invalid_grant"
+    code = (await code_for(api, admin, cid, v))["code"]
+    other = (await register(api, client_name="Other")).json()["client_id"]
+    assert (await exchange(api, other, code, v[0])).json()["error"] == "invalid_grant"  # not its code
+    code = (await code_for(api, admin, cid, v))["code"]
+    assert (await exchange(api, cid, code, v[0], redirect="http://localhost:1/x")).json()["error"] == "invalid_grant"
+    code = (await code_for(api, admin, cid, v))["code"]
+    assert (await exchange(api, cid, code, v[0], resource="https://other.example/mcp")).json()["error"] == "invalid_target"
+    assert (await api.post("/oauth/token", data={"grant_type": "password", "client_id": cid})).json()["error"] == \
+        "unsupported_grant_type"
+    expired = await api.get("/api/oauth/requests/not-a-request", headers=admin)
+    assert expired.status_code == 404
+
+
+async def test_registrations_are_limited(api, monkeypatch):
+    from app.routers import oauth as routes
+
+    monkeypatch.setattr(routes, "REGISTRATIONS", (2, 3600))
+    assert [(await register(api)).status_code for _ in range(3)] == [201, 201, 429]
+
+
+async def test_saying_no(api):
+    admin = await login(api)
+    cid = (await register(api)).json()["client_id"]
+    out = await code_for(api, admin, cid, pkce(), approve=False)
+    assert out["error"] == "access_denied" and out["state"] == "st8" and "code" not in out
+
+
+async def test_a_confidential_client_and_revocation(api):
+    admin = await login(api)
+    reg = (await register(api, token_endpoint_auth_method="client_secret_basic")).json()
+    cid, secret = reg["client_id"], reg["client_secret"]
+    v = pkce()
+    code = (await code_for(api, admin, cid, v))["code"]
+    assert (await exchange(api, cid, code, v[0])).status_code == 401  # no secret
+    code = (await code_for(api, admin, cid, v))["code"]
+    basic = {"Authorization": "Basic " + base64.b64encode(f"{cid}:{secret}".encode()).decode()}
+    r = await api.post("/oauth/token", headers=basic, data={"grant_type": "authorization_code", "code": code,
+                                                            "code_verifier": v[0], "redirect_uri": CALLBACK})
+    assert r.status_code == 200, r.text
+    tokens = r.json()
+    h = {"Authorization": f"Bearer {tokens['access_token']}"}
+    ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    assert (await api.post("/api/mcp", json=ping, headers=h)).status_code == 200
+    assert (await api.post("/oauth/revoke", headers=basic, data={"token": tokens["access_token"]})).status_code == 200
+    assert (await api.post("/api/mcp", json=ping, headers=h)).status_code == 401
+    refresh = await api.post("/oauth/token", headers=basic, data={"grant_type": "refresh_token",
+                                                                  "refresh_token": tokens["refresh_token"]})
+    assert refresh.json()["error"] == "invalid_grant"
+
+
+async def test_a_client_known_by_its_metadata_document(api, monkeypatch):
+    from app import oauth
+
+    admin = await login(api)
+    cid = "https://app.example/oauth/client.json"
+    doc = {"client_id": cid, "client_name": "Example App", "redirect_uris": ["https://app.example/callback"],
+           "token_endpoint_auth_method": "none"}
+
+    def serve(request):
+        if request.url.path == "/oauth/client.json":
+            return httpx.Response(200, json=doc)
+        return httpx.Response(200, json=doc | {"client_id": "https://app.example/other.json"})
+
+    monkeypatch.setitem(oauth.METADATA_MOUNTS, "https://app.example/", httpx.MockTransport(serve))
+    v = pkce()
+    got = await code_for(api, admin, cid, v, redirect="https://app.example/callback")
+    assert got["_details"]["client_name"] == "Example App" and got["_details"]["verified_by_url"] is True
+    tokens = (await exchange(api, cid, got["code"], v[0], redirect="https://app.example/callback")).json()
+    assert tokens["access_token"]
+
+    lying = await api.get("/oauth/authorize", params={"client_id": "https://app.example/lie.json"})
+    assert lying.status_code == 400 and "names another client_id" in lying.text
+    local = await api.get("/oauth/authorize", params={"client_id": "https://127.0.0.1/client.json"})
+    assert local.status_code == 400 and "not a public address" in local.text
+
+    # The admin sees it, with its user, and can revoke it.
+    (c,) = [c for c in (await api.get("/api/oauth/clients", headers=admin)).json() if c["client_id"] == cid]
+    assert c["name"] == "Example App" and c["users"] == 1 and c["verified_by_url"]
+    viewer = await make_user(api, admin, "viv@test.io", "viewer")
+    assert (await api.get("/api/oauth/clients", headers=viewer)).status_code == 403
+    assert (await api.delete("/api/oauth/clients", headers=admin, params={"client_id": cid})).status_code == 204
+    r = await api.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                       headers={"Authorization": f"Bearer {tokens['access_token']}"})
+    assert r.status_code == 401
+    assert json.dumps((await api.get("/api/oauth/clients", headers=admin)).json()).find(cid) == -1

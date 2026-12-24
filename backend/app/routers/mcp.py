@@ -6,8 +6,9 @@ that instance (parameters merged over the saved ones, as a webhook does) and wai
 `get_run` gives its state later. Files are passed inline (`content_base64`) or as references to
 files already in Flowforge.
 
-Sign-in: `Authorization: Bearer <token>`, a personal API token (Account page) or a sign-in token.
-The tools run as that user, who must be an editor or an admin (viewers see no tools).
+Sign-in: `Authorization: Bearer <token>`: a personal API token (Account page), a sign-in token, or
+an access token from the standard MCP sign-in flow (OAuth, app/oauth.py). Without one, the 401 says
+where to sign in. The tools run as that user, who must be an editor or an admin (viewers see no tools).
 """
 from __future__ import annotations
 
@@ -23,14 +24,15 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import access
+from .. import access, oauth
 from .. import db as dbm
 from ..db import get_db
-from ..deps import ROLE_RANK, current_user
+from ..deps import ROLE_RANK, bearer, current_user
 from ..models import Approval, Instance, Role, Run, RunStatus, TERMINAL_RUN, User, WorkflowVersion
 from ..storage import StorageError, get_storage, safe_filename
 from .runs import launch, run_out
@@ -327,8 +329,37 @@ def _base_url(request: Request) -> str:
     return f"{proto}://{host}"
 
 
+async def mcp_user(request: Request, creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+                   db: AsyncSession = Depends(get_db)) -> User:
+    """API and sign-in tokens as everywhere; OAuth access tokens here only, for this resource."""
+    base = oauth.issuer(request)
+
+    def unauthorized(error: str | None):
+        challenge = "Bearer"
+        params = [f'error="{error}"'] if error else []
+        if base:
+            params += [f'resource_metadata="{oauth.resource_metadata_url(base)}"', f'scope="{oauth.SCOPE}"']
+        if params:
+            challenge += " " + ", ".join(params)
+        return HTTPException(401, "not authenticated", headers={"WWW-Authenticate": challenge})
+
+    if creds is None:
+        raise unauthorized(None)
+    if oauth.is_mcp_token(creds.credentials):
+        user = await oauth.user_for(db, creds.credentials, oauth.resource(base)) if base else None
+        if user is None:
+            raise unauthorized("invalid_token")
+        return user
+    try:
+        return await current_user(creds, db)
+    except HTTPException as e:
+        if e.status_code == 401:
+            raise unauthorized("invalid_token") from e
+        raise
+
+
 @router.post("/mcp")
-async def mcp_post(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+async def mcp_post(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(mcp_user)):
     try:
         body = await request.json()
     except ValueError:
