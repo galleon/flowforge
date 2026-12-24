@@ -59,20 +59,33 @@ def new_secret(prefix: str) -> str:
     return prefix + secrets.token_urlsafe(32)
 
 
-def _request_base(request: Request) -> str:
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
-    return f"{proto}://{host}"
+async def issuer(request: Request) -> str | None:
+    """Flowforge's public address, the OAuth issuer; None when OAuth is not offered.
 
+    FLOWFORGE_PUBLIC_URL (https, or http on localhost). Without it, only someone on this computer
+    or its private network opening Flowforge as localhost: forwarded headers count only from a
+    trusted proxy (FLOWFORGE_FORWARDED_FROM), and the caller's address decides, not its Host."""
+    from .routers.chat import _client, _trusted_peers
 
-def issuer(request: Request) -> str | None:
-    """Flowforge's public address, the OAuth issuer; None when OAuth is not offered."""
     configured = get_settings().public_url.strip().rstrip("/")
-    base = configured or _request_base(request)
-    u = urlparse(base)
-    if u.scheme == "https" or (u.scheme == "http" and u.hostname in LOCAL_HOSTS):
-        return base if configured or u.hostname in LOCAL_HOSTS else None
-    return None
+    if configured:
+        u = urlparse(configured)
+        return configured if u.scheme == "https" or (u.scheme == "http" and u.hostname in LOCAL_HOSTS) else None
+    peer = request.client.host if request.client else ""
+    try:
+        trusted = any(ipaddress.ip_address(peer) in n for n in await _trusted_peers())
+    except ValueError:
+        trusted = False
+    proto = (request.headers.get("x-forwarded-proto") if trusted else None) or request.url.scheme
+    host = (request.headers.get("x-forwarded-host") if trusted else None) or request.headers.get("host") or request.url.netloc
+    base = f"{proto}://{host}"
+    if proto != "http" or urlparse(base).hostname not in LOCAL_HOSTS:
+        return None
+    try:
+        caller = ipaddress.ip_address(await _client(request))
+    except ValueError:
+        return None
+    return base if caller.is_loopback or caller.is_private else None
 
 
 def resource(base: str) -> str:
@@ -199,7 +212,7 @@ async def fetch_client_metadata(client_id: str) -> dict:
         import anyio.to_thread
         await anyio.to_thread.run_sync(_public_address, u.hostname, u.port or 443)
     try:
-        async with httpx.AsyncClient(transport=mount, timeout=5, follow_redirects=False) as http:
+        async with httpx.AsyncClient(transport=mount, timeout=5, follow_redirects=False, trust_env=False) as http:
             async with http.stream("GET", client_id, headers={"Accept": "application/json"}) as r:
                 if mount is None:  # the address actually reached (the name may have changed since)
                     stream = r.extensions.get("network_stream")

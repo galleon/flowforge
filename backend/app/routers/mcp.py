@@ -332,7 +332,7 @@ def _base_url(request: Request) -> str:
 async def mcp_user(request: Request, creds: HTTPAuthorizationCredentials | None = Depends(bearer),
                    db: AsyncSession = Depends(get_db)) -> User:
     """API and sign-in tokens as everywhere; OAuth access tokens here only, for this resource."""
-    base = oauth.issuer(request)
+    base = await oauth.issuer(request)
 
     def unauthorized(error: str | None):
         challenge = "Bearer"

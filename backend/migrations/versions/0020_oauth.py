@@ -24,13 +24,14 @@ def upgrade() -> None:
         sa.Column("auth_method", sa.String(40), nullable=False),
         sa.Column("from_metadata", sa.Boolean(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("connected_at", sa.DateTime(timezone=True)),
     )
     op.create_table(
         "oauth_codes",
         sa.Column("code_hash", sa.String(64), primary_key=True),
         sa.Column("client_id", sa.String(500), sa.ForeignKey("oauth_clients.id", ondelete="CASCADE"), nullable=False),
         sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("redirect_uri", sa.Text(), nullable=False),
+        sa.Column("redirect_uri", sa.Text()),
         sa.Column("code_challenge", sa.String(128), nullable=False),
         sa.Column("resource", sa.String(500), nullable=False),
         sa.Column("scope", sa.String(200), nullable=False),
