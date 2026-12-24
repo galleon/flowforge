@@ -485,9 +485,8 @@ are yours. Before you open one:
 - Gate the tools that write (returns, payments...) with *Tool approval*, and let the workflow
   check who it talks to (the customer-service demo asks for the order number and its e-mail).
 - Limits per API process: 20 messages per 10 minutes in a conversation, 30 new conversations per
-  hour from one address, one message at a time. The address is the one the `ui` container's
-  nginx adds to `X-Forwarded-For`: if another proxy sits in front, have it pass the client's
-  address on, or all visitors count as one.
+  hour from one address, one message at a time. The UI forwards one client address for visitor and microphone limits.
+  Restrict direct API access to trusted callers and configure the TLS proxy as described below.
 - The widget loads `/widget.js` and the page `/c/<key>` from Flowforge into the website, so the
   site's visitors must reach Flowforge's web address (HTTPS in production).
 - *Change link* stops the old page and widget at once; turning chat off closes everything.
@@ -522,6 +521,12 @@ To close a port, delete its `ports:` lines in `docker-compose.yml`, or bind it t
 interface (`"127.0.0.1:8233:8233"`) and reach it through an SSH tunnel.
 
 ### 7.3 HTTPS
+
+Set `FLOWFORGE_TRUSTED_PROXY` in `.env` to the immediate proxy address as seen by the UI
+container (default `127.0.0.1`). Check the nginx access log before enabling it. For a host proxy
+this may be the Docker gateway. Only trust an address dedicated to that proxy. Recreate the UI
+after changes. nginx takes the rightmost `X-Forwarded-For` entry from that peer and ignores
+forwarded addresses from other peers. The proxy must supply the actual client address.
 
 Put a reverse proxy with TLS in front of port 3000. With Caddy, for example:
 
