@@ -317,3 +317,22 @@ async def test_one_client_cannot_hold_every_upload(api, engine, monkeypatch):
     slow = await conversation(h)
     assert (await record(slow, h, stalled(asyncio.Event()))).status_code == 408
     assert (await record(slow, h)).status_code == 429
+
+
+def test_only_the_ui_may_tell_the_visitor_address(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.routers import chat as chat_router
+    from .conftest import reset_settings
+
+    def client(peer, fwd=None):
+        headers = {"x-forwarded-for": fwd} if fwd else {}
+        return chat_router._client(SimpleNamespace(client=SimpleNamespace(host=peer), headers=headers))
+
+    monkeypatch.setenv("FLOWFORGE_FORWARDED_FROM", "172.18.0.0/16, localhost, not-running-yet")
+    reset_settings()
+    monkeypatch.setattr(chat_router, "_trusted", (0.0, []))
+    assert client("172.18.0.5", "192.0.2.99, 198.51.100.7") == "198.51.100.7"  # the UI's last entry
+    assert client("127.0.0.1", "198.51.100.8") == "198.51.100.8"  # a name, resolved
+    assert client("203.0.113.4", "198.51.100.7") == "203.0.113.4"  # a direct caller cannot choose
+    assert client("203.0.113.4") == "203.0.113.4"

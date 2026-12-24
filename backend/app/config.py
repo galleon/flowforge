@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     inline_value_kb: float = 64
 
     stt_url: str = "http://whisper:8000"
+    # Callers whose X-Forwarded-For the API believes: host names (looked up again every 30 s),
+    # addresses or networks, comma-separated. Others are known by their own address.
+    forwarded_from: str = "ui"
     tts_url: str = "http://kokoro:8880"
 
     # Files people attach in a chat (assistants whose workflow declares `attachments`): largest file,

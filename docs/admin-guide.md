@@ -203,6 +203,7 @@ Compose they both read `.env`.
 | `FLOWFORGE_TEMPORAL_NAMESPACE` | `default` | Temporal namespace. |
 | `FLOWFORGE_TEMPORAL_TASK_QUEUE` | `flowforge` | Temporal task queue shared by `api` and `worker`. Give each Flowforge installation its own queue if several use one Temporal cluster. |
 | `FLOWFORGE_MODEL_CHECK_INTERVAL_S` | `60` | How often the API checks the declared models, in seconds. |
+| `FLOWFORGE_FORWARDED_FROM` | `ui` | Callers whose `X-Forwarded-For` the API believes for visitor limits: host names, addresses or networks, comma-separated. Keep the default unless another trusted proxy calls the API directly. |
 | `FLOWFORGE_PUBLIC_URL` | empty | Where people open Flowforge (`https://flowforge.example.com`): links in approval notifications. Read by the worker. |
 | `FLOWFORGE_INTERNAL_API_URL` | `http://api:8000` | The API as service containers reach it: agent nodes call their tools back there. |
 | `FLOWFORGE_AGENT_TOOLS_TTL_S` | `3600` | How long an agent node may call its tools (lifetime of its tool token), in seconds. |
@@ -326,8 +327,9 @@ curl -s http://localhost:3000/api/users -H "Authorization: Bearer $TOKEN" -H 'co
 ```
 
 `PATCH /api/users/{id}` changes `role`, `is_active`, `full_name` or `password`;
-`DELETE /api/users/{id}` deletes. The full API is described at `http://<server>:8000/docs`, as
-long as port 8000 is open (in production, reach it through an SSH tunnel: see 7.2).
+`DELETE /api/users/{id}` deletes. The full API is described at `http://localhost:8000/docs` on
+the server: the compose file publishes port 8000 on the loopback interface only (from elsewhere,
+use an SSH tunnel: see 7.2). Everyone else goes through the UI on port 3000, which serves `/api/`.
 
 ### 5.4 Command line: rescue and scripting
 
@@ -486,7 +488,8 @@ are yours. Before you open one:
   check who it talks to (the customer-service demo asks for the order number and its e-mail).
 - Limits per API process: 20 messages per 10 minutes in a conversation, 30 new conversations per
   hour from one address, one message at a time. The UI forwards one client address for visitor and microphone limits.
-  Restrict direct API access to trusted callers and configure the TLS proxy as described below.
+  The API believes that address only from the `ui` container (`FLOWFORGE_FORWARDED_FROM`); a direct
+  caller is known by its own address and cannot choose one. Configure the TLS proxy as described below.
 - The widget loads `/widget.js` and the page `/c/<key>` from Flowforge into the website, so the
   site's visitors must reach Flowforge's web address (HTTPS in production).
 - *Change link* stops the old page and widget at once; turning chat off closes everything.
@@ -524,7 +527,19 @@ interface (`"127.0.0.1:8233:8233"`) and reach it through an SSH tunnel.
 
 Set `FLOWFORGE_TRUSTED_PROXY` in `.env` to the immediate proxy address as seen by the UI
 container (default `127.0.0.1`). Check the nginx access log before enabling it. For a host proxy
-this may be the Docker gateway. Only trust an address dedicated to that proxy. Recreate the UI
+this may be the Docker gateway. Only trust an address dedicated to that proxy. Every connection
+the host itself makes to port 3000 (`localhost:3000`, other local processes) also arrives from the
+gateway, so when you trust it, publish the UI on the loopback interface only, in a
+`docker-compose.override.yml` (see 7.4); `!override` replaces the port list instead of adding to it:
+
+```yaml
+services:
+  ui:
+    ports: !override
+      - "127.0.0.1:3000:80"
+```
+
+The TLS proxy is then the only way in from outside. Recreate the UI
 after changes. nginx takes the rightmost `X-Forwarded-For` entry from that peer and ignores
 forwarded addresses from other peers. The proxy must supply the actual client address.
 

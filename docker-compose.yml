@@ -73,7 +73,7 @@ services:
     extra_hosts: &host-gateway
       - "host.docker.internal:host-gateway"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"  # on the server only: visitors come through the UI (port 3000)
     depends_on:
       postgres:
         condition: service_healthy
