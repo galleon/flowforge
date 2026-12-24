@@ -77,8 +77,9 @@ export function Chat() {
     const c = await ensure();
     if (version !== route.current) return;
     const updated = await api.post<Conversation>(`/conversations/${c.id}/messages`, { content: text, attachments });
-    if (version !== route.current) return;
+    // The message is in: never reuse this conversation for a new chat, even if the user moved on.
     started.current = null;
+    if (version !== route.current) return;
     if (c.id !== id) navigate(`/chat/${c.id}`, { replace: !id });
     setConv(updated);
     loadHistory();
