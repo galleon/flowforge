@@ -13,7 +13,8 @@ import { Icon } from "../components/ui";
  */
 export function PublicChat() {
   const [assistant, setAssistant] = useState<Assistant>();
-  const [mode, setMode] = useChatMode(assistant);
+  const mode = useChatMode(assistant);
+  const setMode = mode.select;
   const { key = "" } = useParams();
   const [search] = useSearchParams();
   const embed = search.get("embed") === "1";
@@ -103,7 +104,7 @@ export function PublicChat() {
   if (!assistant) return <div className="public-chat" />;
   return (
     <div className={`public-chat${embed ? " embed" : ""}`}>
-      <ChatView mode={[mode, setMode]} visitor={{ key, token: saved?.token }}
+      <ChatView mode={mode} visitor={{ key, token: saved?.token }}
         key={saved?.id ?? "new"}
         assistant={assistant}
         conversation={live}
@@ -115,14 +116,14 @@ export function PublicChat() {
         files={files}
         autoFocus={!embed}
         header={
-          <div className="chat-head">
+          <>
             <strong className="ellipsis">{assistant.title}</strong>
             <span className="spacer" />
             {live && live.messages.length > 0 && (
               <button className="ghost small" onClick={forget} title="Start a new conversation">New conversation</button>
             )}
             {embed && <button className="ghost icon" aria-label="Close" onClick={close}><Icon name="x" /></button>}
-          </div>
+          </>
         }
       />
     </div>

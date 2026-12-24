@@ -1,16 +1,17 @@
 # Speaking assistants
 
-See [Phase 2 voice input](#phase-2-voice-input) for microphone setup. Phase 1 adds spoken output to typed chat. Text remains the default for workflows without a published chat experience. The user can choose
-**Audio** for automatic playback of new completed replies or **Avatar** for the same
-audio with a browser-rendered face. Changing modes preserves history. The latest
-completed turn can be replayed manually. Stop affects local playback and the browser
-request only. An upstream batch computation may finish after Stop.
+See [Phase 2 voice input](#phase-2-voice-input) for microphone setup. Phase 1 adds spoken output to typed chat. Text remains the default for workflows without a published chat experience. For those older assistants, open **Chat options** (•••) to choose audio, avatar or voice when available.
+
+Published workflows use the configured mode automatically. The speaker icon in the header mutes
+future replies and interrupts current playback. Unmuting applies to the next reply. While speaking,
+the animated bars double as **Stop speaking**. Stopping reveals the full transcript and leaves
+future replies audible. It cancels the browser request. An upstream computation may still finish.
 
 ## Workflow chat experience
 
 For an assistant with a string `message` parameter and a `reply` output, deselect any node in
 the workflow editor. Open **Chat experience** and enable **Publish chat settings**. Choose
-the permitted modes, starting mode, visitor switching, captions, voice, speed and framing.
+the permitted modes, starting mode, captions, voice, speed and framing.
 Use **Preview avatar** to check framing. Avatar runs in the browser and does not request microphone access. Selecting Voice enables
 push-to-talk and sends on release. Other modes offer editable dictation only if you enable
 the microphone. A cutoff always becomes a draft.
@@ -20,7 +21,7 @@ the named services, and use **Test services** before turning on chat. This check
 health without sending conversation content. Use **Open in Chat** for an end-to-end preview.
 The instance may start in another mode allowed by that version. A stale override is
 ignored when it is outside the published choices. Launching the visitor page and embedded
-widget uses the same policy. Reload open tabs after a deployment change.
+widget uses the same policy. Reload open tabs after a deployment change. The graph still accepts the legacy `allow_switch` field for compatibility. The chat UI ignores it.
 
 For example, the following optional top-level workflow graph field starts the local
 avatar without a microphone. Both presets use the same character. Portrait frames the
@@ -31,7 +32,7 @@ head and relaxed includes the upper body.
   "chat_experience": {
     "modes": ["Text", "Audio", "Avatar"],
     "default_mode": "Avatar",
-    "allow_switch": true,
+    "allow_switch": false,
     "captions": "synchronized",
     "voice": "af_heart",
     "speed": 1,
@@ -70,10 +71,8 @@ at the reverse proxy. The API sets `X-Accel-Buffering: no` for nginx. A whole re
 uses one quota entry and one synthesis slot. The combined audio limit remains 8 MiB.
 
 The browser decodes one phrase ahead. In synchronized mode the visible reply grows with
-each phrase's playback. The avatar uses the same audio clock. **Show full reply** reveals
-all text without stopping sound. **Stop**, playback errors and a broken stream restore the
-complete transcript. **Replay** leaves the transcript visible. If autoplay is blocked, click
-Replay. Choose **Immediately** for full text on arrival. The API and history always retain
+each phrase's playback. The avatar uses the same audio clock. Interruption and playback errors restore
+the complete transcript. Choose **Immediately** for full text on arrival. The API and history always retain
 the full reply. Caption timing is by phrase, not word or phoneme.
 
 To inspect the latest playback in browser developer tools, run
@@ -143,7 +142,7 @@ The default batch response is private, no-store audio/mpeg. An inaccessible conv
 assistant or ineligible message returns 404 after authentication. Oversize replies
 return 413. Quota or concurrency exhaustion returns 429. Provider failures return 503.
 The router allows 20 requests per conversation per ten minutes and four concurrent
-syntheses per API process. Replay consumes quota. Enforce aggregate limits at ingress
+syntheses per API process. Enforce aggregate limits at ingress
 for multiple replicas. Text is capped at 3,000 characters, MP3 at 8 MiB, HTTP inactivity
 at 45 seconds and inference at 60 seconds. No truncation of business confirmations.
 
@@ -164,7 +163,7 @@ Update voice validation and the instance form together for a different voice cat
 
 The shared SpeechPanel follows existing ChatView updates. It speaks only a previously
 observed pending message settling successfully and deduplicates IDs across SSE snapshots.
-History restored already complete stays silent. Replay explicitly requests synthesis.
+History restored already complete stays silent.
 Player aborts outstanding fetches and checks cancellation after decoding. In Avatar mode, HeadAudio classifies decoded speech samples
 slightly ahead of playback. The renderer blends adjacent predictions for 14 mouth
 shapes using the audio output clock. This is an estimate of speech sounds. It cannot
@@ -175,8 +174,8 @@ the Oculus speech shapes and TalkingHead rig. No custom asset registration or re
 
 ## Troubleshooting
 
-- Missing selector — save on the correct instance and reload. Check the assistant response.
-- Silent playback — try Replay after a user gesture, check browser sound permissions,
+- Unexpected mode — check the published workflow and instance override, then reload.
+- Silent playback — check the speaker icon, browser sound permissions,
   probe the service and inspect the speech HTTP status. Slow CPU synthesis can time out.
 - Missing face — allow WebGL and check /mpfb.glb. The first Avatar selection fetches
   about 35 MiB plus the lazy renderer chunk. Use Audio or Text on constrained devices.
@@ -202,7 +201,7 @@ pytest -q tests/test_speech.py tests/test_speaking_demo.py tests/test_chat.py
 The browser smoke test uses the demo chat graph, a scripted model and a harmless gated
 tool in a temporary database. It forwards requests to FastAPI and supplies repeated
 snapshots in place of a permanently open SSE response. It exercises Temporal, waiting,
-approval, real synthesis, WebGL, playback, stop, replay and transcript preservation.
+approval, real synthesis, WebGL, playback, stop, mute and transcript preservation.
 Playwright is optional. Regular CI uses mocks and skips the external tests.
 
 ## License inventory
@@ -264,7 +263,7 @@ input and stop whisper. Audio output and typed chat can remain enabled.
   the button twice. Check the detected language and edit the draft before sending it.
   Clear the current draft or attachments before recording another message.
 - **Voice** uses push-to-talk without requiring the keyboard. Finishing a recording sends
-  the recognized text immediately as a normal chat message. Choose another mode for review
+  the recognized text immediately as a normal chat message. Configure dictation for review
   before sending, especially for amounts, identifiers and business requests. **Show text**
   reveals the transcript and composer. At the 30-second cutoff a recording becomes a draft.
 - Pressing the microphone stops current playback or its pending browser request. It never
@@ -342,7 +341,7 @@ pytest -q tests/test_chat_experience.py tests/test_voice.py tests/test_speaking_
 
 Set TEST_CHAT_UI and TEST_KOKORO_URL as described above. This tests browser recording,
 real local recognition, editing before submission, an approval pause, interrupting a
-spoken response, cancel, replay and direct Voice submission without writing to Odoo.
+spoken response, cancel, mute and direct Voice submission without writing to Odoo.
 
 ### Microphone language
 

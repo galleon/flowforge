@@ -205,7 +205,7 @@ export class Player {
     } catch {
       if (!signal.aborted) {
         this.stop();
-        status("Audio unavailable. Read the reply or try Replay.");
+        status("Audio unavailable. Check your browser sound permissions.");
       }
     }
   }

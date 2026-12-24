@@ -1,5 +1,5 @@
 import type { Transcribe } from "./voice";
-import { SpeechPanel, type Caption, type SpeechMode } from "./SpeechPanel";
+import { SpeechPanel, type Caption, type useChatMode } from "./SpeechPanel";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { readEvents, type ArtifactRef, type Assistant, type ChatMessage, type Conversation } from "../api";
@@ -75,7 +75,7 @@ export function fileTypeOk(file: { name: string; type: string }, allowed: string
 }
 
 interface Props {
-  mode: [SpeechMode, (mode: SpeechMode) => void];
+  mode: ReturnType<typeof useChatMode>;
   visitor?: { key: string; token?: string };
   assistant: Assistant;
   conversation: Conversation | null;
@@ -111,8 +111,8 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
   const messages = conversation?.messages ?? [];
   const pending = messages.some((m) => m.status === "pending");
   const last = messages[messages.length - 1];
-  const voiceMode = mode[0] === "Voice" && assistant.multimodal?.microphone && assistant.multimodal.enabled;
-  const voiceOnly = voiceMode && !showText && !draft && !attached.length && !error && last?.status !== "failed";
+  const voiceMode = mode.selected === "Voice" && assistant.multimodal?.microphone && assistant.multimodal.enabled;
+  const voiceOnly = voiceMode && !mode.muted && !showText && !draft && !attached.length && !error && last?.status !== "failed";
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -179,9 +179,8 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
       onDragLeave={canAttach ? (e) => { if (e.currentTarget === e.target) setDragging(false); } : undefined}
       onDrop={canAttach ? (e) => { e.preventDefault(); setDragging(false); attach(e.dataTransfer.files); } : undefined}>
       <div>
-        {header}
-        {assistant.multimodal && (assistant.multimodal.enabled || assistant.multimodal.microphone) &&
-          <SpeechPanel mode={mode} setCaption={setCaption} showText={showText} setShowText={setShowText} visitor={visitor} conversation={conversation} settings={assistant.multimodal}
+        {assistant.multimodal && (assistant.multimodal.enabled || assistant.multimodal.microphone) ?
+          <SpeechPanel header={header} mode={mode} setCaption={setCaption} showText={showText} setShowText={setShowText} visitor={visitor} conversation={conversation} settings={assistant.multimodal}
             voice={{
               slot: voiceOnly ? null : micSlot, hasDraft: !!draft,
               transcribe, onBusy: setRecording, blocked: pending || sending || !!draft || !!attached.length,
@@ -190,7 +189,7 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
                 if (direct) void send(text).then((ok) => { if (!ok) setDraft(text); });
                 else { setDraft(text); if (voiceMode) setShowText(true); box.current?.focus(); }
               },
-            }} />}
+            }} /> : <div className="chat-head">{header}</div>}
       </div>
       <div className="chat-scroll" hidden={!!voiceOnly} ref={scroller} aria-live="polite">
         <div className="chat-messages">
@@ -199,8 +198,7 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
           )}
           {messages.map(m => caption?.id === m.id && m === last && m.status === "done" ? (
             <div className="chat-msg assistant" key={m.id}>
-              <div className="chat-bubble" dir="auto">{caption.text || "Preparing audio…"}</div>
-              <button type="button" className="small" onClick={() => setCaption(null)}>Show full reply</button>
+              <div className="chat-bubble" dir="auto">{caption.text || "…"}</div>
             </div>
           ) : <Message key={m.id} m={m} detailed={detailed} runLinks={runLinks} link={files?.link} />)}
           {!messages.length && !assistant.welcome && (

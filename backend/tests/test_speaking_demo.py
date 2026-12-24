@@ -92,40 +92,40 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
             await expect(page.locator("textarea")).not_to_have_value("", timeout=50000)
             assert "return" in (await page.locator("textarea").input_value()).lower()
             assert (await read())["messages"] == []
-        await expect(page.locator("select")).to_have_value("Avatar")
+        await expect(page.locator(".chat-head button[aria-label='Mute replies']")).to_be_visible()
         await expect(page.locator("canvas")).to_be_visible(timeout=20000)
-        await expect(page.get_by_text("Loading avatar…")).to_have_count(0, timeout=30000)
+        await expect(page.locator('[aria-busy="true"]')).to_have_count(0, timeout=30000)
         await page.locator("textarea").fill("Please return the damaged gripper on S00001.")
         await page.locator("textarea").press("Enter")
-        await expect(page.get_by_text("Waiting for approval", exact=True).first).to_be_visible(timeout=30000)
+        await expect(page.locator(".chat-progress.waiting")).to_be_visible(timeout=30000)
         if wav:
             await expect(mic).to_be_disabled()
         assert not requests
         approval = (await api.get("/api/approvals", headers=h)).json()[0]
         await api.post(f"/api/approvals/{approval['id']}/decision", headers=h, json={"approve": True})
         assert (await answered(read, 2))["messages"][-1]["content"] == reply
-        speaking = page.get_by_text("Speaking", exact=True)
+        speaking = page.get_by_role("button", name="Stop speaking")
         await expect(speaking).to_be_visible(timeout=60000)
         await expect(page.get_by_text(first, exact=True)).to_be_visible()
         await expect(page.get_by_text(reply, exact=True)).to_have_count(0)
-        await page.get_by_text("Show full reply", exact=True).click()
-        await expect(page.get_by_text(reply)).to_be_visible()
+        await expect(page.get_by_text("Show full reply", exact=True)).to_have_count(0)
         if wav:
             await mic.click()
             await expect(speaking).to_have_count(0)
             await page.get_by_text("Cancel", exact=True).click()
         else:
-            await page.get_by_text("Stop", exact=True).click()
+            await speaking.click()
+        await expect(speaking).to_have_count(0)
+        await expect(page.get_by_text(reply)).to_be_visible()
+        await page.get_by_role("button", name="Mute replies", exact=True).click()
+        await expect(page.locator("canvas")).to_be_visible()
+        await page.get_by_role("button", name="Unmute replies").click()
         await asyncio.sleep(2.5)
         assert len(requests) == 1
-        await page.get_by_text("Replay", exact=True).click()
-        await expect(speaking).to_be_visible(timeout=60000)
-        await page.locator("select").select_option("Text")
-        await expect(page.locator("canvas")).to_have_count(0)
-        await expect(page.get_by_text(reply)).to_be_visible()
-        assert len(requests) == 2
         if wav:
-            await page.locator("select").select_option("Voice")
+            response = await api.put(path, headers=h, json={"chat_settings": {"default_mode": "Voice"}})
+            assert response.status_code == 200
+            await page.reload()
             fake.turns.append(([{"type": "text", "text": "Thank you for confirming."}], "end_turn"))
             await expect(page.locator("textarea")).to_be_hidden()
             # Force only the wall-clock cutoff early. The next recording must again warn
@@ -208,8 +208,9 @@ async def test_voice_navigation():
                 return stream;
             };""")
         await page.goto(os.environ["TEST_CHAT_UI"] + "/chat/a")
-        mode = page.locator("section[aria-label='Spoken replies'] select")
-        await mode.select_option("Voice", timeout=5000)
+        mode = page.locator('summary[aria-label="Chat options"]')
+        await mode.click(timeout=5000)
+        await page.get_by_role("button", name="Voice", exact=True).click()
         mic = page.get_by_role("button", name="Push to talk", exact=True)
         finish = page.get_by_role("button", name="Finish & send", exact=True)
         await mic.click()

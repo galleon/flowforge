@@ -7,18 +7,15 @@ import { claimReply, completed, fetchSegments, fetchSpeech, Player, type Visitor
 export type { SpeechMode };
 export type Caption = { id: string; text: string };
 
-export function useChatMode(assistant?: Assistant): Props["mode"] {
-  const policy = assistant?.multimodal?.experience;
-  const scope = policy ? assistant?.instance_id : undefined;
-  const [choice, setChoice] = useState<{ scope?: string; mode: SpeechMode }>();
-  const selected = choice?.scope === scope ? choice?.mode : undefined;
-  const mode = policy ? (policy.allow_switch && selected && policy.modes.includes(selected)
-    ? selected : policy.default_mode) : selected ?? "Text";
-  return [mode, value => setChoice({ scope, mode: value })];
+export function useChatMode(assistant?: Assistant) {
+  const [legacy, select] = useState<SpeechMode>("Text");
+  const [muted, setMuted] = useState(false);
+  return { selected: assistant?.multimodal?.experience?.default_mode ?? legacy, select, muted, setMuted };
 }
 
 interface Props {
-  mode: [SpeechMode, (value: SpeechMode) => void];
+  mode: ReturnType<typeof useChatMode>;
+  header?: React.ReactNode;
   conversation: Conversation | null;
   showText: boolean;
   setShowText: (show: boolean) => void;
@@ -28,10 +25,10 @@ interface Props {
   visitor?: Visitor;
 }
 
-export function SpeechPanel({ mode: [selected, select], showText, setShowText, settings, voice, conversation, visitor, setCaption }: Props) {
+export function SpeechPanel({ header, mode: { selected, select, muted, setMuted }, showText, setShowText, settings, voice, conversation, visitor, setCaption }: Props) {
   const mode = !settings.enabled ? "Text" : selected === "Avatar" && !settings.avatar ? "Audio"
     : selected === "Voice" && !settings.microphone ? "Text" : selected;
-  const [recording, setRecording] = useState(false);
+
   const [player] = useState(() => new Player());
   const [status, setStatus] = useState("");
   useEffect(() => {
@@ -48,9 +45,9 @@ export function SpeechPanel({ mode: [selected, select], showText, setShowText, s
     setStatus("");
     setCaption(null);
   };
-  const play = (id: string, automatic = false) => {
+  const play = (id: string) => {
     if (!conversation) return;
-    const sync = automatic && policy?.captions === "synchronized";
+    const sync = policy?.captions === "synchronized";
     setCaption(sync ? { id, text: "" } : null);
     void player.play(signal => policy
       ? fetchSegments(conversation.id, id, signal, visitor)
@@ -80,33 +77,48 @@ export function SpeechPanel({ mode: [selected, select], showText, setShowText, s
       stop();
     }
     const id = claimReply(seen, last);
-    if (!hidden.current && mode !== "Text" && id && pendingId.current === id) play(id, true);
-  }, [last?.id, last?.status, mode]);
+    if (!muted && !hidden.current && mode !== "Text" && id && pendingId.current === id) play(id);
+  }, [last?.id, last?.status, mode, muted]);
 
-  const pending = last?.status === "pending";
-  const reply = completed(last);
-  return <section className={mode === "Voice" && !showText ? "voice-panel" : undefined} aria-label="Spoken replies" style={{ padding: "6px 12px" }}>
-    <div className="row" style={{ flexWrap: "wrap" }}>
-      {settings.enabled && (!policy || (policy.allow_switch && policy.modes.length > 1)) && <label>Mode <select value={mode} onChange={e => select(e.target.value as SpeechMode)}>
-        {policy ? policy.modes.map(m => <option key={m}>{m}</option>) : <>
-          <option>Text</option><option>Audio</option>{settings.microphone && <option>Voice</option>}{settings.avatar && <option>Avatar</option>}
-        </>}
-      </select></label>}
-      {mode === "Voice" && <button className="small" type="button" onClick={() => setShowText(!showText)}>
-        {showText ? "Hide text" : "Show text"}
-      </button>}
-      {settings.microphone && <VoiceInput key={mode} {...voice} direct={mode === "Voice"}
-        onBusy={busy => { setRecording(busy); voice.onBusy(busy); }}
-        interrupt={stop} />}
-      {mode !== "Text" && <>
-        <button className="small" disabled={!reply || recording} onClick={() => reply && play(reply)}>Replay</button>
-        <button className="small" disabled={!status || status.startsWith("Audio unavailable")}
-          onClick={stop}>Stop</button>
-        <span role="status" className="small-text muted">{pending
-          ? last.progress?.state === "waiting" ? "Waiting for approval" : "Working"
-          : recording ? "" : status || "Ready"}</span>
-      </>}
+  const speaking = status === "Speaking";
+  const failed = status.startsWith("Audio unavailable");
+  const soundLabel = muted ? "Unmute replies" : "Mute replies";
+  return <>
+    <div className="chat-head">
+      {header}
+      <div className="speech-actions">
+        {!policy && settings.enabled && <details>
+          <summary aria-label="Chat options" title="Chat options">•••</summary>
+          <div className="speech-options">
+            {["Text", "Audio", ...(settings.avatar ? ["Avatar"] : []), ...(settings.microphone ? ["Voice"] : [])].map(m =>
+              <button type="button" className="ghost small" key={m} aria-pressed={mode === m}
+                onClick={e => { select(m as SpeechMode); e.currentTarget.closest("details")?.removeAttribute("open"); }}>{m}</button>)}
+          </div>
+        </details>}
+        {mode === "Voice" && !muted && <button className="ghost small" type="button" onClick={() => setShowText(!showText)}>
+          {showText ? "Hide text" : "Show text"}
+        </button>}
+        {speaking && <button type="button" className="ghost icon speech-stop" aria-label="Stop speaking" title="Stop speaking"
+          onClick={() => { stop(); if (mode === "Voice") setShowText(true); }}>
+          <span aria-hidden="true"><i /><i /><i /></span>
+        </button>}
+        {mode !== "Text" && <button type="button" className="ghost icon" aria-label={soundLabel} title={soundLabel}
+          onClick={() => {
+            if (!muted) { stop(); if (mode === "Voice") setShowText(true); }
+            setMuted(!muted);
+          }}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 9h4l5-4v14l-5-4H3z" />
+            <path d={muted ? "M16 10l5 5m0-5-5 5" : "M16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"} />
+          </svg>
+        </button>}
+      </div>
     </div>
-    {mode === "Avatar" && <AvatarStage player={player} preset={policy?.avatar_preset} />}
-  </section>;
+    <section className={mode === "Voice" && !showText ? "voice-panel" : undefined} aria-label="Spoken replies">
+      {settings.microphone && <div className="row"><VoiceInput key={mode} {...voice} direct={mode === "Voice"} interrupt={stop} /></div>}
+      {failed && <span role="status" className="small-text">{status}</span>}
+      {mode === "Avatar" && <AvatarStage player={player} preset={policy?.avatar_preset} />}
+    </section>
+  </>;
 }

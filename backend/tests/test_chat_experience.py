@@ -177,9 +177,14 @@ async def test_authoring_and_default_mode(api, engine, monkeypatch):
         key = (await api.post(path + "/chat-key", headers=h)).json()["chat_key"]
         for url in ["/chat", f"/c/{key}", f"/c/{key}?embed=1"]:
             await page.goto(ui + url)
-            mode = page.locator("section[aria-label='Spoken replies'] select")
-            await expect(mode).to_have_value("Audio")
-            assert await mode.locator("option").all_text_contents() == ["Text", "Audio"]
+            mute = page.get_by_role("button", name="Mute replies", exact=True)
+            await expect(mute).to_be_visible()
+            await expect(page.locator(".chat select, .chat details")).to_have_count(0)
+            await expect(page.get_by_text("Replay", exact=True)).to_have_count(0)
+            await expect(page.get_by_role("button", name="Stop speaking")).to_have_count(0)
+            await mute.click()
+            await page.get_by_role("button", name="Unmute replies").click()
+            await expect(mute).to_be_visible()
             await expect(page.locator(".mic-button")).to_have_count(0)
         await browser.close()
 

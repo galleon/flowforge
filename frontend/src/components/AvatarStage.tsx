@@ -32,7 +32,7 @@ export function AvatarStage({ player, preset }: { player?: Player; preset?: Chat
 
   const height = player ? "min(36dvh, 340px)" : 210;
   return <>
-    {renderState && <span role="status" className="small-text">{renderState}</span>}
-    <div ref={container} style={{ height: renderState.startsWith("Avatar unavailable") ? 0 : height, overflow: "hidden" }} />
+    {renderState.startsWith("Avatar unavailable") && <span role="status" className="small-text">{renderState}</span>}
+    <div ref={container} aria-busy={renderState === "Loading avatar…"} style={{ height: renderState.startsWith("Avatar unavailable") ? 0 : height, overflow: "hidden" }} />
   </>;
 }

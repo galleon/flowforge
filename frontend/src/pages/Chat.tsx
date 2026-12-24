@@ -162,8 +162,8 @@ export function Chat() {
             files={files}
             detailed
             runLinks={!!user && atLeast(user, "editor")}
-            header={<div className="chat-head"><strong>{assistant.title}</strong>
-              {assistant.description && <span className="muted small-text ellipsis">{assistant.description}</span>}</div>}
+            header={<><strong className="ellipsis">{assistant.title}</strong>
+              {assistant.description && <span className="muted small-text ellipsis">{assistant.description}</span>}</>}
           />
         ) : !id && !error && assistants && <Empty title="Choose an assistant" />}
       </section>

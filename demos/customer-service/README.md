@@ -186,9 +186,9 @@ the existing setup_flowforge.py invocation. For an existing installation simply 
 spoken replies and the avatar on **customer-service-chat → website**. This avoids
 republishing workflows or rotating any webhook. The inbox workflow stays unchanged.
 
-1. Open the printed visitor link and select **Avatar**. Wait for the face to load.
+1. Open the printed visitor link and choose **Chat options → Avatar**. Wait for the face to load.
 2. Type “What is the status of order PO-LJV-2611 for claire.martin@lycee-jverne.example?”
-   Listen to the reply. Try Stop, Replay and Audio. The transcript stays in place.
+   Listen to the reply. Try **Stop speaking** and the speaker icon. The transcript stays in place.
 3. Type “One of the two parallel grippers arrived with a cracked jaw. Please arrange
    a return for just the damaged gripper.” Supply any requested details.
 4. When the agent proposes cs.create_return, check the waiting indicator and silence.
@@ -211,8 +211,8 @@ the editor to preserve any custom workflow changes.
 
 Open the public page on HTTPS. Verify that the avatar appears without selecting a mode.
 Ask for order status and a two-sentence explanation of the next steps. Check that the
-second phrase appears as it is spoken. Click **Show full reply**, then **Stop** and
-**Replay**. Verify that switching to Text keeps the answer. For the approval scenario
+second phrase appears as it is spoken. Click the animated bars to interrupt speech and
+verify that the full answer appears. Use the speaker icon to mute the next reply. For the approval scenario
 above, confirm that pending and internal tool messages are silent.
 
 ## Voice customer service demo
@@ -221,13 +221,13 @@ Follow [Phase 2 setup](../../docs/multimodal.md#phase-2-voice-input) and enable 
 input on the existing website instance. For a fresh demo, add `--voice` to the setup
 command instead of `--speaking`. Use a disposable seeded Odoo installation for writes.
 
-1. From a browser on HTTPS select **Avatar**. Tap the round **Push to talk** microphone beside Send, allow microphone
+1. Open the HTTPS page in **Avatar** mode. Tap the round **Push to talk** microphone beside Send, allow microphone
    access and ask about order PO-LJV-2611. Finish recording. Check the detected language,
    correct the order number and add claire.martin@lycee-jverne.example before sending.
 2. While the reply plays, press the microphone to interrupt. Cancel the recording and
-   replay the answer. The order lookup should have run only once.
-3. Switch to **Voice**. Hold the button, ask “How many parallel grippers were delivered?”
+   read the full answer. The order lookup should have run only once.
+3. Set the instance to **Voice** and reload, or use **Chat options** for legacy assistants. Hold the button, ask “How many parallel grippers were delivered?”
    and release. This mode sends immediately. Listen for the answer and check the same
    history under **Show text**.
-4. Switch to **Avatar** for review before requesting a return. Follow the existing
+4. Restore **Avatar** for review before requesting a return. Follow the existing
    approval steps above. Confirm the mic stays disabled while the reviewer decides.
