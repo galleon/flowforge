@@ -161,8 +161,8 @@ async def test_an_mcp_client_signs_in_by_url_alone(api, engine, s3):
     seen = (await api.post("/api/mcp", json=call, headers=h)).json()
     assert seen["result"]["structuredContent"]["run_id"] == rid, seen
     (app,) = (await api.get("/api/me/apps", headers=ann)).json()
-    assert (await api.delete(f"/api/me/apps/{app['id']}", headers=admin)).status_code == 404  # not his
-    assert (await api.delete(f"/api/me/apps/{app['id']}", headers=ann)).status_code == 204
+    assert (await api.delete("/api/me/apps", params={"client_id": app["client_id"]}, headers=admin)).status_code == 404  # not his
+    assert (await api.delete("/api/me/apps", params={"client_id": app["client_id"]}, headers=ann)).status_code == 204
     assert (await api.post("/api/mcp", json=ping, headers=h)).status_code == 401
 
     # API tokens keep working.
@@ -360,7 +360,7 @@ async def test_a_disconnected_app_can_sign_in_again_later(api, monkeypatch):
     v = pkce()
     tokens = (await exchange(api, connected, (await code_for(api, admin, connected, v))["code"], v[0])).json()
     (app,) = (await api.get("/api/me/apps", headers=admin)).json()
-    assert (await api.delete(f"/api/me/apps/{app['id']}", headers=admin)).status_code == 204
+    assert (await api.delete("/api/me/apps", params={"client_id": app["client_id"]}, headers=admin)).status_code == 204
     assert tokens["access_token"]
 
     later = oauth.utcnow() + timedelta(days=2)
@@ -605,7 +605,7 @@ async def test_disconnecting_an_app_signs_out_all_its_sign_ins(api):
         v = pkce()
         tokens.append((await exchange(api, cid, (await code_for(api, admin, cid, v))["code"], v[0])).json())
     (app,) = (await api.get("/api/me/apps", headers=admin)).json()  # shown once
-    assert (await api.delete(f"/api/me/apps/{app['id']}", headers=admin)).status_code == 204
+    assert (await api.delete("/api/me/apps", params={"client_id": app["client_id"]}, headers=admin)).status_code == 204
     ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
     for t in tokens:
         assert (await api.post("/api/mcp", json=ping, headers={"Authorization": f"Bearer {t['access_token']}"})).status_code == 401
@@ -613,3 +613,65 @@ async def test_disconnecting_an_app_signs_out_all_its_sign_ins(api):
                                                           "client_id": cid})
         assert refreshed.status_code == 400
     assert (await api.get("/api/me/apps", headers=admin)).json() == []
+
+
+def bearer(tokens: dict) -> dict:
+    return {"Authorization": f"Bearer {tokens['access_token']}"}
+
+
+PING = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+
+
+async def test_disconnecting_also_drops_codes_not_yet_exchanged(api):
+    """A sign-in approved but not exchanged before the disconnect cannot bring the app back."""
+    admin = await login(api)
+    bob = await make_user(api, admin, "bob@test.io", "editor")
+    cid = (await register(api)).json()["client_id"]
+    v = pkce()
+    await exchange(api, cid, (await code_for(api, admin, cid, v))["code"], v[0])
+    later = pkce()
+    waiting = (await code_for(api, admin, cid, later))["code"]  # approved, not exchanged
+    vb = pkce()
+    bobs = (await exchange(api, cid, (await code_for(api, bob, cid, vb))["code"], vb[0])).json()
+
+    assert (await api.delete("/api/me/apps", params={"client_id": cid}, headers=admin)).status_code == 204
+    r = await exchange(api, cid, waiting, later[0])
+    assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+    assert (await api.get("/api/me/apps", headers=admin)).json() == []
+    # Bob's own sign-in from the same app is his: untouched.
+    assert (await api.post("/api/mcp", json=PING, headers=bearer(bobs))).status_code == 200
+    assert [a["client_id"] for a in (await api.get("/api/me/apps", headers=bob)).json()] == [cid]
+
+
+async def test_a_code_exchanged_while_disconnecting_does_not_survive(api):
+    import asyncio
+
+    admin = await login(api)
+    cid = (await register(api)).json()["client_id"]
+    v = pkce()
+    await exchange(api, cid, (await code_for(api, admin, cid, v))["code"], v[0])
+    later = pkce()
+    waiting = (await code_for(api, admin, cid, later))["code"]
+    r, gone = await asyncio.gather(exchange(api, cid, waiting, later[0]),
+                                   api.delete("/api/me/apps", params={"client_id": cid}, headers=admin))
+    assert gone.status_code == 204
+    if r.status_code == 200:  # exchanged first: the disconnect removed its grant too
+        assert (await api.post("/api/mcp", json=PING, headers=bearer(r.json()))).status_code == 401
+    assert (await api.get("/api/me/apps", headers=admin)).json() == []
+
+
+async def test_disconnect_works_from_a_list_older_than_the_sign_ins(api):
+    """The list named the app, not one sign-in: one ending on its own does not break the button."""
+    admin = await login(api)
+    cid = (await register(api)).json()["client_id"]
+    first, second = [], []
+    for out in (first, second):
+        v = pkce()
+        out.append((await exchange(api, cid, (await code_for(api, admin, cid, v))["code"], v[0])).json())
+    (listed,) = (await api.get("/api/me/apps", headers=admin)).json()
+    assert (await api.post("/oauth/revoke", data={"token": first[0]["refresh_token"], "client_id": cid})).status_code == 200
+    assert (await api.post("/api/mcp", json=PING, headers=bearer(second[0]))).status_code == 200
+
+    assert (await api.delete("/api/me/apps", params={"client_id": listed["client_id"]}, headers=admin)).status_code == 204
+    assert (await api.post("/api/mcp", json=PING, headers=bearer(second[0]))).status_code == 401
+    assert (await api.delete("/api/me/apps", params={"client_id": cid}, headers=admin)).status_code == 404  # nothing left

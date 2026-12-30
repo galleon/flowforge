@@ -421,7 +421,7 @@ async def revoke(request: Request, db: AsyncSession = Depends(get_db)):
 
 # --------------------------------------------------------------------------- connected apps, clients
 class ConnectedApp(BaseModel):
-    id: uuid.UUID
+    client_id: str  # what disconnecting names: it stays the same whichever of the app's sign-ins come and go
     client_name: str
     client_uri: str | None
     created_at: datetime
@@ -438,21 +438,29 @@ async def my_apps(db: AsyncSession = Depends(get_db), user: User = Depends(curre
     for g in rows:
         a = apps.get(g.client_id)
         if a is None:
-            apps[g.client_id] = ConnectedApp(id=g.id, client_name=g.client.name, client_uri=g.client.client_uri,
+            apps[g.client_id] = ConnectedApp(client_id=g.client_id, client_name=g.client.name, client_uri=g.client.client_uri,
                                              created_at=g.created_at, last_used_at=g.last_used_at)
         elif g.last_used_at and (a.last_used_at is None or g.last_used_at > a.last_used_at):
             a.last_used_at = g.last_used_at
     return list(apps.values())
 
 
-@router.delete("/me/apps/{grant_id}", status_code=204)
-async def disconnect(grant_id: uuid.UUID, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
-    g = await db.get(OAuthGrant, grant_id)
-    if g is None or g.user_id != user.id:
+@router.delete("/me/apps", status_code=204)
+async def disconnect(client_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """Disconnect an app: every grant this user gave it, and every code approved but not yet exchanged.
+
+    Codes go before grants: an exchange in progress holds its code's row, so the first delete waits
+    for it and the second then sees its grant. The client row is locked as an admin's Block does it,
+    for a consent in progress: it holds a key-share lock, so its new code exists before the delete
+    runs, instead of being stored just after it."""
+    client = await db.get(OAuthClient, client_id, with_for_update=True)
+    if client is None:
         raise HTTPException(404, "connected app not found")
-    # The app is disconnected, not one of its sign-ins: every grant this user gave it goes.
-    await db.execute(delete(OAuthGrant).where(OAuthGrant.user_id == user.id, OAuthGrant.client_id == g.client_id))
+    codes = await db.execute(delete(OAuthCode).where(OAuthCode.user_id == user.id, OAuthCode.client_id == client_id))
+    grants = await db.execute(delete(OAuthGrant).where(OAuthGrant.user_id == user.id, OAuthGrant.client_id == client_id))
     await db.commit()
+    if codes.rowcount == 0 and grants.rowcount == 0:
+        raise HTTPException(404, "connected app not found")
 
 
 class ClientOut(BaseModel):

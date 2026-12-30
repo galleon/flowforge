@@ -384,7 +384,7 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 | `POST /api/mcp` (MCP server: instances offered as tools, plus `get_run`) | editor+ to call |
 | `GET /.well-known/oauth-protected-resource[/api/mcp]`, `GET /.well-known/oauth-authorization-server`, `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` (standard MCP sign-in, OAuth 2.1; at the root, not under `/api`) | public (client auth where OAuth asks) |
 | `GET/POST /api/oauth/requests/{request}` (the consent page: details, allow or refuse) | viewer+ |
-| `GET /api/me/apps`, `DELETE /api/me/apps/{id}` (your connected MCP apps) | viewer+ |
+| `GET /api/me/apps`, `DELETE /api/me/apps?client_id=` (your connected MCP apps; disconnecting removes every sign-in from that app) | viewer+ |
 | `GET /api/oauth/clients`, `DELETE /api/oauth/clients?client_id=` (registered MCP apps; revoke) | admin |
 | `POST /api/tools/call` (agent nodes call their tools; tool token from `context.tools`) | tool token |
 | `GET /api/approvals` (`?status=pending\|decided\|all`, `run_id`, `mine`), `GET /api/approvals/{id}` | viewer+ |
