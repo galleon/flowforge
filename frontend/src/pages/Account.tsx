@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { ErrorText, timeAgo, useLoad, useToast } from "../components/ui";
 
@@ -126,10 +126,17 @@ function ApiTokens() {
 /** Apps signed in with the standard MCP sign-in flow (OAuth). */
 function ConnectedApps() {
   const toast = useToast();
-  const { data, error, reload } = useLoad(() => api.get<ConnectedApp[]>("/me/apps"), []);
+  const { user, refresh } = useAuth();
+  const { data, error, reload } = useLoad(() => api.get<ConnectedApp[]>("/me/apps"), [user?.id]);
   const disconnect = async (a: ConnectedApp) => {
-    if (!confirm(`Disconnect ${a.client_name}? It is signed out at once.`)) return;
-    try { await api.del(`/me/apps?client_id=${encodeURIComponent(a.client_id)}`); } catch (x) { toast((x as Error).message, "error"); }
+    if (!user || !confirm(`Disconnect ${a.client_name}? It is signed out at once.`)) return;
+    try {
+      // Names the account shown: if another tab signed in as someone else, nothing is disconnected (409).
+      await api.del(`/me/apps?${new URLSearchParams({ client_id: a.client_id, user_id: user.id })}`);
+    } catch (x) {
+      toast((x as Error).message, "error");
+      if (x instanceof ApiError && x.status === 409) await refresh();
+    }
     reload();
   };
   return (

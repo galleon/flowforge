@@ -446,13 +446,19 @@ async def my_apps(db: AsyncSession = Depends(get_db), user: User = Depends(curre
 
 
 @router.delete("/me/apps", status_code=204)
-async def disconnect(client_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+async def disconnect(client_id: str, user_id: uuid.UUID, db: AsyncSession = Depends(get_db),
+                     user: User = Depends(current_user)):
     """Disconnect an app: every grant this user gave it, and every code approved but not yet exchanged.
 
     Codes go before grants: an exchange in progress holds its code's row, so the first delete waits
     for it and the second then sees its grant. The client row is locked as an admin's Block does it,
     for a consent in progress: it holds a key-share lock, so its new code exists before the delete
-    runs, instead of being stored just after it."""
+    runs, instead of being stored just after it.
+
+    user_id is the account the page showed, as for consent: another tab may have signed in as
+    someone else since, and the token sent is that account's."""
+    if user_id != user.id:
+        raise HTTPException(409, f"you are now signed in as {user.email}: check the page and try again")
     client = await db.get(OAuthClient, client_id, with_for_update=True)
     if client is None:
         raise HTTPException(404, "connected app not found")

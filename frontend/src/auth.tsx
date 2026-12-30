@@ -1,11 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, getToken, setToken, unauthorized, type Role, type User } from "./api";
+import { api, getToken, setToken, TOKEN_KEY, unauthorized, type Role, type User } from "./api";
 
 interface AuthState {
   user: User | null;
   ready: boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => void;
+  /** Ask the server who the stored token signs in, and show that account. */
+  refresh: () => Promise<void>;
 }
 
 const AuthCtx = createContext<AuthState>(null!);
@@ -40,11 +42,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => unauthorized.removeEventListener("unauthorized", onUnauthorized);
   }, [logout]);
 
+  const refresh = useCallback(async () => {
+    if (!getToken()) return setUser(null);
+    try {
+      setUser(await api.get<User>("/auth/me"));
+    } catch {
+      /* a 401 signs out through the unauthorized event */
+    }
+  }, []);
+
+  // Every tab shares the stored token: a sign-in or sign-out in another tab changes who this tab
+  // acts as, so it shows that account too instead of the one it loaded with.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === TOKEN_KEY) void refresh();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [refresh]);
+
   const login = useCallback(async (email: string, password: string) => {
     const { access_token } = await api.post<{ access_token: string }>("/auth/login", { email, password });
     setToken(access_token);
     setUser(await api.get<User>("/auth/me"));
   }, []);
 
-  return <AuthCtx.Provider value={{ user, ready, login, logout }}>{children}</AuthCtx.Provider>;
+  return <AuthCtx.Provider value={{ user, ready, login, logout, refresh }}>{children}</AuthCtx.Provider>;
 }
