@@ -477,3 +477,93 @@ async def test_access_token_requires_current_issuer_and_scope(api):
         result = await api.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
                                 headers={"Authorization": f"Bearer {signed}"})
         assert result.status_code == 401
+
+
+async def test_cursor_native_callback(api):
+    admin = await login(api)
+    callback = "cursor://anysphere.cursor-retrieval/oauth/example/callback"
+    registered = await register(api, redirect_uris=[callback])
+    assert registered.status_code == 201
+    cid = registered.json()["client_id"]
+    v = pkce()
+    code = (await code_for(api, admin, cid, v, redirect=callback))["code"]
+    assert (await exchange(api, cid, code, v[0], redirect=callback)).status_code == 200
+    for bad in ("javascript://example/cb", "data://example/cb", "file:///callback", callback + "#fragment"):
+        assert (await register(api, redirect_uris=[bad])).status_code == 400
+
+
+@pytest.mark.parametrize("endpoint,field", [
+    ("token", "resource"), ("token", "code"), ("token", "refresh_token"),
+    ("token", "code_verifier"), ("revoke", "token"),
+])
+async def test_oauth_forms_require_text(api, endpoint, field):
+    cid = (await register(api)).json()["client_id"]
+    response = await api.post(f"/oauth/{endpoint}", data={"client_id": cid}, files={field: ("field", b"test")})
+    assert response.status_code == 400 and response.json()["error"] == "invalid_request"
+
+
+async def test_metadata_falls_back_to_another_checked_address(monkeypatch):
+    from app import oauth
+
+    cid = "https://app.example/client.json"
+    addresses = ["2606:4700:4700::1111", "93.184.216.34"]
+    attempts = []
+
+    def serve(request):
+        attempts.append(request.url.host)
+        assert request.extensions["sni_hostname"] == "app.example"
+        assert request.headers["host"] == "app.example"
+        if len(attempts) == 1:
+            raise httpx.ConnectError("unreachable")
+        return httpx.Response(200, json={"client_id": cid, "redirect_uris": [CALLBACK]})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(oauth.socket, "getaddrinfo", lambda *a, **kw: [(0, 0, 0, "", (ip, 443)) for ip in addresses])
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(**(kw | {"transport": httpx.MockTransport(serve)})))
+    assert (await oauth.fetch_client_metadata(cid))["client_id"] == cid
+    assert attempts == addresses
+    addresses.append("127.0.0.1")
+    attempts.clear()
+    with pytest.raises(oauth.MetadataError, match="not a public address"):
+        await oauth.fetch_client_metadata(cid)
+    assert not attempts
+
+
+async def test_metadata_redirect_count_matches_registration(api, monkeypatch):
+    from app import oauth
+
+    cid = "https://app.example/client.json"
+    uris = [f"https://app.example/callback/{i}" for i in range(10)]
+    doc = {"client_id": cid, "redirect_uris": uris}
+    monkeypatch.setitem(oauth.METADATA_MOUNTS, cid, httpx.MockTransport(lambda r: httpx.Response(200, json=doc)))
+    assert (await oauth.fetch_client_metadata(cid))["redirect_uris"] == uris
+    uris.append(CALLBACK)
+    with pytest.raises(oauth.MetadataError, match="1 to 10"):
+        await oauth.fetch_client_metadata(cid)
+    assert (await register(api, redirect_uris=uris)).status_code == 400
+
+
+async def test_refresh_presented_by_another_client_revokes_grant(api):
+    admin = await login(api)
+    owner = (await register(api)).json()["client_id"]
+    other = (await register(api)).json()["client_id"]
+    v = pkce()
+    code = (await code_for(api, admin, owner, v))["code"]
+    tokens = (await exchange(api, owner, code, v[0])).json()
+    for client_id in (other, owner):
+        data = {"client_id": client_id, "grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]}
+        assert (await api.post("/oauth/token", data=data)).json()["error"] == "invalid_grant"
+    assert (await api.get("/api/me/apps", headers=admin)).json() == []
+
+
+async def test_discovery_requires_a_root_origin(api, monkeypatch):
+    for suffix in ("/flowforge/", "?query=1", "#fragment"):
+        monkeypatch.setenv("FLOWFORGE_PUBLIC_URL", BASE + suffix)
+        reset_settings()
+        response = await api.get("/.well-known/oauth-authorization-server")
+        assert response.status_code == 404 and "without a path" in response.json()["detail"]
+        mcp = await api.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        assert mcp.headers["www-authenticate"] == "Bearer"
+    monkeypatch.setenv("FLOWFORGE_PUBLIC_URL", BASE + "/")
+    reset_settings()
+    assert (await api.get("/.well-known/oauth-authorization-server")).json()["issuer"] == BASE
