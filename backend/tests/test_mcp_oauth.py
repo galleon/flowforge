@@ -66,7 +66,8 @@ async def consent(api, user, authorize_url: str, approve=True) -> dict:
     assert to.path == "/connect"
     req = parse_qs(to.query)["request"][0]
     details = (await api.get(f"/api/oauth/requests/{req}", headers=user)).json()
-    back = (await api.post(f"/api/oauth/requests/{req}", headers=user, json={"approve": approve})).json()["redirect"]
+    answer = {"approve": approve, "user_id": details["user_id"]}
+    back = (await api.post(f"/api/oauth/requests/{req}", headers=user, json=answer)).json()["redirect"]
     return {k: v[0] for k, v in parse_qs(urlparse(back).query).items()} | {"_details": details}
 
 
@@ -154,6 +155,11 @@ async def test_an_mcp_client_signs_in_by_url_alone(api, engine, s3):
     tokens = (await exchange(api, client_id, code, v[0])).json()
     h = {"Authorization": f"Bearer {tokens['access_token']}"}
     assert (await api.post("/api/mcp", json=ping, headers=h)).status_code == 200
+    # get_run answers for any run Ann can see, also one she started outside the app (as the consent page says).
+    rid = (await api.post(f"/api/workflows/{wid}/runs", headers=ann, json={"params": {"text": "a b"}})).json()["id"]
+    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get_run", "arguments": {"run_id": rid}}}
+    seen = (await api.post("/api/mcp", json=call, headers=h)).json()
+    assert seen["result"]["structuredContent"]["run_id"] == rid, seen
     (app,) = (await api.get("/api/me/apps", headers=ann)).json()
     assert (await api.delete(f"/api/me/apps/{app['id']}", headers=admin)).status_code == 404  # not his
     assert (await api.delete(f"/api/me/apps/{app['id']}", headers=ann)).status_code == 204
@@ -405,8 +411,9 @@ async def test_consent_is_single_use(api, approve):
     redirect = await api.get("/oauth/authorize", params=params)
     handle = parse_qs(urlparse(redirect.headers["location"]).query)["request"][0]
     path = "/api/oauth/requests/" + handle
-    assert (await api.post(path, headers=admin, json={"approve": approve})).status_code == 200
-    assert (await api.post(path, headers=admin, json={"approve": True})).status_code == 404
+    me = (await api.get(path, headers=admin)).json()["user_id"]
+    assert (await api.post(path, headers=admin, json={"approve": approve, "user_id": me})).status_code == 200
+    assert (await api.post(path, headers=admin, json={"approve": True, "user_id": me})).status_code == 404
     assert (await api.get(path, headers=admin)).status_code == 404
 
 
@@ -567,3 +574,42 @@ async def test_discovery_requires_a_root_origin(api, monkeypatch):
     monkeypatch.setenv("FLOWFORGE_PUBLIC_URL", BASE + "/")
     reset_settings()
     assert (await api.get("/.well-known/oauth-authorization-server")).json()["issuer"] == BASE
+
+
+async def test_consent_is_for_the_account_the_page_showed(api):
+    """Another tab switched accounts after the page loaded: the answer is refused, the request kept."""
+    admin = await login(api)
+    bob = await make_user(api, admin, "bob@test.io", "editor")
+    cid = (await register(api)).json()["client_id"]
+    params = {"client_id": cid, "response_type": "code", "code_challenge": pkce()[1], "code_challenge_method": "S256"}
+    redirect = await api.get("/oauth/authorize", params=params)
+    path = "/api/oauth/requests/" + parse_qs(urlparse(redirect.headers["location"]).query)["request"][0]
+    shown = (await api.get(path, headers=admin)).json()
+    assert shown["user"] == "admin@test.io"
+
+    switched = await api.post(path, headers=bob, json={"approve": True, "user_id": shown["user_id"]})
+    assert switched.status_code == 409 and "bob@test.io" in switched.json()["detail"]
+    assert (await api.post(path, headers=bob, json={"approve": True})).status_code == 422  # whom it is for is required
+    assert (await api.get("/api/me/apps", headers=admin)).json() == []
+
+    now = (await api.get(path, headers=bob)).json()  # the page reloads it, then Bob answers for himself
+    assert now["user"] == "bob@test.io"
+    assert "code=" in (await api.post(path, headers=bob, json={"approve": True, "user_id": now["user_id"]})).json()["redirect"]
+
+
+async def test_disconnecting_an_app_signs_out_all_its_sign_ins(api):
+    admin = await login(api)
+    cid = (await register(api)).json()["client_id"]
+    tokens = []
+    for _ in range(2):  # connected twice from the same app
+        v = pkce()
+        tokens.append((await exchange(api, cid, (await code_for(api, admin, cid, v))["code"], v[0])).json())
+    (app,) = (await api.get("/api/me/apps", headers=admin)).json()  # shown once
+    assert (await api.delete(f"/api/me/apps/{app['id']}", headers=admin)).status_code == 204
+    ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    for t in tokens:
+        assert (await api.post("/api/mcp", json=ping, headers={"Authorization": f"Bearer {t['access_token']}"})).status_code == 401
+        refreshed = await api.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": t["refresh_token"],
+                                                          "client_id": cid})
+        assert refreshed.status_code == 400
+    assert (await api.get("/api/me/apps", headers=admin)).json() == []

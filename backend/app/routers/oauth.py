@@ -233,6 +233,7 @@ async def authorize(request: Request, db: AsyncSession = Depends(get_db)):
 
 class ConsentIn(BaseModel):
     approve: bool
+    user_id: uuid.UUID  # the account the page showed: another tab may have switched since
 
 
 # PostgreSQL FOR KEY SHARE allows concurrent users of the same app while
@@ -255,12 +256,14 @@ async def consent_details(token: str, db: AsyncSession = Depends(get_db), user: 
     u = urlparse(req["redirect_uri"])
     return {"client_name": client.name, "client_uri": client.client_uri, "client_id": client.id,
             "verified_by_url": client.from_metadata, "redirect_host": u.hostname or u.scheme,
-            "user": user.email, "role": user.role.value}
+            "user": user.email, "user_id": str(user.id), "role": user.role.value}
 
 
 @router.post("/oauth/requests/{token}")
 async def consent(token: str, body: ConsentIn, db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
     req, client = await _pending(db, token)
+    if body.user_id != user.id:  # left unanswered: the page shows the account now signed in, to answer again
+        raise HTTPException(409, f"you are now signed in as {user.email}: check the page and answer again")
     consumed = await db.execute(delete(OAuthRequest).where(OAuthRequest.token_hash == oauth.digest(token),
                                                            OAuthRequest.expires_at > oauth.utcnow()))
     if consumed.rowcount != 1:
@@ -427,11 +430,19 @@ class ConnectedApp(BaseModel):
 
 @router.get("/me/apps", response_model=list[ConnectedApp])
 async def my_apps(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    """One row per app, however many times it was connected (each sign-in from it is a grant)."""
     rows = (await db.execute(select(OAuthGrant).where(OAuthGrant.user_id == user.id,
                                                       OAuthGrant.expires_at > oauth.utcnow())
                              .order_by(OAuthGrant.created_at))).scalars()
-    return [ConnectedApp(id=g.id, client_name=g.client.name, client_uri=g.client.client_uri, created_at=g.created_at,
-                         last_used_at=g.last_used_at) for g in rows]
+    apps: dict[str, ConnectedApp] = {}
+    for g in rows:
+        a = apps.get(g.client_id)
+        if a is None:
+            apps[g.client_id] = ConnectedApp(id=g.id, client_name=g.client.name, client_uri=g.client.client_uri,
+                                             created_at=g.created_at, last_used_at=g.last_used_at)
+        elif g.last_used_at and (a.last_used_at is None or g.last_used_at > a.last_used_at):
+            a.last_used_at = g.last_used_at
+    return list(apps.values())
 
 
 @router.delete("/me/apps/{grant_id}", status_code=204)
@@ -439,7 +450,8 @@ async def disconnect(grant_id: uuid.UUID, db: AsyncSession = Depends(get_db), us
     g = await db.get(OAuthGrant, grant_id)
     if g is None or g.user_id != user.id:
         raise HTTPException(404, "connected app not found")
-    await db.delete(g)
+    # The app is disconnected, not one of its sign-ins: every grant this user gave it goes.
+    await db.execute(delete(OAuthGrant).where(OAuthGrant.user_id == user.id, OAuthGrant.client_id == g.client_id))
     await db.commit()
 
 

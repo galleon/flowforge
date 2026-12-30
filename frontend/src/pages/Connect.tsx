@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Navigate, useLocation, useSearchParams } from "react-router";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { ErrorText } from "../components/ui";
 
@@ -11,6 +11,7 @@ interface Pending {
   verified_by_url: boolean;
   redirect_host: string;
   user: string;
+  user_id: string;
   role: string;
 }
 
@@ -30,9 +31,11 @@ function Consent() {
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
 
+  const load = () => api.get<Pending>(`/oauth/requests/${encodeURIComponent(request)}`).then(setPending, setError);
   useEffect(() => {
     if (!user || !request) return;
-    api.get<Pending>(`/oauth/requests/${encodeURIComponent(request)}`).then(setPending, setError);
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, request]);
 
   if (!ready) return null;
@@ -42,11 +45,14 @@ function Consent() {
     setBusy(true);
     setError(undefined);
     try {
-      const { redirect } = await api.post<{ redirect: string }>(`/oauth/requests/${encodeURIComponent(request)}`, { approve });
+      const { redirect } = await api.post<{ redirect: string }>(`/oauth/requests/${encodeURIComponent(request)}`,
+        { approve, user_id: pending?.user_id });
       window.location.assign(redirect);
     } catch (e) {
       setError(e);
       setBusy(false);
+      // Another tab signed in as someone else: show the account the answer would now be for.
+      if (e instanceof ApiError && e.status === 409) await load();
     }
   };
 
@@ -65,7 +71,7 @@ function Consent() {
               </h1>
               <ul className="small-text" style={{ margin: 0, paddingLeft: 18 }}>
                 <li>run the instances offered as MCP tools, as you;</li>
-                <li>see those runs and their results;</li>
+                <li>see the status and results of any run you can see, given its ID (not only the runs it started);</li>
                 <li>approve or reject requests waiting for you.</li>
               </ul>
               {pending.role === "viewer" && (
