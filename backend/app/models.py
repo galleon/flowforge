@@ -64,6 +64,18 @@ class OAuthClient(Base):
     from_metadata: Mapped[bool] = mapped_column(default=False)  # its id is a metadata document URL
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # first grant; None: prunable
+    blocked: Mapped[bool] = mapped_column(default=False, server_default=sa_false())
+
+
+class OAuthRequest(Base):
+    """Pending consent. The browser receives only a random, single-use handle."""
+
+    __tablename__ = "oauth_requests"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(ForeignKey("oauth_clients.id", ondelete="CASCADE"), index=True)
+    fields: Mapped[dict] = mapped_column(JSON)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class OAuthCode(Base):
@@ -94,6 +106,7 @@ class OAuthGrant(Base):
     user: Mapped[User] = relationship(lazy="joined")
     resource: Mapped[str] = mapped_column(String(500))
     scope: Mapped[str] = mapped_column(String(200))
+    code_hash: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
     refresh_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     previous_refresh_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

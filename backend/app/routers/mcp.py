@@ -346,7 +346,7 @@ async def mcp_user(request: Request, creds: HTTPAuthorizationCredentials | None 
     if creds is None:
         raise unauthorized(None)
     if oauth.is_mcp_token(creds.credentials):
-        user = await oauth.user_for(db, creds.credentials, oauth.resource(base)) if base else None
+        user = await oauth.user_for(db, creds.credentials, base) if base else None
         if user is None:
             raise unauthorized("invalid_token")
         return user
