@@ -417,7 +417,7 @@ export interface Schedule {
 export const TERMINAL: string[] = ["succeeded", "failed", "cancelled"];
 
 // ------------------------------------------------------------------------ transport
-const TOKEN_KEY = "flowforge.token";
+export const TOKEN_KEY = "flowforge.token";
 
 export function getToken(): string | null {
   try {
