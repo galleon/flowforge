@@ -1,0 +1,19 @@
+# Video Highlights services for Flowforge.
+# Build from the repository root:
+#   docker compose -f demos/video-highlights/docker-compose.yml up -d --build
+name: video-highlights-demo
+
+services:
+  video-services:
+    build:
+      context: ../..
+      dockerfile: demos/video-highlights/service/Dockerfile
+    restart: unless-stopped
+    environment:
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?set SERVICE_TOKEN in .env}
+    ports:
+      - "${VIDEO_HIGHLIGHTS_PORT:-8121}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 10s
+      retries: 5
