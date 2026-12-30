@@ -98,7 +98,7 @@ function CreateUser({ onClose, onDone }: { onClose: () => void; onDone: () => vo
 }
 
 interface McpClient {
-  client_id: string; name: string; client_uri: string | null; redirect_uris: string[]; verified_by_url: boolean;
+  client_id: string; name: string; client_uri: string | null; redirect_uris: string[]; verified_by_url: boolean; blocked: boolean;
   created_at: string; users: number; last_used_at: string | null;
 }
 
@@ -106,10 +106,16 @@ interface McpClient {
 function McpClients() {
   const toast = useToast();
   const { data, error, reload } = useLoad(() => api.get<McpClient[]>("/oauth/clients"), []);
-  const revoke = async (c: McpClient) => {
-    if (!confirm(`Revoke ${c.name}? Everyone it signed in is signed out; it must register again.`)) return;
+  const changeAccess = async (c: McpClient) => {
+    const action = c.blocked ? "Unblock" : c.verified_by_url ? "Block" : "Revoke";
+    const effect = c.blocked ? "Users can sign in again with new consent."
+      : c.verified_by_url ? "Everyone is signed out and this URL stays blocked until you unblock it."
+      : "Everyone is signed out and the app must register again.";
+    if (!confirm(`${action} ${c.name}? ${effect}`)) return;
     try {
-      await api.del(`/oauth/clients?client_id=${encodeURIComponent(c.client_id)}`);
+      const query = `?client_id=${encodeURIComponent(c.client_id)}`;
+      if (c.blocked) await api.post(`/oauth/clients/unblock${query}`);
+      else await api.del(`/oauth/clients${query}`);
       reload();
     } catch (e) {
       toast((e as Error).message, "error");
@@ -139,7 +145,9 @@ function McpClients() {
                   <td className="small-text" style={{ wordBreak: "break-all" }}>{c.redirect_uris.join(", ")}</td>
                   <td>{c.users}</td>
                   <td className="muted">{c.last_used_at ? timeAgo(c.last_used_at) : "never"}</td>
-                  <td style={{ textAlign: "right" }}><button className="ghost small danger" onClick={() => revoke(c)}>Revoke</button></td>
+                  <td style={{ textAlign: "right" }}><button className="ghost small danger" onClick={() => changeAccess(c)}>
+                    {c.blocked ? "Unblock" : c.verified_by_url ? "Block" : "Revoke"}
+                  </button></td>
                 </tr>
               ))}
             </tbody>

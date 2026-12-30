@@ -16,6 +16,12 @@ interface Pending {
 
 /** The consent step of the MCP sign-in flow (/oauth/authorize sends the browser here). */
 export function Connect() {
+  // Also cover client-side navigation from an embedded page and dev servers.
+  if (window.self !== window.top) return <p>Open Flowforge in a separate tab to connect an app.</p>;
+  return <Consent />;
+}
+
+function Consent() {
   const { user, ready, logout } = useAuth();
   const location = useLocation();
   const [search] = useSearchParams();

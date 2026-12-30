@@ -24,7 +24,13 @@ else
     # The MCP sign-in reaches the API; its consent page is the app, never framed.
     check 192.0.2.10 /.well-known/oauth-authorization-server 127.0.0.1
     check 192.0.2.10 /oauth/token 127.0.0.1
-    wget -qS -O /dev/null http://127.0.0.1/connect 2>&1 | grep -q "X-Frame-Options: DENY" || { echo "/connect can be framed"; exit 1; }
+    for route in /connect /connect/ /CONNECT/; do
+        headers=$(wget -qS -O /dev/null "http://127.0.0.1$route" 2>&1)
+        echo "$headers" | grep -q "X-Frame-Options: DENY"
+        echo "$headers" | grep -q "frame-ancestors 'none'"
+    done
+    headers=$(wget -qS -O /dev/null http://127.0.0.1/c/example 2>&1)
+    if echo "$headers" | grep -q "X-Frame-Options: DENY"; then exit 1; fi
 fi
 NGINX
 done

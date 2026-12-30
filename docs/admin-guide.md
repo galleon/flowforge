@@ -519,8 +519,10 @@ specification defines it), with Flowforge as its own authorization server:
 Access tokens last an hour and work only on `/api/mcp`; the client renews them with a refresh
 token that changes at each use (an old one used again signs the app out) and lapses after 30 days
 unused. Users see and disconnect their apps on the *Account* page; admins see every registered
-app on the *Users* page, and *Revoke* signs all its users out. Registrations nobody connected are
-forgotten after a day. Disabling a user stops their apps at once. Personal API tokens keep working
+app on the *Users* page. **Revoke** signs everyone out and removes a dynamic registration.
+For metadata clients, **Block** signs everyone out and prevents sign-in from that client URL
+until an admin selects **Unblock**. Users must then consent again. Unused registrations expire
+after a day once any pending consent requests and authorization codes have expired. Disabling a user stops their apps at once. Personal API tokens keep working
 for clients that take a header.
 
 ## 7. Production checklist

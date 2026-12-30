@@ -1,7 +1,6 @@
 """MCP sign-in with OAuth (#20): the standard flow, driven by the official MCP client, and its refusals."""
 import base64
 import hashlib
-import json
 import secrets
 from urllib.parse import parse_qs, urlparse
 
@@ -300,7 +299,14 @@ async def test_a_client_known_by_its_metadata_document(api, monkeypatch):
     r = await api.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
                        headers={"Authorization": f"Bearer {tokens['access_token']}"})
     assert r.status_code == 401
-    assert json.dumps((await api.get("/api/oauth/clients", headers=admin)).json()).find(cid) == -1
+    clients = (await api.get("/api/oauth/clients", headers=admin)).json()
+    assert next(c for c in clients if c["client_id"] == cid)["blocked"]
+    blocked = await api.get("/oauth/authorize", params={"client_id": cid})
+    assert blocked.status_code == 400 and "blocked" in blocked.text
+    unblock = "/api/oauth/clients/unblock"
+    assert (await api.post(unblock, headers=viewer, params={"client_id": cid})).status_code == 403
+    assert (await api.post(unblock, headers=admin, params={"client_id": cid})).status_code == 204
+    assert "code" in await code_for(api, admin, cid, pkce(), redirect="https://app.example/callback")
 
 
 async def test_a_client_may_leave_out_its_only_redirect_uri(api):
@@ -324,9 +330,10 @@ async def test_a_code_and_a_refresh_token_are_used_once_even_at_the_same_time(ap
     code = (await code_for(api, admin, cid, v))["code"]
     both = await asyncio.gather(*(exchange(api, cid, code, v[0]) for _ in range(2)))
     assert sorted(r.status_code for r in both) == [200, 400]
-    assert len((await api.get("/api/me/apps", headers=admin)).json()) == 1
-
-    refresh = next(r for r in both if r.status_code == 200).json()["refresh_token"]
+    # The second exchange also revokes the first grant. Use a fresh code for the refresh race.
+    assert (await api.get("/api/me/apps", headers=admin)).json() == []
+    code = (await code_for(api, admin, cid, v))["code"]
+    refresh = (await exchange(api, cid, code, v[0])).json()["refresh_token"]
     data = {"grant_type": "refresh_token", "refresh_token": refresh, "client_id": cid}
     both = await asyncio.gather(*(api.post("/oauth/token", data=data) for _ in range(2)))
     assert sorted(r.status_code for r in both) == [200, 400]
@@ -376,3 +383,97 @@ async def test_the_host_header_does_not_turn_the_sign_in_on(api, monkeypatch):
     spoofed = await get("127.0.0.1", {"host": "localhost:3000", "x-forwarded-host": "evil.example",
                                       "x-forwarded-proto": "https"})
     assert spoofed.json()["issuer"] == "http://localhost:3000"
+
+
+async def test_invalid_registration_and_authorization_inputs(api):
+    for field in ("grant_types", "response_types"):
+        for bad in (5, [[1]], "code", None, []):
+            assert (await register(api, **{field: bad})).status_code == 400
+    for cid in ("https://example.org:99999/client", "https://[bad", "https://example.org/" + "x" * 500):
+        assert (await api.get("/oauth/authorize", params={"client_id": cid})).status_code == 400
+    cid = (await register(api)).json()["client_id"]
+    for suffix in ("#part", "#", ";extra"):
+        params = {"client_id": cid, "redirect_uri": "http://localhost:9000/callback" + suffix}
+        assert (await api.get("/oauth/authorize", params=params)).status_code == 400
+
+
+@pytest.mark.parametrize("approve", [True, False])
+async def test_consent_is_single_use(api, approve):
+    admin = await login(api)
+    cid = (await register(api)).json()["client_id"]
+    params = {"client_id": cid, "response_type": "code", "code_challenge": pkce()[1], "code_challenge_method": "S256"}
+    redirect = await api.get("/oauth/authorize", params=params)
+    handle = parse_qs(urlparse(redirect.headers["location"]).query)["request"][0]
+    path = "/api/oauth/requests/" + handle
+    assert (await api.post(path, headers=admin, json={"approve": approve})).status_code == 200
+    assert (await api.post(path, headers=admin, json={"approve": True})).status_code == 404
+    assert (await api.get(path, headers=admin)).status_code == 404
+
+
+async def test_cleanup_keeps_outstanding_codes(api, monkeypatch):
+    from datetime import timedelta
+    from app import oauth
+
+    admin = await login(api)
+    cid = (await register(api)).json()["client_id"]
+    later = oauth.utcnow() + timedelta(days=2)
+    monkeypatch.setattr(oauth, "utcnow", lambda: later)
+    v = pkce()
+    code = (await code_for(api, admin, cid, v))["code"]
+    await register(api)
+    assert (await exchange(api, cid, code, v[0])).status_code == 200
+
+
+async def test_metadata_only_cleanup(api, monkeypatch):
+    from datetime import timedelta
+    from app import db, oauth
+    from app.models import OAuthCode, OAuthGrant
+
+    admin = await login(api)
+    cid = "https://app.example/client.json"
+    doc = {"client_id": cid, "redirect_uris": [CALLBACK]}
+    monkeypatch.setitem(oauth.METADATA_MOUNTS, cid, httpx.MockTransport(lambda r: httpx.Response(200, json=doc)))
+    v = pkce()
+    code = (await code_for(api, admin, cid, v))["code"]
+    assert (await exchange(api, cid, code, v[0])).status_code == 200
+    stale = (await code_for(api, admin, cid, v))["code"]
+    later = oauth.utcnow() + timedelta(days=32)
+    monkeypatch.setattr(oauth, "utcnow", lambda: later)
+    assert "code" in await code_for(api, admin, cid, v)
+    async with db.SessionLocal() as session:
+        assert await session.get(OAuthCode, oauth.digest(stale)) is None
+        assert not (await session.execute(OAuthGrant.__table__.select())).first()
+
+
+@pytest.mark.parametrize("ip", ["93.184.216.34", "2606:4700:4700::1111"])
+async def test_metadata_connects_to_checked_address_with_original_tls_name(monkeypatch, ip):
+    from app import oauth
+
+    cid = "https://app.example:8443/client.json"
+    def serve(request):
+        assert request.url.host == ip
+        assert request.url.port == 8443
+        assert request.headers["host"] == "app.example:8443"
+        assert request.extensions["sni_hostname"] == "app.example"
+        return httpx.Response(200, json={"client_id": cid, "redirect_uris": [CALLBACK]})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(oauth.socket, "getaddrinfo", lambda *a, **kw: [(0, 0, 0, "", (ip, 8443))])
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(**(kw | {"transport": httpx.MockTransport(serve)})))
+    assert (await oauth.fetch_client_metadata(cid))["client_id"] == cid
+
+
+async def test_access_token_requires_current_issuer_and_scope(api):
+    from app import oauth
+
+    admin = await login(api)
+    cid = (await register(api)).json()["client_id"]
+    v = pkce()
+    code = (await code_for(api, admin, cid, v))["code"]
+    token = (await exchange(api, cid, code, v[0])).json()["access_token"]
+    claims = oauth.jwt.decode(token, options={"verify_signature": False})
+    for change in ({"iss": "https://old.example"}, {"scope": "other"}):
+        signed = oauth.jwt.encode(claims | change, oauth.get_settings().secret_key, algorithm=oauth.ALGO)
+        result = await api.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                                headers={"Authorization": f"Bearer {signed}"})
+        assert result.status_code == 401

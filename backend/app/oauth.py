@@ -24,7 +24,6 @@ from urllib.parse import urlparse
 import httpx
 import jwt
 from fastapi import Request
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import get_settings
@@ -118,17 +117,20 @@ def is_mcp_token(token: str) -> bool:
         return False
 
 
-async def user_for(db: AsyncSession, token: str, expected_resource: str) -> User | None:
+async def user_for(db: AsyncSession, token: str, base: str) -> User | None:
     """The user an MCP access token signs in, if it is valid for this resource and its grant stands."""
     try:
-        payload = jwt.decode(token, get_settings().secret_key, algorithms=[ALGO], audience=expected_resource)
+        payload = jwt.decode(token, get_settings().secret_key, algorithms=[ALGO], audience=resource(base),
+                             issuer=base, options={"require": ["iss", "exp", "sub"]})
         gid = uuid.UUID(payload["gid"])
     except (jwt.PyJWTError, KeyError, ValueError):
         return None
-    if payload.get("typ") != "mcp":
+    if payload.get("typ") != "mcp" or payload.get("scope") != SCOPE:
         return None
     grant = await db.get(OAuthGrant, gid)
-    if grant is None or aware(grant.expires_at) <= utcnow() or grant.user is None or not grant.user.is_active:
+    if (grant is None or grant.resource != resource(base) or grant.scope != SCOPE
+            or str(grant.user_id) != payload["sub"] or grant.client.blocked
+            or aware(grant.expires_at) <= utcnow() or grant.user is None or not grant.user.is_active):
         return None
     now = utcnow()
     if grant.last_used_at is None or now - aware(grant.last_used_at) > TOUCH_EVERY:
@@ -137,29 +139,15 @@ async def user_for(db: AsyncSession, token: str, expected_resource: str) -> User
     return grant.user
 
 
-# --------------------------------------------------------------------------- authorization requests
-def sign_request(fields: dict) -> str:
-    """The pending authorization request, carried by the consent page (signed, short-lived)."""
-    payload = fields | {"typ": "oauth_request", "exp": utcnow() + REQUEST_TTL}
-    return jwt.encode(payload, get_settings().secret_key, algorithm=ALGO)
-
-
-def read_request(token: str) -> dict | None:
-    try:
-        payload = jwt.decode(token, get_settings().secret_key, algorithms=[ALGO])
-    except jwt.PyJWTError:
-        return None
-    return payload if payload.get("typ") == "oauth_request" else None
-
-
 # --------------------------------------------------------------------------- redirect URIs
 def redirect_uri_ok(uri: str) -> bool:
     """HTTPS, http on this computer (native apps), or an app's own scheme; never a fragment."""
     try:
         u = urlparse(uri)
+        _ = u.port
     except ValueError:
         return False
-    if u.fragment or not u.scheme or len(uri) > 2000:
+    if "#" in uri or "\x00" in uri or u.username is not None or not u.scheme or len(uri) > 2000:
         return False
     if u.scheme == "https":
         return bool(u.hostname)
@@ -170,6 +158,8 @@ def redirect_uri_ok(uri: str) -> bool:
 
 def redirect_matches(registered: list[str], uri: str) -> bool:
     """Exact match; on loopback, any port (RFC 8252 §7.3: native apps pick theirs at run time)."""
+    if not redirect_uri_ok(uri):
+        return False
     if uri in registered:
         return True
     u = urlparse(uri)
@@ -177,7 +167,7 @@ def redirect_matches(registered: list[str], uri: str) -> bool:
         return False
     for r in registered:
         v = urlparse(r)
-        if (v.scheme, v.hostname, v.path, v.query) == (u.scheme, u.hostname, u.path, u.query):
+        if (v.scheme, v.hostname, v.path, v.params, v.query) == (u.scheme, u.hostname, u.path, u.params, u.query):
             return True
     return False
 
@@ -188,37 +178,43 @@ class MetadataError(Exception):
 
 
 def is_metadata_client_id(client_id: str) -> bool:
-    u = urlparse(client_id)
-    return u.scheme == "https" and bool(u.hostname) and u.path not in ("", "/")
+    try:
+        u = urlparse(client_id)
+        return (u.scheme == "https" and bool(u.hostname) and u.username is None and u.port != 0
+                and u.path not in ("", "/") and "#" not in client_id and len(client_id) <= 500)
+    except ValueError:
+        return False
 
 
-def _public_address(host: str, port: int) -> None:
-    """Refuse hosts that resolve to this network (the document is fetched from the server)."""
+def _public_address(host: str, port: int) -> str:
+    """Resolve once and return a numeric address, never the original DNS name."""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         raise MetadataError("cannot resolve the client's host") from e
+    if not infos:
+        raise MetadataError("cannot resolve the client's host")
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if not ip.is_global:
+        if not ip.is_global or ip.is_multicast:
             raise MetadataError("the client's host is not a public address")
+    return infos[0][4][0]
 
 
 async def fetch_client_metadata(client_id: str) -> dict:
-    """The client metadata document whose URL is the client_id (checked, at most 64 kB)."""
+    """Fetch at most 64 KiB, pinning the checked address while retaining TLS identity."""
+    import anyio.to_thread
+
     mount = next((t for p, t in METADATA_MOUNTS.items() if client_id.startswith(p)), None)
-    u = urlparse(client_id)
-    if mount is None:
-        import anyio.to_thread
-        await anyio.to_thread.run_sync(_public_address, u.hostname, u.port or 443)
     try:
+        url = httpx.URL(client_id)
+        headers = {"Accept": "application/json", "Host": url.netloc.decode("ascii")}
+        hostname = url.raw_host.decode("ascii")
+        if mount is None:
+            address = await anyio.to_thread.run_sync(_public_address, hostname, url.port or 443)
+            url = url.copy_with(host=address)
         async with httpx.AsyncClient(transport=mount, timeout=5, follow_redirects=False, trust_env=False) as http:
-            async with http.stream("GET", client_id, headers={"Accept": "application/json"}) as r:
-                if mount is None:  # the address actually reached (the name may have changed since)
-                    stream = r.extensions.get("network_stream")
-                    peer = stream.get_extra_info("server_addr") if stream is not None else None
-                    if not peer or not ipaddress.ip_address(peer[0]).is_global:
-                        raise MetadataError("the client's host is not a public address")
+            async with http.stream("GET", url, headers=headers, extensions={"sni_hostname": hostname}) as r:
                 if r.status_code != 200:
                     raise MetadataError(f"the client metadata document answered {r.status_code}")
                 body = b""
@@ -226,7 +222,7 @@ async def fetch_client_metadata(client_id: str) -> dict:
                     body += chunk
                     if len(body) > 64 * 1024:
                         raise MetadataError("the client metadata document is too large")
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
         raise MetadataError("cannot fetch the client metadata document") from e
     try:
         doc = json.loads(body)
