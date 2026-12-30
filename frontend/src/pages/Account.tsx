@@ -3,7 +3,7 @@ import { api } from "../api";
 import { useAuth } from "../auth";
 import { ErrorText, timeAgo, useLoad, useToast } from "../components/ui";
 
-interface ConnectedApp { id: string; client_name: string; client_uri: string | null; created_at: string; last_used_at: string | null }
+interface ConnectedApp { client_id: string; client_name: string; client_uri: string | null; created_at: string; last_used_at: string | null }
 interface ApiToken { id: string; name: string; prefix: string; created_at: string; last_used_at: string | null; expires_at: string | null }
 
 export function Account() {
@@ -129,7 +129,8 @@ function ConnectedApps() {
   const { data, error, reload } = useLoad(() => api.get<ConnectedApp[]>("/me/apps"), []);
   const disconnect = async (a: ConnectedApp) => {
     if (!confirm(`Disconnect ${a.client_name}? It is signed out at once.`)) return;
-    try { await api.del(`/me/apps/${a.id}`); reload(); } catch (x) { toast((x as Error).message, "error"); }
+    try { await api.del(`/me/apps?client_id=${encodeURIComponent(a.client_id)}`); } catch (x) { toast((x as Error).message, "error"); }
+    reload();
   };
   return (
     <section className="panel" style={{ marginTop: 16 }}>
@@ -145,7 +146,7 @@ function ConnectedApps() {
             <thead><tr><th>App</th><th>Connected</th><th>Last used</th><th /></tr></thead>
             <tbody>
               {data.map((a) => (
-                <tr key={a.id}>
+                <tr key={a.client_id}>
                   <td dir="auto">{a.client_name}{a.client_uri && <div className="muted small-text">{a.client_uri}</div>}</td>
                   <td className="muted">{timeAgo(a.created_at)}</td>
                   <td className="muted">{a.last_used_at ? timeAgo(a.last_used_at) : "never"}</td>
