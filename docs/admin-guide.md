@@ -504,7 +504,7 @@ Flowforge is an MCP server (`https://<flowforge>/api/mcp`). Clients that take on
 the hosted chat assistants, connect with the standard MCP sign-in flow (OAuth 2.1, as the MCP
 specification defines it), with Flowforge as its own authorization server:
 
-1. Set `FLOWFORGE_PUBLIC_URL` to Flowforge's HTTPS address, and restart the `api`. Without it the
+1. Set `FLOWFORGE_PUBLIC_URL` to the HTTPS origin (for example `https://flowforge.example.com`) and restart the `api`. A path prefix, query or fragment disables MCP sign-in. Without it the
    sign-in is offered only to a Flowforge opened on `localhost` (to try it on one computer).
 2. Hosted assistants connect from their provider's servers: that address must be reachable from
    the internet, with a certificate they trust (7.3). The TLS proxy must pass
@@ -517,7 +517,7 @@ specification defines it), with Flowforge as its own authorization server:
    admin; a viewer sees none).
 
 Access tokens last an hour and work only on `/api/mcp`; the client renews them with a refresh
-token that changes at each use (an old one used again signs the app out) and lapses after 30 days
+token that changes at each use (reuse or presentation by another client signs the app out) and lapses after 30 days
 unused. Users see and disconnect their apps on the *Account* page; admins see every registered
 app on the *Users* page. **Revoke** signs everyone out and removes a dynamic registration.
 For metadata clients, **Block** signs everyone out and prevents sign-in from that client URL

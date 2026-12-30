@@ -11,6 +11,7 @@ The issuer is FLOWFORGE_PUBLIC_URL; with none set, only a Flowforge reached on t
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import ipaddress
@@ -68,7 +69,13 @@ async def issuer(request: Request) -> str | None:
 
     configured = get_settings().public_url.strip().rstrip("/")
     if configured:
-        u = urlparse(configured)
+        try:
+            u = urlparse(configured)
+            if (not u.hostname or u.username is not None or u.port == 0 or u.path or u.params
+                    or "?" in configured or "#" in configured):
+                return None
+        except ValueError:
+            return None
         return configured if u.scheme == "https" or (u.scheme == "http" and u.hostname in LOCAL_HOSTS) else None
     peer = request.client.host if request.client else ""
     try:
@@ -153,7 +160,15 @@ def redirect_uri_ok(uri: str) -> bool:
         return bool(u.hostname)
     if u.scheme == "http":
         return u.hostname in LOCAL_HOSTS
-    return u.scheme.lower() not in {"javascript", "data", "file", "vbscript", "about", "blob"} and "." in u.scheme
+    # Native callbacks include both reverse-domain schemes and cursor://… .
+    if u.scheme in {"javascript", "data", "file", "vbscript", "about", "blob", "intent", "view-source"}:
+        return False
+    return "." in u.scheme or bool(u.hostname or u.path.startswith("/"))
+
+
+def valid_redirects(uris: object) -> bool:
+    return (isinstance(uris, list) and 1 <= len(uris) <= 10
+            and all(isinstance(uri, str) and redirect_uri_ok(uri) for uri in uris))
 
 
 def redirect_matches(registered: list[str], uri: str) -> bool:
@@ -186,8 +201,8 @@ def is_metadata_client_id(client_id: str) -> bool:
         return False
 
 
-def _public_address(host: str, port: int) -> str:
-    """Resolve once and return a numeric address, never the original DNS name."""
+def _public_addresses(host: str, port: int) -> list[str]:
+    """Resolve once and validate every result before making any connections."""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError) as e:
@@ -198,31 +213,42 @@ def _public_address(host: str, port: int) -> str:
         ip = ipaddress.ip_address(info[4][0])
         if not ip.is_global or ip.is_multicast:
             raise MetadataError("the client's host is not a public address")
-    return infos[0][4][0]
+    return list(dict.fromkeys(info[4][0] for info in infos))
+
+
+async def _metadata_body(http: httpx.AsyncClient, url: httpx.URL, addresses: list[str]) -> bytes:
+    headers = {"Accept": "application/json", "Host": url.netloc.decode("ascii")}
+    extensions = {"sni_hostname": url.raw_host.decode("ascii")}
+    for address in addresses:
+        try:
+            async with http.stream("GET", url.copy_with(host=address), headers=headers, extensions=extensions) as r:
+                if r.status_code != 200:
+                    raise MetadataError(f"the client metadata document answered {r.status_code}")
+                body = bytearray()
+                async for chunk in r.aiter_bytes():
+                    if len(body) + len(chunk) > 64 * 1024:
+                        raise MetadataError("the client metadata document is too large")
+                    body.extend(chunk)
+                return bytes(body)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            continue  # e.g. this deployment has no IPv6 route
+    raise MetadataError("cannot fetch the client metadata document")
 
 
 async def fetch_client_metadata(client_id: str) -> dict:
-    """Fetch at most 64 KiB, pinning the checked address while retaining TLS identity."""
+    """Pin each connection to a checked address and retain the original TLS identity."""
     import anyio.to_thread
 
     mount = next((t for p, t in METADATA_MOUNTS.items() if client_id.startswith(p)), None)
     try:
         url = httpx.URL(client_id)
-        headers = {"Accept": "application/json", "Host": url.netloc.decode("ascii")}
         hostname = url.raw_host.decode("ascii")
-        if mount is None:
-            address = await anyio.to_thread.run_sync(_public_address, hostname, url.port or 443)
-            url = url.copy_with(host=address)
-        async with httpx.AsyncClient(transport=mount, timeout=5, follow_redirects=False, trust_env=False) as http:
-            async with http.stream("GET", url, headers=headers, extensions={"sni_hostname": hostname}) as r:
-                if r.status_code != 200:
-                    raise MetadataError(f"the client metadata document answered {r.status_code}")
-                body = b""
-                async for chunk in r.aiter_bytes():
-                    body += chunk
-                    if len(body) > 64 * 1024:
-                        raise MetadataError("the client metadata document is too large")
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
+        addresses = [hostname] if mount else await anyio.to_thread.run_sync(_public_addresses, hostname, url.port or 443)
+        # Bound total connection and download time even for hosts with many records.
+        async with asyncio.timeout(10), httpx.AsyncClient(transport=mount, timeout=5, follow_redirects=False,
+                                                          trust_env=False) as http:
+            body = await _metadata_body(http, url, addresses)
+    except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
         raise MetadataError("cannot fetch the client metadata document") from e
     try:
         doc = json.loads(body)
@@ -231,8 +257,8 @@ async def fetch_client_metadata(client_id: str) -> dict:
     if not isinstance(doc, dict) or doc.get("client_id") != client_id:
         raise MetadataError("the client metadata document names another client_id")
     uris = doc.get("redirect_uris")
-    if not isinstance(uris, list) or not uris or not all(isinstance(x, str) and redirect_uri_ok(x) for x in uris):
-        raise MetadataError("the client metadata document has no valid redirect_uris")
+    if not valid_redirects(uris):
+        raise MetadataError("the client metadata document must list 1 to 10 valid redirect_uris")
     if doc.get("token_endpoint_auth_method", "none") != "none":
         raise MetadataError("only public clients (token_endpoint_auth_method none) may use a metadata document")
     return doc

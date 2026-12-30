@@ -34,7 +34,7 @@ METADATA_FETCHES = (60, 3600)  # client metadata documents fetched per hour for 
 async def _base(request: Request) -> str:
     base = await oauth.issuer(request)
     if base is None:
-        raise HTTPException(404, "MCP sign-in is off: set FLOWFORGE_PUBLIC_URL to Flowforge's https address")
+        raise HTTPException(404, "MCP sign-in is off: set FLOWFORGE_PUBLIC_URL to an HTTPS origin without a path, query or fragment")
     return base
 
 
@@ -110,8 +110,7 @@ async def register(request: Request, db: AsyncSession = Depends(get_db)):
     if not isinstance(body, dict):
         return _oauth_error("invalid_client_metadata", "the body is not a JSON object")
     uris = body.get("redirect_uris")
-    if not isinstance(uris, list) or not uris or len(uris) > 10 or \
-            not all(isinstance(u, str) and oauth.redirect_uri_ok(u) for u in uris):
+    if not oauth.valid_redirects(uris):
         return _oauth_error("invalid_redirect_uri", "redirect_uris: 1 to 10 https URLs, http on localhost, or an app's own scheme")
     method = body.get("token_endpoint_auth_method", "client_secret_basic")
     if method not in ("none", "client_secret_post", "client_secret_basic"):
@@ -236,9 +235,14 @@ class ConsentIn(BaseModel):
     approve: bool
 
 
+# PostgreSQL FOR KEY SHARE allows concurrent users of the same app while
+# ordering consent and token issuance against the administrator's FOR UPDATE.
+_CLIENT_LOCK = {"read": True, "key_share": True}
+
+
 async def _pending(db: AsyncSession, token: str) -> tuple[dict, OAuthClient]:
     pending = await db.get(OAuthRequest, oauth.digest(token))
-    client = await db.get(OAuthClient, pending.client_id, with_for_update=True) if pending else None
+    client = await db.get(OAuthClient, pending.client_id, with_for_update=_CLIENT_LOCK) if pending else None
     if not pending or not client or client.blocked or oauth.aware(pending.expires_at) <= oauth.utcnow():
         raise HTTPException(404, "this sign-in request has expired: start again from the app")
     return pending.fields, client
@@ -276,6 +280,9 @@ async def consent(token: str, body: ConsentIn, db: AsyncSession = Depends(get_db
 
 # --------------------------------------------------------------------------- token
 async def _authenticate(request: Request, form, db: AsyncSession) -> OAuthClient | JSONResponse:
+    if any(not isinstance(value, str) for _, value in form.multi_items()):
+        await form.close()
+        return _oauth_error("invalid_request", "OAuth form fields must be text")
     client_id, secret = form.get("client_id"), form.get("client_secret")
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("basic "):
@@ -286,7 +293,7 @@ async def _authenticate(request: Request, form, db: AsyncSession) -> OAuthClient
             return _oauth_error("invalid_client", "malformed Basic credentials", 401)
     if not isinstance(client_id, str) or len(client_id) > 500 or "\x00" in client_id:
         return _oauth_error("invalid_client", "invalid client id", 401)
-    client = await db.get(OAuthClient, client_id, with_for_update=True)
+    client = await db.get(OAuthClient, client_id, with_for_update=_CLIENT_LOCK)
     if client is None or client.blocked:
         return _oauth_error("invalid_client", "unknown client", 401)
     if client.secret_hash and not (secret and secrets.compare_digest(oauth.digest(secret), client.secret_hash)):
@@ -358,12 +365,16 @@ async def token(request: Request, db: AsyncSession = Depends(get_db)):
         if grant is None:
             # An old refresh token used again: someone else may hold it. Sign the app out.
             reused = (await db.execute(select(OAuthGrant).where(OAuthGrant.previous_refresh_hash == presented))).scalar_one_or_none()
-            if reused is not None and reused.client_id == client.id:
+            if reused is not None:
                 await db.delete(reused)
                 await db.commit()
             return _oauth_error("invalid_grant", "the refresh token is unknown, used or revoked")
-        if (grant.client_id != client.id or grant.resource != oauth.resource(base)
-                or oauth.aware(grant.expires_at) <= now or not grant.user.is_active):
+        if grant.client_id != client.id:
+            # A different authenticated client has the secret. Revoke the whole grant.
+            await db.execute(delete(OAuthGrant).where(OAuthGrant.id == grant.id))
+            await db.commit()
+            return _oauth_error("invalid_grant", "the refresh token is unknown, used or revoked")
+        if grant.resource != oauth.resource(base) or oauth.aware(grant.expires_at) <= now or not grant.user.is_active:
             return _oauth_error("invalid_grant", "the refresh token is expired or not this client's")
         refresh = oauth.new_secret("ffrt_")
         # Rotated only if the token is still the current one: of two refreshes with it, one wins.
