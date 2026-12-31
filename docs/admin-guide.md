@@ -181,7 +181,7 @@ Compose they both read `.env`.
 | `FLOWFORGE_ADMIN_PASSWORD` | `admin` | Password of that first administrator. Same rule: only read when the user table is empty. |
 | `FLOWFORGE_JWT_EXPIRE_MINUTES` | `720` (12 h) | How long a sign-in lasts. Disabling a user takes effect on their next request, whatever this value. |
 | `FLOWFORGE_DATABASE_URL` | `postgresql+asyncpg://flowforge:flowforge@localhost:5432/flowforge` | Database. Set by `docker-compose.yml` from `FLOWFORGE_DB_PASSWORD`. Must use the `postgresql+asyncpg://` driver (`sqlite+aiosqlite://` works for development only). |
-| `FLOWFORGE_CORS_ORIGINS` | `["http://localhost:5173","http://localhost:3000"]` | Web origins allowed to call the API from a browser. Only needed when the web app is served from another origin than the API; the `ui` container serves both from one origin. |
+| `FLOWFORGE_CORS_ORIGINS` | `["http://localhost:5173","http://localhost:3000"]` | Web origins allowed to call the API from a browser. Only needed when the web app is served from another origin than the API; the `ui` container serves both from one origin. The MCP endpoints answer any origin whatever this says (6.7). |
 | `FLOWFORGE_SERVICE_TIMEOUT_S` | `30` | Timeout of one HTTP request to a service: an invocation, a status poll, a health check. Long jobs are not limited by it: they run as asynchronous or streamed jobs. |
 | `FLOWFORGE_S3_ENDPOINT` | none | File storage endpoint (any S3-compatible API: SeaweedFS, AWS S3, Garage, MinIO…). Set by `docker-compose.yml` to the bundled SeaweedFS. Empty: Flowforge runs without file support. |
 | `FLOWFORGE_S3_SERVICE_ENDPOINT` | the S3 endpoint | Endpoint written in the signed URLs given to services, when services reach the storage at another address than the API does. |
@@ -510,6 +510,11 @@ specification defines it), with Flowforge as its own authorization server:
    the internet, with a certificate they trust (7.3). The TLS proxy must pass
    `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/oauth/`
    and `/connect` to port 3000 like the rest.
+   MCP clients that run in a web page sign in the same way: `/api/mcp`, the two
+   `/.well-known/…` documents, `/oauth/register`, `/oauth/token` and `/oauth/revoke` answer any
+   origin (CORS `*`, never with credentials). They take no cookies, only a token, a PKCE verifier
+   or a client secret, so a page on another site can do nothing there that it could not do
+   without a browser. The rest of the API still answers only `FLOWFORGE_CORS_ORIGINS`.
 3. A user adds `https://<flowforge>/api/mcp` in the client. The client registers itself (dynamic
    client registration, or a client metadata document at an HTTPS URL), the browser opens
    Flowforge's sign-in page, then a consent page naming the app and the account. Once allowed,

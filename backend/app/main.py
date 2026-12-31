@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from . import approvals, db, events
 from .config import get_settings
 from .models import Role, User
+from .public_cors import PublicCORS
 from . import model_registry
 from .routers import (approvals as approvals_router, artifacts, chat as chat_router, auth, hooks, instances, mcp, metrics, models, oauth as oauth_router, runs, schedules, services, storage as storage_router, tokens, tools,
                       users, workflows)
@@ -67,6 +68,8 @@ def create_app() -> FastAPI:
         CORSMiddleware, allow_origins=get_settings().cors_origins, allow_credentials=True,
         allow_methods=["*"], allow_headers=["*"],
     )
+    app.add_middleware(PublicCORS)  # added last, so outermost: the MCP endpoints answer any origin
+
     for r in (auth.router, users.router, services.router, workflows.router, artifacts.router, runs.router, instances.router, schedules.router, models.router, metrics.router,
               mcp.router, tokens.router, tools.router, approvals_router.router,
               chat_router.router, hooks.router, storage_router.router, oauth_router.router):
