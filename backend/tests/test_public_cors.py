@@ -112,6 +112,29 @@ async def test_mcp_allows_the_listed_web_clients(api, monkeypatch):
     assert r.status_code == 403
 
 
+@pytest.mark.parametrize(
+    ("configured", "sent", "rejected"),
+    [
+        ("https://bücher.example", "https://xn--bcher-kva.example", "https://xn--bcher-kva.example:8443"),
+        ("https://faß.example", "https://xn--fa-hia.example", "https://fass.example"),
+        ("https://[2001:0db8:0:0:0:0:0:1]:8443", "https://[2001:db8::1]:8443", "https://[2001:db8::1]:9443"),
+    ],
+)
+async def test_mcp_normalizes_idn_and_ipv6_origins(api, monkeypatch, configured, sent, rejected):
+    configure(monkeypatch, MCP_ORIGINS=f'["{configured}"]')
+    r = await preflight(api, MCP, sent)
+    assert r.status_code == 204
+    assert r.headers["access-control-allow-origin"] == sent
+    admin = await login(api)
+    r = await api.post(MCP, json=PING, headers={**admin, "Origin": sent})
+    assert r.status_code == 200
+    assert r.headers["access-control-allow-origin"] == sent
+    r = await preflight(api, MCP, rejected)
+    assert r.status_code == 403
+    r = await api.post(MCP, json=PING, headers={**admin, "Origin": rejected})
+    assert r.status_code == 403
+
+
 async def test_pages_on_this_computer_only_without_a_public_address(api, monkeypatch):
     for url, expected in [("", 200), ("https://ff.test", 403), ("https://ff.test/with-a-path", 403)]:
         configure(monkeypatch, PUBLIC_URL=url)
