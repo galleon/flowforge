@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ChatExperience } from "../api";
 import { loadAvatar } from "./avatar";
 import type { Player } from "./speech";
@@ -7,7 +7,7 @@ import type { Player } from "./speech";
 export function AvatarStage({ player, preset }: { player?: Player; preset?: ChatExperience["avatar_preset"] }) {
   const [renderState, setRenderState] = useState("");
   const container = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!container.current) return;
     const host = document.createElement("div");
     host.style.cssText = "width:100%;height:100%;position:relative";
@@ -15,7 +15,7 @@ export function AvatarStage({ player, preset }: { player?: Player; preset?: Chat
     let cancelled = false;
     let dispose: (() => void) | undefined;
     setRenderState("Loading avatar…");
-    void loadAvatar(host, () => cancelled, preset).then(driver => {
+    const ready = loadAvatar(host, () => cancelled, preset).then(driver => {
       if (!driver) return;
       if (cancelled) return driver.dispose();
       if (player) player.avatar = driver;
@@ -27,7 +27,13 @@ export function AvatarStage({ player, preset }: { player?: Player; preset?: Chat
         setRenderState(player ? "Avatar unavailable. Audio and text are still available." : "Avatar unavailable.");
       }
     });
-    return () => { cancelled = true; dispose?.(); host.remove(); };
+    if (player) player.avatarReady = ready;
+    return () => {
+      cancelled = true;
+      if (player?.avatarReady === ready) player.avatarReady = undefined;
+      dispose?.();
+      host.remove();
+    };
   }, [player, preset]);
 
   const height = player ? "min(36dvh, 340px)" : 210;

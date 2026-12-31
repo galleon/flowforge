@@ -91,6 +91,7 @@ export class Player {
   private source?: AudioBufferSourceNode;
   private frame = 0;
   avatar?: AvatarDriver;
+  avatarReady?: Promise<void>;
 
   private audio() {
     return this.context ??= new AudioContext();
@@ -142,6 +143,22 @@ export class Player {
       const parts = decoded(ctx, load, signal);
       let current = await parts.next();
       timing("decoded");
+      // Decode in parallel with the renderer. A stalled model must not disable speech.
+      if (!current.done && this.avatarReady && !this.avatar) {
+        signal.throwIfAborted();
+        status("Loading avatar");
+        const ready = this.avatarReady;
+        await new Promise<void>(resolve => {
+          const finish = () => {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", finish);
+            resolve();
+          };
+          const timer = setTimeout(finish, 5000);
+          signal.addEventListener("abort", finish);
+          ready.then(finish, finish);
+        });
+      }
       let firstAudio = true, firstFrame = true;
       let shown = "";
       while (!current.done) {

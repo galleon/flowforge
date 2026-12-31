@@ -186,7 +186,10 @@ async def test_voice_navigation():
             if key == "b":
                 waiting.set()
                 await release.wait()
-            return await route.fulfill(json={"id": key, "assistant": assistants[key], "messages": []})
+            pending = [{"id": "approval", "role": "assistant", "status": "pending",
+                        "progress": {"state": "waiting", "detail": "Awaiting review"}}]
+            return await route.fulfill(json={"id": key, "assistant": assistants[key],
+                                             "messages": pending if key == "a" and waiting.is_set() else []})
         data = {"auth/me": {"role": "viewer", "email": "visitor@example.org"},
                 "assistants": list(assistants.values()), "conversations": history}
         await route.fulfill(json=data.get(path, []))
@@ -233,6 +236,7 @@ async def test_voice_navigation():
             release.set()
         await page.wait_for_load_state("networkidle")
         await expect(page.locator(".chat-head strong")).to_have_text("Assistant a")
+        await expect(page.locator(".chat-progress.waiting")).to_be_visible()
         assert not messages
         await browser.close()
 

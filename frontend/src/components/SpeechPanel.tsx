@@ -117,7 +117,7 @@ export function SpeechPanel({ header, mode: { selected, select, muted, setMuted 
     </div>
     <section className={mode === "Voice" && !showText ? "voice-panel" : undefined} aria-label="Spoken replies">
       {settings.microphone && <div className="row"><VoiceInput key={mode} {...voice} direct={mode === "Voice"} interrupt={stop} /></div>}
-      {failed && <span role="status" className="small-text">{status}</span>}
+      {(failed || status === "Loading avatar") && <span role="status" className="small-text">{status}</span>}
       {mode === "Avatar" && <AvatarStage player={player} preset={policy?.avatar_preset} />}
     </section>
   </>;

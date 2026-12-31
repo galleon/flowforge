@@ -112,7 +112,8 @@ export function ChatView({ mode, visitor, assistant, conversation, onSend, trans
   const pending = messages.some((m) => m.status === "pending");
   const last = messages[messages.length - 1];
   const voiceMode = mode.selected === "Voice" && assistant.multimodal?.microphone && assistant.multimodal.enabled;
-  const voiceOnly = voiceMode && !mode.muted && !showText && !draft && !attached.length && !error && last?.status !== "failed";
+  const waiting = last?.status === "pending" && last.progress?.state === "waiting";
+  const voiceOnly = !waiting && voiceMode && !mode.muted && !showText && !draft && !attached.length && !error && last?.status !== "failed";
 
   useLayoutEffect(() => {
     const el = scroller.current;

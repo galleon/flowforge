@@ -351,3 +351,11 @@ or frequent language mix-ups, choose English or French. This sets `chat_experien
 to `en` or `fr` and passes a language hint to Whisper. Omitting the field or using `auto` keeps the
 original request format. Update the Whisper service alongside the API for explicit languages.
 This setting does not change the assistant's reply language or voice.
+
+### Starting a reply
+
+Avatar mode loads the renderer while preparing the first audio phrase. If the
+renderer is still starting after decoding, the player shows “Loading avatar”
+and waits up to five seconds. Failure or timeout allows audio and captions to
+continue. Muting or leaving the conversation cancels the wait. In Voice mode
+the approval message remains visible even when the transcript is collapsed.

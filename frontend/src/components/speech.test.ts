@@ -119,3 +119,35 @@ it("decodes ahead but reveals the next phrase only when its audio starts", async
   await playing;
   expect(status).toHaveBeenLastCalledWith("");
 });
+
+it.each(["ready", "timeout", "stop", "failure"])("coordinates cold avatar startup with playback (%s)", async outcome => {
+  vi.useFakeTimers();
+  try {
+    const status = vi.fn(), start = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    vi.stubGlobal("AudioContext", class {
+      state = "running";
+      currentTime = 0;
+      resume = async () => {};
+      decodeAudioData = async () => ({});
+      createBufferSource() {
+        return { connect() {}, disconnect() {}, onended: () => {}, start() { start(); this.onended(); } };
+      }
+    });
+    const player = new Player();
+    let release!: () => void, fail!: () => void;
+    player.avatarReady = new Promise<void>((resolve, reject) => { release = resolve; fail = reject; });
+    const playing = player.play(async () => new ArrayBuffer(4), status);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status).toHaveBeenLastCalledWith("Loading avatar");
+    expect(start).not.toHaveBeenCalled();
+    if (outcome === "stop") player.stop();
+    else if (outcome === "timeout") await vi.advanceTimersByTimeAsync(5000);
+    else if (outcome === "failure") fail();
+    else release();
+    await playing;
+    expect(start).toHaveBeenCalledTimes(outcome === "stop" ? 0 : 1);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
