@@ -80,9 +80,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const login = useCallback(async (email: string, password: string) => {
-    const { access_token } = await api.post<{ access_token: string }>("/auth/login", { email, password });
-    setToken(access_token);
+    // Numbered before the request: if another tab signs in while it is on its way, that newer
+    // sign-in stands, and this one's token is never stored.
     const mine = ++generation.current;
+    const { access_token } = await api.post<{ access_token: string }>("/auth/login", { email, password });
+    if (mine !== generation.current) return;
+    setToken(access_token);
     try {
       const me = await api.get<User>("/auth/me");
       if (mine === generation.current) setUser(me);
