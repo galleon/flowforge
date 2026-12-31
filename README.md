@@ -47,7 +47,7 @@
 - **Documents and RAG.** Docling conversion, field extraction to a JSON Schema, and vector search
   with pgvector.
 - **MCP in both directions.** Import MCP servers as services, and offer your workflows as tools
-  to any MCP client.
+  to any MCP client, which can sign in by URL alone (the standard MCP sign-in, OAuth 2.1).
 - **Costs in view.** Tokens and cost per node, run and model, and an Overview page of
   configurable charts.
 - **Self-hosted and multi-user.** Roles, encrypted secrets, personal API tokens, files on any

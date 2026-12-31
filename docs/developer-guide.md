@@ -383,9 +383,9 @@ Changing `FLOWFORGE_SECRET_KEY` makes stored secrets unreadable: set them again.
 | `GET/POST /api/me/tokens`, `DELETE /api/me/tokens/{id}` (personal API tokens `ffk_…`, usable as `Bearer` everywhere) | viewer+ |
 | `POST /api/mcp` (MCP server: instances offered as tools, plus `get_run`) | editor+ to call |
 | `GET /.well-known/oauth-protected-resource[/api/mcp]`, `GET /.well-known/oauth-authorization-server`, `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` (standard MCP sign-in, OAuth 2.1; at the root, not under `/api`) | public (client auth where OAuth asks) |
-| `GET/POST /api/oauth/requests/{request}` (the consent page: details, allow or refuse) | viewer+ |
+| `GET/POST /api/oauth/requests/{request}` (the consent page: details, then `{approve, user_id}` to allow or refuse; `user_id` is the account the page shows, 409 if another is signed in; each request is answered once) | viewer+ |
 | `GET /api/me/apps`, `DELETE /api/me/apps?client_id=&user_id=` (your connected MCP apps; disconnecting removes every sign-in from that app; `user_id` is the account the page shows, 409 if another is signed in) | viewer+ |
-| `GET /api/oauth/clients`, `DELETE /api/oauth/clients?client_id=` (registered MCP apps; revoke) | admin |
+| `GET /api/oauth/clients`, `DELETE /api/oauth/clients?client_id=` (registered MCP apps; signs everyone out of the app, removes a dynamic registration and blocks a metadata client), `POST /api/oauth/clients/unblock?client_id=` | admin |
 | `POST /api/tools/call` (agent nodes call their tools; tool token from `context.tools`) | tool token |
 | `GET /api/approvals` (`?status=pending\|decided\|all`, `run_id`, `mine`), `GET /api/approvals/{id}` | viewer+ |
 | `GET /api/approvals/events` (SSE: `pending`, the requests you may decide, again on every change) | viewer+ |
