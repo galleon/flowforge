@@ -19,7 +19,13 @@ interface Pending {
 export function Connect() {
   // Also cover client-side navigation from an embedded page and dev servers.
   if (window.self !== window.top) return <p>Open Flowforge in a separate tab to connect an app.</p>;
-  return <Consent />;
+  return <ConsentFor />;
+}
+
+/** Starts afresh for each account signed in, so the details shown are never the previous account's. */
+function ConsentFor() {
+  const { user } = useAuth();
+  return <Consent key={user?.id ?? ""} />;
 }
 
 function Consent() {

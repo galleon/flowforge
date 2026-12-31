@@ -31,8 +31,10 @@ function Shell() {
   const location = useLocation();
   if (!ready) return null;
   if (!user) return <Navigate to="/login" state={{ from: location.pathname + location.search }} replace />;
+  // Keyed by account: a sign-in change starts every page afresh, so nothing the previous account
+  // loaded or created (a new API token on show, say) stays on screen.
   return (
-    <ApprovalsProvider>
+    <ApprovalsProvider key={user.id}>
     <div className="shell">
       <nav className="sidebar" aria-label="Main">
         <div className="brand">

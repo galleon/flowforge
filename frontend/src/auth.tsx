@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, getToken, setToken, TOKEN_KEY, unauthorized, type Role, type User } from "./api";
 
 interface AuthState {
@@ -22,34 +22,52 @@ export const canEdit = (user: User | null, ownerId: string | null) =>
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
+  // Each change of who is signed in (first load, refresh, sign-in, sign-out) takes a new number,
+  // and an answer from /auth/me counts only if no newer change started while it was on its way:
+  // otherwise a slow answer for an earlier account would replace the one signed in since.
+  const generation = useRef(0);
 
   const logout = useCallback(() => {
+    generation.current++;
     setToken(null);
     setUser(null);
+    setReady(true);
   }, []);
 
-  useEffect(() => {
+  /** Ask the server who the stored token signs in. Until it answers, nothing is shown, so a page
+   * never shows one account while acting as another. */
+  const refresh = useCallback(async () => {
+    const mine = ++generation.current;
     if (!getToken()) {
+      setUser(null);
       setReady(true);
       return;
     }
-    api.get<User>("/auth/me").then(setUser).catch(() => setToken(null)).finally(() => setReady(true));
+    setReady(false);
+    let me: User | null = null;
+    try {
+      me = await api.get<User>("/auth/me");
+    } catch {
+      /* a 401 signs out through the unauthorized event; other errors show the sign-in page */
+    }
+    if (mine !== generation.current) return;
+    setUser(me);
+    setReady(true);
   }, []);
 
   useEffect(() => {
-    const onUnauthorized = () => logout();
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    // Only a 401 for the token stored now signs out: one for a token replaced since (an answer
+    // still on its way when another tab signed in) must not remove the new one.
+    const onUnauthorized = (e: Event) => {
+      if ((e as CustomEvent<string | null>).detail === getToken()) logout();
+    };
     unauthorized.addEventListener("unauthorized", onUnauthorized);
     return () => unauthorized.removeEventListener("unauthorized", onUnauthorized);
   }, [logout]);
-
-  const refresh = useCallback(async () => {
-    if (!getToken()) return setUser(null);
-    try {
-      setUser(await api.get<User>("/auth/me"));
-    } catch {
-      /* a 401 signs out through the unauthorized event */
-    }
-  }, []);
 
   // Every tab shares the stored token: a sign-in or sign-out in another tab changes who this tab
   // acts as, so it shows that account too instead of the one it loaded with.
@@ -64,7 +82,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(async (email: string, password: string) => {
     const { access_token } = await api.post<{ access_token: string }>("/auth/login", { email, password });
     setToken(access_token);
-    setUser(await api.get<User>("/auth/me"));
+    const mine = ++generation.current;
+    try {
+      const me = await api.get<User>("/auth/me");
+      if (mine === generation.current) setUser(me);
+    } finally {
+      if (mine === generation.current) setReady(true);
+    }
   }, []);
 
   return <AuthCtx.Provider value={{ user, ready, login, logout, refresh }}>{children}</AuthCtx.Provider>;

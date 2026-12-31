@@ -436,8 +436,11 @@ export function setToken(token: string | null): void {
   }
 }
 
-/** Fired when the API answers 401 so the app can return to the login page. */
+/** Fired when the API answers 401 so the app can return to the login page. The event's detail is
+ * the token the request was sent with (null for none). */
 export const unauthorized = new EventTarget();
+const signalUnauthorized = (token: string | null) =>
+  unauthorized.dispatchEvent(new CustomEvent("unauthorized", { detail: token }));
 
 export class ApiError extends Error {
   constructor(public status: number, public detail: unknown) {
@@ -475,12 +478,13 @@ export function headers(json: boolean): HeadersInit {
 }
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const sent = getToken();
   const res = await fetch(`/api${path}`, {
     method,
     headers: headers(body !== undefined),
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (res.status === 401 && path !== "/auth/login") unauthorized.dispatchEvent(new Event("unauthorized"));
+  if (res.status === 401 && path !== "/auth/login") signalUnauthorized(sent);
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   const data = text ? safeJson(text) : undefined;
@@ -581,7 +585,7 @@ export function uploadFile(file: File, onProgress?: (fraction: number) => void, 
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
     xhr.onload = () => {
       const data = safeJson(xhr.responseText) as any;
-      if (xhr.status === 401) unauthorized.dispatchEvent(new Event("unauthorized"));
+      if (xhr.status === 401 && !extra) signalUnauthorized(t);
       if (xhr.status >= 200 && xhr.status < 300) resolve(data);
       else reject(new ApiError(xhr.status, data?.detail ?? xhr.responseText));
     };
