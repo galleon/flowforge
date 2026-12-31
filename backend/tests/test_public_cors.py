@@ -113,13 +113,14 @@ async def test_mcp_allows_the_listed_web_clients(api, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("configured", "sent", "wrong_port"),
+    ("configured", "sent", "rejected"),
     [
         ("https://bücher.example", "https://xn--bcher-kva.example", "https://xn--bcher-kva.example:8443"),
+        ("https://faß.example", "https://xn--fa-hia.example", "https://fass.example"),
         ("https://[2001:0db8:0:0:0:0:0:1]:8443", "https://[2001:db8::1]:8443", "https://[2001:db8::1]:9443"),
     ],
 )
-async def test_mcp_normalizes_idn_and_ipv6_origins(api, monkeypatch, configured, sent, wrong_port):
+async def test_mcp_normalizes_idn_and_ipv6_origins(api, monkeypatch, configured, sent, rejected):
     configure(monkeypatch, MCP_ORIGINS=f'["{configured}"]')
     r = await preflight(api, MCP, sent)
     assert r.status_code == 204
@@ -128,9 +129,9 @@ async def test_mcp_normalizes_idn_and_ipv6_origins(api, monkeypatch, configured,
     r = await api.post(MCP, json=PING, headers={**admin, "Origin": sent})
     assert r.status_code == 200
     assert r.headers["access-control-allow-origin"] == sent
-    r = await preflight(api, MCP, wrong_port)
+    r = await preflight(api, MCP, rejected)
     assert r.status_code == 403
-    r = await api.post(MCP, json=PING, headers={**admin, "Origin": wrong_port})
+    r = await api.post(MCP, json=PING, headers={**admin, "Origin": rejected})
     assert r.status_code == 403
 
 

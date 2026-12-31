@@ -15,6 +15,7 @@ Origin header is hidden from it on these paths, so they never answer with creden
 """
 from __future__ import annotations
 
+import idna
 import ipaddress
 import json
 from urllib.parse import urlsplit
@@ -59,11 +60,11 @@ def _origin(value: str) -> str | None:
             return None
     else:
         try:
-            host = raw_host.encode("idna").decode("ascii")
-        except UnicodeError:
+            host = idna.encode(raw_host, uts46=True, transitional=False).decode("ascii")
+        except idna.IDNAError:
             return None
     default = {"http": 80, "https": 443}[u.scheme]
-    return f"{u.scheme}://{host}" + (f":{port}" if port and port != default else "")
+    return f"{u.scheme}://{host}" + (f":{port}" if port is not None and port != default else "")
 
 
 def mcp_origin_allowed(origin: str) -> bool:
