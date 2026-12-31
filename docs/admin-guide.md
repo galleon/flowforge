@@ -514,11 +514,15 @@ specification defines it), with Flowforge as its own authorization server:
    client registration, or a client metadata document at an HTTPS URL), the browser opens
    Flowforge's sign-in page, then a consent page naming the app and the account. Once allowed,
    the client sees the instances offered as tools and runs them as that user (an editor or an
-   admin; a viewer sees none).
+   admin; a viewer sees none). It can also read the status and results of any run that user can
+   see, given its ID, not only the runs it started. The consent page cannot be shown inside
+   another site's frame, and it answers for the account it shows: if another tab signs in as
+   someone else in the meantime, the page shows the new account and asks again.
 
 Access tokens last an hour and work only on `/api/mcp`; the client renews them with a refresh
 token that changes at each use (reuse or presentation by another client signs the app out) and lapses after 30 days
-unused. Users see and disconnect their apps on the *Account* page; admins see every registered
+unused. Users see and disconnect their apps on the *Account* page: disconnecting an app signs out
+every sign-in the user gave it, including any consent it has not yet turned into tokens. Admins see every registered
 app on the *Users* page. **Revoke** signs everyone out and removes a dynamic registration.
 For metadata clients, **Block** signs everyone out and prevents sign-in from that client URL
 until an admin selects **Unblock**. Users must then consent again. Unused registrations expire
