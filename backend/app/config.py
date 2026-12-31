@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     secret_key: str = "change-me-please-change-me-please"
     jwt_expire_minutes: int = 60 * 12
     cors_origins: list[str] = ["http://localhost:5173", "http://localhost:3000"]
+    # Web pages, besides Flowforge itself, whose MCP clients may call /api/mcp from a browser (#39).
+    mcp_origins: list[str] = []
 
     # First admin, created at start-up if no user exists.
     admin_email: str = "admin@flowforge.local"
