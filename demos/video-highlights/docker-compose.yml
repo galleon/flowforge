@@ -11,6 +11,7 @@ services:
     restart: unless-stopped
     environment:
       SERVICE_TOKEN: ${SERVICE_TOKEN:?set SERVICE_TOKEN in .env}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     ports:
       - "${VIDEO_HIGHLIGHTS_PORT:-8121}:8000"
     healthcheck:

@@ -21,6 +21,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
 from flowforge_sdk import Artifact, Context, Service, ServiceError
+from transcription import svc as transcription_svc
 
 TOKEN = os.getenv("SERVICE_TOKEN") or None
 TAGS = ["video", "highlights", "demo"]
@@ -199,7 +200,7 @@ def select_highlights(inputs: SelectIn, config: dict, ctx: Context) -> SelectOut
     )
 
 
-SERVICES = {"probe": probe_svc, "selector": selector_svc}
+SERVICES = {"probe": probe_svc, "selector": selector_svc, "transcribe": transcription_svc}
 app = FastAPI(title="Flowforge Video Highlights demo")
 
 

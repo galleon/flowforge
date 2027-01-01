@@ -31,3 +31,6 @@ node_modules/
 .vscode/
 # model weights downloaded by the gemma4 / embedgemma2 profiles
 hf_cache/
+
+# Demo media downloaded for local video-highlights testing
+demos/video-highlights/testdata/
