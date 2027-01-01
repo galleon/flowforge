@@ -16,6 +16,7 @@ video artifact ──┬─ video-probe ─────────────�
 
 - `video-probe`: reads a video artifact with `ffprobe`, validates the media stream, and returns metadata.
 - `video-transcribe`: asynchronously sends a video artifact to a configurable OpenRouter video model and returns timestamped transcript segments. The first model default is `google/gemini-3.1-flash-lite`.
+- `highlight-ranker`: asynchronously scores short candidate clips with explainable dimensions using the same OpenRouter adapter.
 - `highlight-selector`: accepts typed timestamped candidates and selects non-overlapping segments under a duration budget.
 
 Both services implement the Flowforge v1 service contract and are exposed at:
@@ -23,6 +24,7 @@ Both services implement the Flowforge v1 service contract and are exposed at:
 - `http://localhost:8121/probe`
 - `http://localhost:8121/selector`
 - `http://localhost:8121/transcribe`
+- `http://localhost:8121/rank`
 
 ## Run locally
 
