@@ -153,7 +153,7 @@ Additional vocabulary guidance: {guidance}"""
         "model": config.model,
         "input": [{"role": "user", "content": [
             {"type": "input_text", "text": prompt},
-            {"type": "input_video", "video_url": {"url": f"data:{media_type};base64,{base64.b64encode(video).decode()}"}},
+            {"type": "input_video", "video_url": f"data:{media_type};base64,{base64.b64encode(video).decode()}"},
         ]}],
         "text": {"format": {"type": "json_schema", "name": "video_transcript", "strict": True, "schema": OUTPUT_SCHEMA}},
     }
