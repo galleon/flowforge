@@ -528,7 +528,8 @@ async def public_events(key: str, conversation_id: uuid.UUID, request: Request, 
     return _stream(conversation_id, False, request, alive)
 
 
-SPEECH_STREAM_TIMEOUT = 60
+SPEECH_SYNTHESIS_TIMEOUT = 60
+SPEECH_SEND_TIMEOUT = 30
 SPEECH_ACQUIRE_TIMEOUT = 2
 
 
@@ -541,10 +542,12 @@ class _SpeechStream(StreamingResponse):
                          headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"})
 
     async def __call__(self, scope, receive, send):
+        async def bounded_send(event):
+            async with asyncio.timeout(SPEECH_SEND_TIMEOUT):
+                await send(event)
+
         try:
-            # Include downstream backpressure, even before the first body byte.
-            async with asyncio.timeout(SPEECH_STREAM_TIMEOUT):
-                await super().__call__(scope, receive, send)
+            await super().__call__(scope, receive, bounded_send)
         finally:
             speech.slots.release()
             if not self.charged:
@@ -553,10 +556,18 @@ class _SpeechStream(StreamingResponse):
     async def segments(self, text: str, options: SpeechSettings, binding: str | None):
         parts = speech.phrases(text)
         remaining = speech.MAX_BYTES
+        # The player reads ahead one phrase. Time suspended at yield belongs to playback.
+        budget = SPEECH_SYNTHESIS_TIMEOUT
+        loop = asyncio.get_running_loop()
         try:
             provider = speech.synthesis(binding)
             for index, phrase in enumerate(parts):
-                audio = await provider.synthesize(phrase, options)
+                started = loop.time()
+                async with asyncio.timeout(budget):
+                    audio = await provider.synthesize(phrase, options)
+                budget -= loop.time() - started
+                if budget <= 0:
+                    raise TimeoutError
                 remaining -= len(audio)
                 if not audio or remaining < 0:
                     raise ValueError("invalid speech size")
@@ -603,7 +614,7 @@ async def _speech(db: AsyncSession, conv: Conversation, message_id: uuid.UUID, p
             raise
         return stream
     try:
-        async with speech.slots, asyncio.timeout(60):
+        async with speech.slots, asyncio.timeout(SPEECH_SYNTHESIS_TIMEOUT):
             audio = await speech.synthesis(binding).synthesize(text, options)
     except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, TimeoutError, ValueError):
         raise HTTPException(503, "speech unavailable") from None

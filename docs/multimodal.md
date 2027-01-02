@@ -145,7 +145,9 @@ return 413. Quota or concurrency exhaustion returns 429. Provider failures retur
 The router allows 20 requests per conversation per ten minutes and four concurrent
 syntheses per API process. Enforce aggregate limits at ingress
 for multiple replicas. Text is capped at 3,000 characters, MP3 at 8 MiB, HTTP inactivity
-at 45 seconds and inference at 60 seconds. No truncation of business confirmations.
+at 45 seconds and inference at 60 seconds. Progressive replies share that inference
+budget across phrases. Each send has a separate 30-second limit so time spent waiting
+for the player to read audio does not consume the synthesis budget.
 
 The server resolves only the stored content of a done assistant message in that conversation.
 Existing workflow authors must keep reply safe for the viewer. Prompts, other outputs,

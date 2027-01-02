@@ -132,6 +132,7 @@ async def test_profile_version_and_stream(api, engine, monkeypatch):
 
 async def test_progressive_errors_and_cancellation(monkeypatch):
     import httpx
+    from starlette.requests import ClientDisconnect
 
     provider = AsyncMock()
     monkeypatch.setattr(speech, "provider", lambda: provider)
@@ -161,12 +162,13 @@ async def test_progressive_errors_and_cancellation(monkeypatch):
         if event["type"] == "http.response.body":
             await asyncio.Event().wait()
 
-    monkeypatch.setattr(router, "SPEECH_STREAM_TIMEOUT", 0.02)
+    monkeypatch.setattr(router, "SPEECH_SEND_TIMEOUT", 0.02)
     provider.synthesize.side_effect = [b"audio"]
     await speech.slots.acquire()
     router._inflight[quota] += 1
     response = router._SpeechStream(quota, text, speech.SpeechSettings(), None)
-    with pytest.raises(TimeoutError):
+    # ASGI 2.4 maps send failures (including TimeoutError) to ClientDisconnect.
+    with pytest.raises(ClientDisconnect):
         await response({"type": "http", "asgi": {"spec_version": "2.4"}}, AsyncMock(), stalled_send)
     assert response.charged and not speech.slots.locked() and quota not in router._inflight
 
@@ -306,3 +308,77 @@ async def test_unknown_published_profile_keeps_text_chat_available(api, engine):
     assert reply["content"] == "You wrote 2 words."
     assert (await api.post(f"{url}/messages/{reply['id']}/speech", headers=h)).status_code == 404
     assert (await api.post(url + "/transcriptions", headers=h)).status_code == 404
+
+
+async def test_progressive_playback_and_synthesis_have_separate_budgets(monkeypatch):
+    # Scale the deadlines down. A player can take longer than the entire synthesis
+    # budget to read the reply while still accepting each phrase promptly.
+    text = "This is a complete sentence for the playback test. " * 18
+    provider = AsyncMock()
+    provider.synthesize.return_value = b"audio"
+    monkeypatch.setattr(speech, "provider", lambda: provider)
+    monkeypatch.setattr(speech, "slots", asyncio.Semaphore(1))
+    monkeypatch.setattr(router, "SPEECH_SYNTHESIS_TIMEOUT", 0.1)
+    monkeypatch.setattr(router, "SPEECH_SEND_TIMEOUT", 0.2)
+
+    async def stream(quota):
+        records = []
+
+        async def read(event):
+            if event.get("body"):
+                records.append(json.loads(event["body"]))
+                await asyncio.sleep(0.03)
+
+        await speech.slots.acquire()
+        router._inflight[quota] += 1
+        response = router._SpeechStream(quota, text, speech.SpeechSettings(), None)
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, AsyncMock(), read)
+        assert not speech.slots.locked() and quota not in router._inflight
+        return records
+
+    records = await stream("speech:paced")
+    assert len(records) > 4 and records[-1]["last"]
+    assert "".join(record["text"] for record in records) == text
+
+    async def slow_provider(*args):
+        await asyncio.sleep(0.06)
+        return b"audio"
+
+    provider.synthesize.side_effect = slow_provider
+    records = await stream("speech:slow-provider")
+    assert len(records) == 2 and records[0]["index"] == 0
+    assert records[1] == {"error": "speech unavailable"}
+
+
+async def test_editor_rejects_incompatible_stored_graph_without_overwriting(api):
+    from sqlalchemy import select
+    from app import db
+    from app.models import Workflow, WorkflowVersion
+
+    h = await login(api)
+    (stats,) = await services(api, h, "text-stats")
+    wid = await publish(api, h, GRAPH(stats))
+    root = f"/api/workflows/{wid}"
+    async with db.SessionLocal() as session:
+        workflow = (await session.execute(select(Workflow))).scalar_one()
+        version = (await session.execute(select(WorkflowVersion))).scalar_one()
+        title = workflow.title
+        draft = {**workflow.draft, "chat_experience": {**PROFILE, "future": "private-value"}}
+        published = {**version.graph, "chat_experience": {**PROFILE, "voice": "retired"}}
+        workflow.draft, version.graph = draft, published
+        await session.commit()
+
+    for method, suffix, body in [("GET", "", None), ("PATCH", "", {"title": "Changed"}),
+                                 ("POST", "/versions", {}), ("GET", "/versions/1", None),
+                                 ("POST", "/versions/1/restore", {})]:
+        response = await api.request(method, root + suffix, headers=h, json=body)
+        assert response.status_code == 422
+        field = "voice" if suffix.startswith("/versions/1") else "future"
+        assert f"chat_experience.{field}" in response.json()["detail"]
+        assert "private-value" not in response.text
+
+    async with db.SessionLocal() as session:
+        workflow = (await session.execute(select(Workflow))).scalar_one()
+        version = (await session.execute(select(WorkflowVersion))).scalar_one()
+        assert workflow.draft == draft and workflow.title == title
+        assert version.graph == published
