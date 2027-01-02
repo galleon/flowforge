@@ -6,7 +6,8 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from .config import get_settings
-from .schemas import SpeechSettings
+from .schemas import EffectiveSpeech, SpeechSettings
+from .experience import ChatExperience
 
 MAX_BYTES = 8 * 1024 * 1024
 slots = asyncio.Semaphore(4)
@@ -21,6 +22,18 @@ def stored_settings(data) -> SpeechSettings | None:
         return SpeechSettings.model_validate({k: v for k, v in data.items() if k in SpeechSettings.model_fields})
     except ValidationError:
         return SpeechSettings()
+
+
+def effective(settings: dict, graph: dict | None) -> EffectiveSpeech | None:
+    profile = ChatExperience.stored((graph or {}).get("chat_experience"))
+    if profile is None:
+        legacy = stored_settings(settings.get("multimodal"))
+        return EffectiveSpeech(**legacy.model_dump()) if legacy else None
+    if settings.get("default_mode") in profile.modes:
+        profile.default_mode = settings["default_mode"]
+    return EffectiveSpeech(enabled=any(m != "Text" for m in profile.modes), avatar="Avatar" in profile.modes,
+                           microphone=profile.microphone, vad=profile.vad, voice=profile.voice,
+                           speed=profile.speed, experience=profile)
 
 
 class TextToSpeechProvider(Protocol):
@@ -79,13 +92,13 @@ class Transcript(BaseModel):
 
 class SpeechToTextProvider(Protocol):
     async def healthy(self) -> bool: ...
-    async def transcribe(self, audio: bytes, *, vad: bool) -> Transcript: ...
+    async def transcribe(self, audio: bytes, *, vad: bool, language: str | None = None) -> Transcript: ...
 
 
 class FasterWhisper(_SpeechEndpoint):
-    async def transcribe(self, audio: bytes, *, vad: bool) -> Transcript:
+    async def transcribe(self, audio: bytes, *, vad: bool, language: str | None = None) -> Transcript:
         async with httpx.AsyncClient(timeout=45) as client:
-            response = await client.post(f"{self.base_url}/transcribe", params={"vad": vad},
+            response = await client.post(f"{self.base_url}/transcribe", params={"vad": vad, "language": language} if language else {"vad": vad},
                                          content=audio, headers={"Content-Type": "audio/pcm"})
             response.raise_for_status()
             return Transcript.model_validate(response.json())
@@ -93,3 +106,42 @@ class FasterWhisper(_SpeechEndpoint):
 
 def recognizer() -> SpeechToTextProvider:
     return FasterWhisper(get_settings().stt_url)
+
+
+def synthesis(binding: str | None) -> TextToSpeechProvider:
+    if not binding:
+        return provider()
+    url = get_settings().tts_bindings.get(binding)
+    if not url:
+        raise ValueError("Unknown speech synthesis binding")
+    return Kokoro(url)
+
+
+def recognition(binding: str | None) -> SpeechToTextProvider:
+    if not binding:
+        return recognizer()
+    url = get_settings().stt_bindings.get(binding)
+    if not url:
+        raise ValueError("Unknown recognition binding")
+    return FasterWhisper(url)
+
+
+def phrases(text: str) -> list[str]:
+    """Lossless chunks. Prefer sentence boundaries, avoiding splits inside numbers."""
+    import re
+
+    parts = []
+    while len(text) > (180 if parts else 120):
+        # Keep the first synthesis short, then trade latency for smoother prosody.
+        limit = 120 if not parts else 180
+        stops = [m.end() for m in re.finditer(r"[.!?。！？](?:\s+|$)|\n+", text[:limit + 1])
+                 if 40 <= m.end() <= limit]
+        end = stops[-1] if stops else text.rfind(" ", limit // 2, limit) + 1
+        end = end or limit
+        if not text[:end].strip() or not text[end:].strip():
+            break
+        parts.append(text[:end])
+        text = text[end:]
+    if text:
+        parts.append(text)
+    return parts

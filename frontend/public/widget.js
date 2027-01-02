@@ -53,7 +53,10 @@
     document.documentElement.classList.toggle("ffc-open", open);
     btn.innerHTML = open ? close : chat;
     btn.setAttribute("aria-expanded", String(open));
-    if (open) frame.focus();
+    if (open) {
+      frame.focus();
+      if (frame.contentWindow) frame.contentWindow.postMessage({ type: "flowforge-chat:shown" }, origin);
+    }
     else if (frame.contentWindow) frame.contentWindow.postMessage({ type: "flowforge-chat:hidden" }, origin);
   }
 

@@ -8,6 +8,7 @@ from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Fie
 
 from .contract import Manifest
 from .models import Role
+from .experience import ChatExperience, Mode, Voice
 
 _EMAIL_RE = __import__("re").compile(r"^[^@\s]+@[^@\s]+$")
 
@@ -360,11 +361,18 @@ class SpeechSettings(BaseModel, extra="forbid"):
     vad: bool = True
     enabled: bool = False
     avatar: bool = False
-    voice: Literal["af_heart", "af_bella", "am_adam"] = "af_heart"
+    voice: Voice = "af_heart"
     speed: float = Field(1, ge=0.5, le=2)
 
 
+class EffectiveSpeech(SpeechSettings):
+    experience: ChatExperience | None = None
+
+
 class ChatSettingsIn(BaseModel):
+    default_mode: Mode | None = None
+    tts_binding: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    stt_binding: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     multimodal: SpeechSettings | None = None
     title: str = Field("", max_length=100, description="Shown at the top of the chat (default: the workflow's title)")
     welcome: str = Field("", max_length=2000, description="First message shown, from the assistant (not sent to it)")
@@ -393,6 +401,7 @@ class InstanceOut(BaseModel):
     mcp_enabled: bool = Field(False, description="Offered as a tool by Flowforge's MCP server (/api/mcp)")
     mcp_tool: str | None = Field(None, description="Its tool name there")
     chat_enabled: bool = Field(False, description="A chat assistant")
+    chat_experience: ChatExperience | None = None
     chat_settings: dict[str, Any] = Field(default_factory=dict, description="title, welcome, placeholder, optional multimodal settings")
     chat_key: str | None = Field(None, description="Public key: anyone can chat at /c/<key> and through the widget")
     chat_issues: list[str] = Field(default_factory=list, description="What keeps it from answering in chat")

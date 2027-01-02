@@ -2,6 +2,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from jmespath.exceptions import JMESPathError
+from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -78,8 +79,19 @@ async def latest_graph(db: AsyncSession, w: Workflow) -> dict | None:
     return v.graph if v else None
 
 
+def _editor_graph(raw: dict) -> Graph:
+    """Never silently replace unknown settings in a graph an author may save."""
+    try:
+        return Graph.model_validate(raw)
+    except ValidationError as exc:
+        location = exc.errors(include_input=False)[0]["loc"]
+        field = ".".join(map(str, location)) or "graph"
+        raise HTTPException(422, f"Stored workflow field '{field}' is incompatible with this Flowforge release. "
+                                 "Open it with a compatible release.") from None
+
+
 async def to_out(db: AsyncSession, w: Workflow) -> WorkflowOut:
-    graph, issues = await normalized(db, Graph.model_validate(w.draft))
+    graph, issues = await normalized(db, _editor_graph(w.draft))
     return WorkflowOut(
         id=w.id, name=w.name, title=w.title, description=w.description, draft=graph,
         latest_version=w.latest_version, draft_changed=w.draft != await latest_graph(db, w), issues=issues,
@@ -153,6 +165,7 @@ async def update_workflow(workflow_id: uuid.UUID, body: WorkflowUpdate, db: Asyn
                           user: User = Depends(require(Role.editor))):
     w = await get_workflow(db, workflow_id)
     check_edit(user, w)
+    _editor_graph(w.draft)  # Reject incompatible drafts before committing metadata changes.
     for f in ("title", "description"):
         if getattr(body, f) is not None:
             setattr(w, f, getattr(body, f))
@@ -201,7 +214,7 @@ async def publish(workflow_id: uuid.UUID, body: PublishIn, db: AsyncSession = De
     """Freeze the current draft as a new immutable version. Refused while the draft has errors."""
     w = await get_workflow(db, workflow_id)
     check_edit(user, w)
-    graph, issues = await normalized(db, Graph.model_validate(w.draft))
+    graph, issues = await normalized(db, _editor_graph(w.draft))
     errors = [i for i in issues if i.level == "error"]
     if errors:
         raise HTTPException(422, detail={"code": "invalid_workflow", "issues": [i.model_dump() for i in errors]})
@@ -239,7 +252,7 @@ async def get_version(db: AsyncSession, workflow_id: uuid.UUID, version: int) ->
 @router.get("/{workflow_id}/versions/{version}", response_model=VersionOut)
 async def read_version(workflow_id: uuid.UUID, version: int, db: AsyncSession = Depends(get_db), _: User = Depends(current_user)):
     v = await get_version(db, workflow_id, version)
-    return VersionOut(**version_summary(v), graph=Graph.model_validate(v.graph))
+    return VersionOut(**version_summary(v), graph=_editor_graph(v.graph))
 
 
 @router.post("/{workflow_id}/versions/{version}/restore", response_model=DraftOut)
@@ -249,7 +262,7 @@ async def restore_version(workflow_id: uuid.UUID, version: int, db: AsyncSession
     w = await get_workflow(db, workflow_id)
     check_edit(user, w)
     v = await get_version(db, workflow_id, version)
-    graph, issues = await normalized(db, Graph.model_validate(v.graph))
+    graph, issues = await normalized(db, _editor_graph(v.graph))
     w.draft = v.graph
     await db.commit()
     return DraftOut(draft=graph, issues=issues, draft_changed=w.draft != await latest_graph(db, w), updated_at=w.updated_at)

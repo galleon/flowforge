@@ -51,6 +51,9 @@ function Shell() {
         <NavLink to="/models" className="nav-link"><Icon name="sliders" /> Models</NavLink>
         {atLeast(user, "admin") && <NavLink to="/users" className="nav-link"><Icon name="users" /> Users</NavLink>}
         <div className="sidebar-foot">
+          <small className="small-text" title={import.meta.env.VITE_GIT_SHA}>
+            v{import.meta.env.VITE_VERSION} · {(import.meta.env.VITE_GIT_SHA || "dev").slice(0, 8)}
+          </small>
           <div className="whoami">
             <strong>{user.full_name || user.email}</strong>
             {user.role}

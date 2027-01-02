@@ -26,7 +26,7 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
     setup = runpy.run_path(str(demo / "flowforge/setup_flowforge.py"))
     h = await login(api)
     ag, _ = await services(api, h, "agent", "text-stats")
-    graph = setup["chat_graph"]({"agent": ag}, "", (demo / "data/policy.md").read_text(), [])
+    graph = setup["chat_graph"]({"agent": ag}, "", (demo / "data/policy.md").read_text(), [], avatar_first=True, voice=bool(wav))
     config = graph["nodes"][0]["config"]
     assert "cs.create_return" in config["tool_approval"]["tools"]
     # Exercise the real gate without a live model, Odoo credentials or a business write.
@@ -34,7 +34,8 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
     config["tools"] = config["tool_approval"]["tools"] = ["text-stats"]
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
     agent.APPROVAL_POLL_FACTOR = 0.02
-    reply = "The return request for your damaged gripper has been approved."
+    first = "The return request for your damaged gripper has been approved."
+    reply = first + " Please keep the original packaging and include the return label with your parcel."
     fake = FakeClaude([
         ([use(1, "text-stats", {"text": "return damaged gripper"})], "tool_use"),
         ([{"type": "text", "text": reply}], "end_turn"),
@@ -44,7 +45,7 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
     inst = (await api.post(f"/api/workflows/{wid}/instances", headers=h, json={"name": "website"})).json()
     path = "/api/instances/" + inst["id"]
     await api.put(path, headers=h, json={"chat_enabled": True, "chat_settings": {
-        "title": "Northwind Robotics support", "multimodal": {"enabled": True, "avatar": True, "microphone": bool(wav)}}})
+        "title": "Northwind Robotics support"}})
     key = (await api.post(path + "/chat-key", headers=h)).json()["chat_key"]
     base = f"/api/chat/{key}/conversations"
     visitor = (await api.post(base)).json()
@@ -71,7 +72,7 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
                 # ASGITransport buffers endless responses. Deliver a fresh snapshot on reconnect.
                 return await route.fulfill(content_type="text/event-stream",
                                            body="event: snapshot\ndata: " + json.dumps(await read()) + "\n\n")
-            if path.endswith("/speech"):
+            if path.endswith("/speech?progressive=true"):
                 requests.append(path)
             headers = {"X-Chat-Token": request.headers.get("x-chat-token", ""), "Content-Type": request.headers.get("content-type", "application/json")}
             res = await api.request(request.method, "/api/" + path, headers=headers, content=request.post_data_buffer)
@@ -91,36 +92,40 @@ async def test_speaking_demo(api, engine, agent, monkeypatch):
             await expect(page.locator("textarea")).not_to_have_value("", timeout=50000)
             assert "return" in (await page.locator("textarea").input_value()).lower()
             assert (await read())["messages"] == []
-        await page.locator("select").select_option("Avatar")
+        await expect(page.locator(".chat-head button[aria-label='Mute replies']")).to_be_visible()
         await expect(page.locator("canvas")).to_be_visible(timeout=20000)
-        await expect(page.get_by_text("Loading avatar…")).to_have_count(0, timeout=30000)
+        await expect(page.locator('[aria-busy="true"]')).to_have_count(0, timeout=30000)
         await page.locator("textarea").fill("Please return the damaged gripper on S00001.")
         await page.locator("textarea").press("Enter")
-        await expect(page.get_by_text("Waiting for approval", exact=True).first).to_be_visible(timeout=30000)
+        await expect(page.locator(".chat-progress.waiting")).to_be_visible(timeout=30000)
         if wav:
             await expect(mic).to_be_disabled()
         assert not requests
         approval = (await api.get("/api/approvals", headers=h)).json()[0]
         await api.post(f"/api/approvals/{approval['id']}/decision", headers=h, json={"approve": True})
         assert (await answered(read, 2))["messages"][-1]["content"] == reply
-        speaking = page.get_by_text("Speaking", exact=True)
+        speaking = page.get_by_role("button", name="Stop speaking")
         await expect(speaking).to_be_visible(timeout=60000)
+        await expect(page.get_by_text(first, exact=True)).to_be_visible()
+        await expect(page.get_by_text(reply, exact=True)).to_have_count(0)
+        await expect(page.get_by_text("Show full reply", exact=True)).to_have_count(0)
         if wav:
             await mic.click()
             await expect(speaking).to_have_count(0)
             await page.get_by_text("Cancel", exact=True).click()
         else:
-            await page.get_by_text("Stop", exact=True).click()
+            await speaking.click()
+        await expect(speaking).to_have_count(0)
+        await expect(page.get_by_text(reply)).to_be_visible()
+        await page.get_by_role("button", name="Mute replies", exact=True).click()
+        await expect(page.locator("canvas")).to_be_visible()
+        await page.get_by_role("button", name="Unmute replies").click()
         await asyncio.sleep(2.5)
         assert len(requests) == 1
-        await page.get_by_text("Replay", exact=True).click()
-        await expect(speaking).to_be_visible(timeout=60000)
-        await page.locator("select").select_option("Text")
-        await expect(page.locator("canvas")).to_have_count(0)
-        await expect(page.get_by_text(reply)).to_be_visible()
-        assert len(requests) == 2
         if wav:
-            await page.locator("select").select_option("Voice")
+            response = await api.put(path, headers=h, json={"chat_settings": {"default_mode": "Voice"}})
+            assert response.status_code == 200
+            await page.reload()
             fake.turns.append(([{"type": "text", "text": "Thank you for confirming."}], "end_turn"))
             await expect(page.locator("textarea")).to_be_hidden()
             # Force only the wall-clock cutoff early. The next recording must again warn
@@ -181,7 +186,10 @@ async def test_voice_navigation():
             if key == "b":
                 waiting.set()
                 await release.wait()
-            return await route.fulfill(json={"id": key, "assistant": assistants[key], "messages": []})
+            pending = [{"id": "approval", "role": "assistant", "status": "pending",
+                        "progress": {"state": "waiting", "detail": "Awaiting review"}}]
+            return await route.fulfill(json={"id": key, "assistant": assistants[key],
+                                             "messages": pending if key == "a" and waiting.is_set() else []})
         data = {"auth/me": {"role": "viewer", "email": "visitor@example.org"},
                 "assistants": list(assistants.values()), "conversations": history}
         await route.fulfill(json=data.get(path, []))
@@ -203,8 +211,9 @@ async def test_voice_navigation():
                 return stream;
             };""")
         await page.goto(os.environ["TEST_CHAT_UI"] + "/chat/a")
-        mode = page.locator("section[aria-label='Spoken replies'] select")
-        await mode.select_option("Voice", timeout=5000)
+        mode = page.locator('summary[aria-label="Chat options"]')
+        await mode.click(timeout=5000)
+        await page.get_by_role("button", name="Voice", exact=True).click()
         mic = page.get_by_role("button", name="Push to talk", exact=True)
         finish = page.get_by_role("button", name="Finish & send", exact=True)
         await mic.click()
@@ -227,6 +236,7 @@ async def test_voice_navigation():
             release.set()
         await page.wait_for_load_state("networkidle")
         await expect(page.locator(".chat-head strong")).to_have_text("Assistant a")
+        await expect(page.locator(".chat-progress.waiting")).to_be_visible()
         assert not messages
         await browser.close()
 

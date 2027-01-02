@@ -83,6 +83,7 @@ function Editor() {
     return streams.size ? edges.map((e) => (streams.has(e.id) ? { ...e, className: "stream-edge", animated: true, label: "stream" } : e)) : edges;
   }, [edges, nodes]);
   const [paramsSchema, setParamsSchema] = useState<JSONSchema>({ type: "object", properties: {} });
+  const [experience, setExperience] = useState<Graph["chat_experience"]>();
   const [outputs, setOutputs] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState("");
   const [issues, setIssues] = useState<Issue[]>([]);
@@ -102,6 +103,7 @@ function Editor() {
 
   const graph: Graph = useMemo(() => ({
     params_schema: paramsSchema,
+    ...(experience && { chat_experience: experience }),
     // Same defaults as the server (app/workflow.py Node), so saved and local graphs compare equal.
     nodes: nodes.map((n) => ({
       ...n.data.node, templates: n.data.node.templates ?? {}, retries: n.data.node.retries ?? 2, timeout_s: n.data.node.timeout_s ?? null,
@@ -112,7 +114,7 @@ function Editor() {
     })),
     edges: edges.map((e) => ({ source: e.source, target: e.target })),
     outputs,
-  }), [nodes, edges, paramsSchema, outputs]);
+  }), [nodes, edges, paramsSchema, outputs, experience]);
   const dirty = !!wf && canonical(graph) !== saved && viewing === null;
 
   const loadGraph = useCallback((g: Graph) => {
@@ -120,6 +122,7 @@ function Editor() {
     setEdges(toRfEdges(g));
     setParamsSchema(g.params_schema);
     setOutputs(g.outputs);
+    setExperience(g.chat_experience);
   }, [setNodes, setEdges]);
 
   const markSaved = (g: Graph) => setSaved(canonical({ ...g, nodes: g.nodes.map((n) => ({ ...n, service: n.service ?? null })) }));
@@ -208,7 +211,7 @@ function Editor() {
         return rfAddEdge({ source, target, id: `${source}->${target}`, markerEnd: { type: MarkerType.ArrowClosed } }, es);
       }),
     setParamsSchema,
-    setOutputs,
+    setOutputs, setExperience,
     select: (nid) => {
       setSelected(nid);
       setPanel("inspect");

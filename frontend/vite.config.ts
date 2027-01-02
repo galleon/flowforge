@@ -9,6 +9,7 @@ const SAME_HOST = { target: API, changeOrigin: false };
 
 export default defineConfig({
   plugins: [react()],
+  define: { "import.meta.env.VITE_VERSION": JSON.stringify(process.env.npm_package_version ?? "dev") },
   server: {
     port: 5173,
     proxy: {

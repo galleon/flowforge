@@ -102,7 +102,7 @@ export function VoiceInput({ slot, transcribe, blocked, hasDraft, interrupt, dir
 
   const label = phase === "recording" ? direct ? "Finish & send" : "Finish recording"
     : phase === "opening" ? "Opening mic…" : phase === "processing" ? "Transcribing…" : "Push to talk";
-  const feedback = phase === "idle" ? notice || (hasDraft && review) || (direct ? "Release to send. For a draft, choose Text." : "")
+  const feedback = phase === "idle" ? notice || (hasDraft && review) || (direct ? "Release to send." : "")
     : phase === "recording" ? "Recording" : label;
   const controls = <>
     <button type="button" className="mic-button" aria-label={label}

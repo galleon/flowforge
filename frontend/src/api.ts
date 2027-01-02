@@ -96,6 +96,7 @@ export interface GraphNode {
 }
 
 export interface Graph {
+  chat_experience?: ChatExperience;
   params_schema: JSONSchema;
   nodes: GraphNode[];
   edges: { source: string; target: string }[];
@@ -313,6 +314,7 @@ export interface Instance {
   /** A chat assistant: signed-in users talk to it in Chat. */
   chat_enabled: boolean;
   chat_settings: ChatSettings;
+  chat_experience?: ChatExperience | null;
   /** Public key: anyone with the link /c/<key> or the widget can chat (null: closed to visitors). */
   chat_key: string | null;
   /** What keeps it from answering in chat. */
@@ -321,7 +323,23 @@ export interface Instance {
   updated_at: string;
 }
 
+export type SpeechMode = "Text" | "Audio" | "Avatar" | "Voice";
+
+export interface ChatExperience {
+  modes: SpeechMode[];
+  default_mode: SpeechMode;
+  allow_switch: boolean;
+  captions: "synchronized" | "immediate";
+  microphone: boolean;
+  vad: boolean;
+  input_language: "auto" | "en" | "fr";
+  speed: number;
+  voice: SpeechSettings["voice"];
+  avatar_preset: "portrait" | "relaxed";
+}
+
 export interface SpeechSettings {
+  experience?: ChatExperience | null;
   microphone?: boolean;
   vad?: boolean;
   enabled: boolean;
@@ -331,6 +349,9 @@ export interface SpeechSettings {
 }
 
 export interface ChatSettings {
+  default_mode?: SpeechMode;
+  tts_binding?: string;
+  stt_binding?: string;
   multimodal?: SpeechSettings | null;
   title?: string;
   welcome?: string;

@@ -21,7 +21,20 @@ export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; ed
   useEffect(() => setForm(inst.chat_settings ?? {}), [inst.chat_settings]);
   const speech: SpeechSettings = withDefaults(form.multimodal);
   const changeSpeech = (patch: Partial<SpeechSettings>) => setForm({ ...form, multimodal: { ...speech, ...patch } });
-  const dirty = !sameSpeech(form.multimodal, inst.chat_settings?.multimodal) || ["title", "welcome", "placeholder"].some(
+  const profile = inst.chat_experience;
+  const needsSpeech = profile ? profile.modes.some(m => m !== "Text") : speech.enabled;
+  const needsMic = profile?.microphone ?? speech.microphone;
+  const needsBindings = !!(needsSpeech || needsMic);
+  const [bindings, setBindings] = useState<{ tts: string[]; stt: string[]; healthy?: boolean[] }>();
+  useEffect(() => {
+    if (!editable || !needsBindings) return;
+    let active = true;
+    api.post<{ tts: string[]; stt: string[] }>(`/instances/${inst.id}/chat-services`, {}).then(
+      result => { if (active) setBindings(result); }, e => { if (active) setError(e); });
+    return () => { active = false; };
+  }, [inst.id, needsBindings, editable]);
+  const dirty = (["default_mode", "tts_binding", "stt_binding"] as const).some(k => form[k] !== inst.chat_settings?.[k])
+    || !sameSpeech(form.multimodal, inst.chat_settings?.multimodal) || ["title", "welcome", "placeholder"].some(
     (k) => (form[k as keyof ChatSettings] ?? "") !== (inst.chat_settings?.[k as keyof ChatSettings] ?? ""));
 
   const act = async (f: () => Promise<Instance>, done?: string) => {
@@ -52,7 +65,7 @@ export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; ed
           <Link to={`/chat?assistant=${inst.id}`} className="btn small"><Icon name="chat" /> Open in Chat</Link>
         )}
         {editable && !inst.chat_enabled && (
-          <button onClick={() => put({ chat_enabled: true })} disabled={busy}><Icon name="chat" /> Turn on chat</button>
+          <button onClick={() => put({ chat_enabled: true, ...(dirty && { chat_settings: form }) })} disabled={busy}><Icon name="chat" /> Turn on chat</button>
         )}
         {editable && inst.chat_enabled && (
           <button className="danger ghost" onClick={() => put({ chat_enabled: false })} disabled={busy}>Turn off</button>
@@ -63,7 +76,8 @@ export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; ed
         <code>message</code> parameter and the conversation so far as <code>history</code> (if the workflow declares it); the{" "}
         <code>reply</code> output is the answer. Runs go as the instance owner, so viewers can chat too.
       </p>
-      {!inst.chat_enabled ? <span className="small-text muted">Chat is off.</span> : (
+      {!inst.chat_enabled && <span className="small-text muted">Chat is off.</span>}
+      {(inst.chat_enabled || profile) && (
         <div className="stack">
           {inst.chat_issues.length > 0 && (
             <div className="stack tight">
@@ -88,8 +102,19 @@ export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; ed
                       placeholder="Shown first, from the assistant (not sent to the workflow)"
                       onChange={(e) => setForm({ ...form, welcome: e.target.value })} />
           </label>
-          <fieldset className="stack tight" disabled={!editable}>
+          <fieldset className="stack tight" disabled={!editable || busy}>
             <legend>Voice and spoken replies</legend>
+            {profile ? <>
+              <span className="small-text">Workflow v{inst.resolved_version} · {profile.modes.join(" / ")} · {profile.captions} captions</span>
+              <label>Start in <select value={form.default_mode ?? ""} onChange={e =>
+                setForm({ ...form, default_mode: (e.target.value || undefined) as ChatSettings["default_mode"] })}>
+                <option value="">Workflow default ({profile.default_mode})</option>
+                {profile.modes.map(m => <option key={m}>{m}</option>)}
+              </select></label>
+              {needsSpeech && <span className="small-text">Kokoro · {profile.voice} · {profile.speed}×
+                {profile.modes.includes("Avatar") && " · " + profile.avatar_preset + " avatar"}</span>}
+              <span className="field-help">Edit allowed modes, voice, microphone and avatar in the workflow builder.</span>
+            </> : <>
             <label><input type="checkbox" checked={speech.microphone}
               onChange={e => changeSpeech({ microphone: e.target.checked })} /> Offer microphone input (requires Faster-Whisper)</label>
             {speech.microphone && <label><input type="checkbox" checked={speech.vad}
@@ -105,6 +130,25 @@ export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; ed
               <label><input type="checkbox" checked={speech.avatar}
                 onChange={e => changeSpeech({ avatar: e.target.checked })} /> Offer 3D avatar</label>
             </div>}
+            </>}
+            {needsBindings && bindings && <>
+              {(["tts", "stt"] as const).map((kind, i) => {
+                const key = kind === "tts" ? "tts_binding" : "stt_binding";
+                const required = kind === "tts" ? needsSpeech : needsMic;
+                if (!required) return null;
+                return <label key={kind}>{i ? "Recognition" : "Speech synthesis"} <select value={form[key] ?? ""}
+                  onChange={e => { setBindings({ ...bindings, healthy: undefined }); setForm({ ...form, [key]: e.target.value || undefined }); }}>
+                  <option value="">{i ? "Faster-Whisper" : "Kokoro"} (deployment default)</option>
+                  {bindings[kind].map(k => <option key={k}>{k}</option>)}
+                  {form[key] && !bindings[kind].includes(form[key]!) && <option value={form[key]}>Missing binding</option>}
+                </select> {bindings.healthy && <span role="status">{bindings.healthy[i] ? "Available" : "Unavailable · check deployment"}</span>}</label>;
+              })}
+              <button type="button" className="small" disabled={busy} onClick={async () => {
+                setBusy(true);
+                try { setBindings(await api.post<typeof bindings>(`/instances/${inst.id}/chat-services?probe=true`, form)); }
+                catch (e) { setError(e); } finally { setBusy(false); }
+              }}>Test services</button>
+            </>}
           </fieldset>
           {editable && (
             <div className="row">
@@ -112,7 +156,7 @@ export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; ed
             </div>
           )}
 
-          <div className="stack tight chat-public">
+          {inst.chat_enabled && <div className="stack tight chat-public">
             <div className="row">
               <strong className="small-text">Visitors</strong>
               <span className="spacer" />
@@ -157,7 +201,7 @@ export function ChatAssistant({ inst, editable, onChange }: { inst: Instance; ed
                 <pre className="code small-text">{widget}</pre>
               </>
             )}
-          </div>
+          </div>}
         </div>
       )}
       <ErrorText error={error} />

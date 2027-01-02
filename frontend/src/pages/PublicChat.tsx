@@ -1,5 +1,5 @@
 import { transcribe } from "../components/voice";
-import type { SpeechMode } from "../components/SpeechPanel";
+import { useChatMode } from "../components/SpeechPanel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { ApiError, uploadFile, type ArtifactRef, type Assistant, type Conversation } from "../api";
@@ -12,7 +12,9 @@ import { Icon } from "../components/ui";
  * token are kept in this browser, so a visitor finds it again on the next visit.
  */
 export function PublicChat() {
-  const [mode, setMode] = useState<SpeechMode>("Text");
+  const [assistant, setAssistant] = useState<Assistant>();
+  const mode = useChatMode(assistant);
+  const setMode = mode.select;
   const { key = "" } = useParams();
   const [search] = useSearchParams();
   const embed = search.get("embed") === "1";
@@ -23,9 +25,8 @@ export function PublicChat() {
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [embed]);
+  }, [embed, setMode]);
   const store = `ffchat:${key}`;
-  const [assistant, setAssistant] = useState<Assistant>();
   const [unavailable, setUnavailable] = useState(false);
   const [saved, setSaved] = useState<{ id: string; token: string } | null>(() => read(store));
   const [conv, setConv] = useState<Conversation | null>(null);
@@ -103,7 +104,7 @@ export function PublicChat() {
   if (!assistant) return <div className="public-chat" />;
   return (
     <div className={`public-chat${embed ? " embed" : ""}`}>
-      <ChatView mode={[mode, setMode]} visitor={{ key, token: saved?.token }}
+      <ChatView mode={mode} visitor={{ key, token: saved?.token }}
         key={saved?.id ?? "new"}
         assistant={assistant}
         conversation={live}
@@ -115,14 +116,14 @@ export function PublicChat() {
         files={files}
         autoFocus={!embed}
         header={
-          <div className="chat-head">
+          <>
             <strong className="ellipsis">{assistant.title}</strong>
             <span className="spacer" />
             {live && live.messages.length > 0 && (
               <button className="ghost small" onClick={forget} title="Start a new conversation">New conversation</button>
             )}
             {embed && <button className="ghost icon" aria-label="Close" onClick={close}><Icon name="x" /></button>}
-          </div>
+          </>
         }
       />
     </div>

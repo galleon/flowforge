@@ -656,3 +656,22 @@ button.mic-button { flex: none; border-radius: 50%; padding: 0; display: grid; p
 .voice-panel .row { justify-content: center; max-width: 650px; margin: auto; }
 .voice-panel .mic-button { width: 68px; height: 68px; }
 .mic-stop { background: currentColor; width: 40%; height: 40%; border-radius: 2px; }
+
+.speech-actions { display: flex; align-items: center; margin-left: auto; gap: 4px; flex: none; }
+.speech-actions:empty { display: none; }
+.speech-actions details { position: relative; }
+.speech-actions summary { cursor: pointer; list-style: none; padding: 6px; }
+.speech-options { position: absolute; top: 100%; right: 0; z-index: 3; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 4px; display: grid; }
+.speech-options [aria-pressed=true] { font-weight: bold; }
+.speech-stop span { display: flex; gap: 3px; align-items: center; height: 18px; }
+.speech-stop i { width: 3px; height: 14px; border-radius: 2px; background: currentColor; }
+.speech-stop i:nth-child(2) { height: 18px; animation-delay: -.35s; }
+.speech-stop i:last-child { animation-delay: -.2s; }
+@media (prefers-reduced-motion: no-preference) {
+  .speech-stop i { animation: speech-wave .65s ease-in-out infinite alternate; }
+}
+@keyframes speech-wave { to { transform: scaleY(.35); } }
+.speech-stop:is(:hover, :focus-visible) span { width: 12px; height: 12px; border-radius: 2px; background: currentColor; }
+.speech-stop:is(:hover, :focus-visible) i { display: none; }
+.chat-head { flex-wrap: wrap; }
+.chat-head strong { flex-shrink: 1; }

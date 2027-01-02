@@ -25,8 +25,9 @@ import jmespath
 from jmespath.exceptions import JMESPathError
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
+from .experience import ChatExperience
 from .engine.scheduler import stream_source
 from .model_registry import model_fields
 from . import templates as tpl
@@ -73,6 +74,20 @@ class Edge(BaseModel):
 
 
 class Graph(BaseModel):
+    chat_experience: ChatExperience | None = None
+
+    @classmethod
+    def for_execution(cls, raw: dict):
+        return cls.model_validate({**raw, "chat_experience": ChatExperience.stored(raw.get("chat_experience"))})
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        # Keep legacy draft/version equality and exported graph shape.
+        data = handler(self)
+        if self.chat_experience is None:
+            data.pop("chat_experience", None)
+        return data
+
     params_schema: dict = Field(default_factory=lambda: dict(EMPTY_OBJECT),
                                 description="JSON Schema of the workflow run parameters")
     nodes: list[Node] = Field(default_factory=list)
@@ -480,6 +495,10 @@ def validate_graph(graph: Graph, services: dict[uuid.UUID, ServiceInfo],
     """`models`: the declared models (name -> {kind, last_health}), to check config fields that
     name one (x-model). None: not checked."""
     issues: list[Issue] = []
+    if graph.chat_experience:
+        message = (graph.params_schema.get("properties") or {}).get("message")
+        if not isinstance(message, dict) or message.get("type") not in ("string", ["string"]) or "reply" not in graph.outputs:
+            issues.append(Issue("error", "Chat experience requires a text message parameter and a reply output"))
     ids = [n.id for n in graph.nodes]
     node_ids = set(ids)
     for dup in sorted({i for i in ids if ids.count(i) > 1}):

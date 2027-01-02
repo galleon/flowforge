@@ -42,7 +42,7 @@ flowchart LR
    duration, concurrent turns and device release. Use Silero to filter completed clips.
    Extend model kinds and encrypted credential resolution with capability probes
    before supporting multiple inference endpoints.
-3. **Streaming** (blocked on 2). Define an explicitly released speech event contract.
+3. **Streaming** (completed-reply phrase playback implemented on the chat-experience branch). Define an explicitly released speech event contract.
    Preserve completed-only delivery for approval-sensitive outputs. Measure first audio,
    dropped chunks and interruption latency against batch. Introduce short-lived media
    credentials and quotas before binary transport. Adopt Pipecat only if measured
@@ -226,3 +226,31 @@ skipped, 27 frontend tests and seven SDK tests. A separate 11-test run included
 both optional integrations with real providers. The runs overlap. Type checking,
 production UI build, API/UI/recognizer image builds, nginx configuration and all
 three Compose configurations passed. No dedicated lint command is defined in CI.
+
+## Issue 36 · workflow presentation and progressive replies
+
+The [chat experience](multimodal.md#workflow-chat-experience) is optional graph metadata.
+A published version carries the presentation policy. Named service bindings resolve on the
+instance, outside the execution DAG. The default services are still Kokoro, Faster-Whisper
+and the browser-rendered TalkingHead. No new runtime or database migration is required.
+
+This first streaming increment uses the existing authenticated POST and independently
+decodable MP3 phrases. It adds neither a media session token nor a bidirectional transport.
+Only completed assistant replies can enter synthesis. An interrupted or malformed response
+reveals the stored text. The next phrase decodes during playback. Revisit continuous PCM
+if measured inter-phrase gaps or time to first audio justify another transport.
+
+### Spark timing sample
+
+The test used the two-sentence approval response in `backend/tests/test_speaking_demo.py`,
+the default Heart voice at normal speed and the local CPU Kokoro service. After a warm-up
+pair, five pairs alternated which path ran first. Median wall times from the Python caller
+were 3.30 s to receive the batch MP3 and 1.90 s to receive the first progressive record.
+The last progressive record arrived at a median 3.73 s. Splitting improved startup by
+about 42% while increasing total synthesis time. These measurements exclude the agent,
+reverse proxy, browser and audio output. They are a small sample, not a p95 result.
+
+The proposed 1.5 s first-audio target remains open. Before changing the renderer, measure
+cold and warm latency on a MacBook through Caddy, inter-phrase gaps, lip timing and Stop
+latency. Keep the existing renderer for this increment. LTX, FlashHead and Godot remain
+separate experiments.

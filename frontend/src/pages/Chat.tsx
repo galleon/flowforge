@@ -1,5 +1,5 @@
 import { transcribe } from "../components/voice";
-import type { SpeechMode } from "../components/SpeechPanel";
+import { useChatMode } from "../components/SpeechPanel";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api, uploadFile, type ArtifactRef, type Assistant, type Conversation, type ConversationSummary } from "../api";
@@ -9,7 +9,6 @@ import { atLeast, useAuth } from "../auth";
 
 /** Chat with the assistants (chat-enabled instances): /chat?assistant=<instance id>, /chat/<conversation id>. */
 export function Chat() {
-  const mode = useState<SpeechMode>("Text");
   const { id } = useParams();
   const [search] = useSearchParams();
   const navigate = useNavigate();
@@ -50,6 +49,8 @@ export function Chat() {
 
   const assistant: Assistant | undefined = id ? live?.assistant
     : chosen ? assistants?.find((a) => a.instance_id === chosen) : assistants?.[0];
+
+  const mode = useChatMode(assistant);
 
   // The chat on screen: a conversation, or a new chat with one assistant (ChatView's key too).
   // Picking the default assistant in the sidebar keeps the same chat, its draft and its files.
@@ -161,8 +162,8 @@ export function Chat() {
             files={files}
             detailed
             runLinks={!!user && atLeast(user, "editor")}
-            header={<div className="chat-head"><strong>{assistant.title}</strong>
-              {assistant.description && <span className="muted small-text ellipsis">{assistant.description}</span>}</div>}
+            header={<><strong className="ellipsis">{assistant.title}</strong>
+              {assistant.description && <span className="muted small-text ellipsis">{assistant.description}</span>}</>}
           />
         ) : !id && !error && assistants && <Empty title="Choose an assistant" />}
       </section>

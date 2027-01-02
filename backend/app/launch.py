@@ -40,7 +40,7 @@ async def prepare(db: AsyncSession, w: Workflow, version: int | None, params: di
         WorkflowVersion.workflow_id == w.id, WorkflowVersion.version == version))).scalar_one_or_none()
     if v is None:
         raise RunRefused(404, f"version {version} not found")
-    graph = Graph.model_validate(v.graph)
+    graph = Graph.for_execution(v.graph)
     config = (instance.config if instance else {}) or {}
     secrets = {n: set(f) for n, f in ((instance.secrets_enc if instance else {}) or {}).items()}
     issues = [i for i in check_settings(graph, await service_infos(db, graph), params, config, secrets,

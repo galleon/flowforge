@@ -1,4 +1,5 @@
 """Workflow instances: saved run settings (version, parameters, config overrides, secrets)."""
+import asyncio
 import uuid
 from datetime import datetime, timezone
 
@@ -7,12 +8,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import access
+from .. import access, speech
+from ..config import get_settings
 from .. import chat as chat_mod
 from ..db import get_db
 from ..deps import can_edit, current_user, require
 from ..models import Instance, Role, Run, Schedule, User, WorkflowVersion
-from ..schemas import InstanceCreate, InstanceOut, InstanceRunIn, InstanceUpdate, RunOut, WebhookOut
+from ..schemas import ChatSettingsIn, InstanceCreate, InstanceOut, InstanceRunIn, InstanceUpdate, RunOut, WebhookOut
 from ..security import encrypt_secret
 from ..settings_check import check_settings
 from ..workflow import Graph
@@ -23,30 +25,26 @@ from .workflows import get_workflow, service_infos
 router = APIRouter(tags=["instances"])
 
 
-async def _issues(db: AsyncSession, inst: Instance) -> tuple[int | None, list]:
+async def _issues(db: AsyncSession, inst: Instance) -> tuple[int | None, list, dict | None]:
     """The version a run would use now, and what is wrong or missing for it."""
     version = inst.version or inst.workflow.latest_version
     if version is None:
-        return None, []
+        return None, [], None
     v = (await db.execute(select(WorkflowVersion).where(
         WorkflowVersion.workflow_id == inst.workflow_id, WorkflowVersion.version == version))).scalar_one_or_none()
     if v is None:
         from ..settings_check import SettingIssue
-        return version, [SettingIssue("error", f"version {version} does not exist", field="version", hard=True)]
-    graph = Graph.model_validate(v.graph)
+        return version, [SettingIssue("error", f"version {version} does not exist", field="version", hard=True)], None
+    graph = Graph.for_execution(v.graph)
     secrets = {n: set(f) for n, f in (inst.secrets_enc or {}).items()}
-    return version, check_settings(graph, await service_infos(db, graph), inst.params or {}, inst.config or {},
-                                   secrets, version=version, params_required=False)
+    issues = check_settings(graph, await service_infos(db, graph), inst.params or {}, inst.config or {},
+                            secrets, version=version, params_required=False)
+    return version, issues, {**v.graph, "chat_experience": graph.chat_experience}
 
 
 async def _out(db: AsyncSession, inst: Instance, user: User) -> InstanceOut:
-    version, issues = await _issues(db, inst)
-    chat_issues: list[str] = []
-    if inst.chat_enabled:
-        v = (await db.execute(select(WorkflowVersion).where(
-            WorkflowVersion.workflow_id == inst.workflow_id, WorkflowVersion.version == version))).scalar_one_or_none() \
-            if version else None
-        chat_issues = chat_mod.contract_issues(v.graph if v else None)
+    version, issues, graph = await _issues(db, inst)
+    chat_issues = chat_mod.contract_issues(graph) if inst.chat_enabled else []
     return InstanceOut(
         id=inst.id, workflow_id=inst.workflow_id, workflow_name=inst.workflow.name, workflow_title=inst.workflow.title,
         name=inst.name, description=inst.description, version=inst.version, resolved_version=version,
@@ -57,6 +55,7 @@ async def _out(db: AsyncSession, inst: Instance, user: User) -> InstanceOut:
         issues=[i.to_dict() for i in issues], webhook=inst.webhook_hash is not None,
         mcp_enabled=bool(inst.mcp_enabled), mcp_tool=mcp.tool_name(inst.workflow.name, inst.name),
         chat_enabled=bool(inst.chat_enabled), chat_settings=inst.chat_settings or {}, chat_key=inst.chat_key,
+        chat_experience=(graph or {}).get("chat_experience"),
         chat_issues=chat_issues, webhook_created_at=inst.webhook_created_at, created_at=inst.created_at, updated_at=inst.updated_at)
 
 
@@ -86,7 +85,7 @@ async def _save(db: AsyncSession, inst: Instance, user: User) -> InstanceOut:
     except HTTPException:
         await db.rollback()
         raise
-    _, issues = await _issues(db, inst)
+    _, issues, _ = await _issues(db, inst)
     hard = [i for i in issues if i.hard]
     if hard:
         await db.rollback()
@@ -134,6 +133,25 @@ def _check_edit(user: User, inst: Instance) -> None:
         raise HTTPException(403, "only the instance owner or an admin can change it")
 
 
+@router.post("/instances/{instance_id}/chat-services")
+async def chat_services(instance_id: uuid.UUID, settings: ChatSettingsIn, probe: bool = False,
+                        db: AsyncSession = Depends(get_db), user: User = Depends(require(Role.editor))):
+    """Expose only configured names and health, never operator URLs or provider errors."""
+    _check_edit(user, await _get(db, instance_id))
+    await db.rollback()
+    cfg = get_settings()
+    result = {"tts": sorted(cfg.tts_bindings), "stt": sorted(cfg.stt_bindings)}
+    if probe:
+        async def healthy(factory, name):
+            try:
+                return await factory(name).healthy()
+            except ValueError:
+                return False
+        result["healthy"] = await asyncio.gather(healthy(speech.synthesis, settings.tts_binding),
+                                                 healthy(speech.recognition, settings.stt_binding))
+    return result
+
+
 @router.put("/instances/{instance_id}", response_model=InstanceOut)
 async def update_instance(instance_id: uuid.UUID, body: InstanceUpdate, db: AsyncSession = Depends(get_db),
                           user: User = Depends(require(Role.editor))):
@@ -155,6 +173,11 @@ async def update_instance(instance_id: uuid.UUID, body: InstanceUpdate, db: Asyn
     if body.chat_enabled is not None:
         inst.chat_enabled = body.chat_enabled
     if body.chat_settings is not None:
+        cfg = get_settings()
+        for field, bindings in [("tts_binding", cfg.tts_bindings), ("stt_binding", cfg.stt_bindings)]:
+            name = getattr(body.chat_settings, field)
+            if name is not None and name != (inst.chat_settings or {}).get(field) and name not in bindings:
+                raise HTTPException(422, f"Unknown chat service binding for {field}")
         inst.chat_settings = body.chat_settings.model_dump(exclude_none=True)
     if body.config is not None:
         inst.config = _clean(body.config)

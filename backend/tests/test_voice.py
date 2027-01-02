@@ -71,11 +71,12 @@ async def test_voice_preview(api, engine, monkeypatch):
     assert (await record(url, auth)).status_code == 404
 
 
-async def test_recognizer_contract(monkeypatch):
+@pytest.mark.parametrize("language", [None, "en", "fr"])
+async def test_recognizer_contract(monkeypatch, language):
     def handle(request):
         if request.url.path == "/health":
             return httpx.Response(200)
-        assert str(request.url) == "http://whisper/transcribe?vad=true"
+        assert str(request.url) == "http://whisper/transcribe?vad=true" + (f"&language={language}" if language else "")
         assert request.content == PCM
         return httpx.Response(200, json={"language": "fr", "text": "Merci.", "debug": "internal"})
 
@@ -83,7 +84,7 @@ async def test_recognizer_contract(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handle), **kw))
     provider = speech.FasterWhisper("http://whisper/")
     assert await provider.healthy()
-    assert (await provider.transcribe(PCM, vad=True)).model_dump() == {"text": "Merci.", "language": "fr"}
+    assert (await provider.transcribe(PCM, vad=True, language=language)).model_dump() == {"text": "Merci.", "language": "fr"}
     with pytest.raises(ValueError):
         speech.Transcript(text="x" * 4001)
 
@@ -131,7 +132,8 @@ async def test_whisper_keeps_capacity_until_worker_exits(monkeypatch, timeout):
     release = threading.Event()
     loop = asyncio.get_running_loop()
 
-    def decode(pcm, vad):
+    def decode(pcm, vad, language):
+        assert language is None
         loop.call_soon_threadsafe(started.set)
         assert release.wait(5)
         return {"text": "OK"}
@@ -184,7 +186,8 @@ async def test_whisper_queues_a_second_request(monkeypatch):
     release = threading.Event()
     loop = asyncio.get_running_loop()
 
-    def decode(pcm, vad):
+    def decode(pcm, vad, language):
+        assert language is None
         loop.call_soon_threadsafe(started.set)
         assert release.wait(5)
         return {"text": "OK"}
