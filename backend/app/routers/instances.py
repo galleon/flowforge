@@ -35,11 +35,11 @@ async def _issues(db: AsyncSession, inst: Instance) -> tuple[int | None, list, d
     if v is None:
         from ..settings_check import SettingIssue
         return version, [SettingIssue("error", f"version {version} does not exist", field="version", hard=True)], None
-    graph = Graph.model_validate(v.graph)
+    graph = Graph.for_execution(v.graph)
     secrets = {n: set(f) for n, f in (inst.secrets_enc or {}).items()}
     issues = check_settings(graph, await service_infos(db, graph), inst.params or {}, inst.config or {},
                             secrets, version=version, params_required=False)
-    return version, issues, v.graph
+    return version, issues, {**v.graph, "chat_experience": graph.chat_experience}
 
 
 async def _out(db: AsyncSession, inst: Instance, user: User) -> InstanceOut:
@@ -174,10 +174,10 @@ async def update_instance(instance_id: uuid.UUID, body: InstanceUpdate, db: Asyn
         inst.chat_enabled = body.chat_enabled
     if body.chat_settings is not None:
         cfg = get_settings()
-        for name, bindings in [(body.chat_settings.tts_binding, cfg.tts_bindings),
-                               (body.chat_settings.stt_binding, cfg.stt_bindings)]:
-            if name is not None and name not in bindings:
-                raise HTTPException(422, "Unknown chat service binding")
+        for field, bindings in [("tts_binding", cfg.tts_bindings), ("stt_binding", cfg.stt_bindings)]:
+            name = getattr(body.chat_settings, field)
+            if name is not None and name != (inst.chat_settings or {}).get(field) and name not in bindings:
+                raise HTTPException(422, f"Unknown chat service binding for {field}")
         inst.chat_settings = body.chat_settings.model_dump(exclude_none=True)
     if body.config is not None:
         inst.config = _clean(body.config)

@@ -68,7 +68,7 @@ async def run_out(db: AsyncSession, r: Run) -> RunOut:
     base = summary(r)
     base["usage"] = usage_mod.summarize(e for es in entries.values() for e in es)  # live, not only once finished
     return RunOut(**base, params=r.params, config=r.config or {}, secrets=secrets,
-                  outputs=r.outputs, error=r.error, graph=Graph.model_validate(graph),
+                  outputs=r.outputs, error=r.error, graph=Graph.for_execution(graph),
                   nodes=nodes)
 
 

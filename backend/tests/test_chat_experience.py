@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import os
@@ -27,6 +28,16 @@ def test_presentation_contract():
     assert speech.effective({"default_mode": "Voice"}, {"chat_experience": PROFILE}).experience.default_mode == "Avatar"
 
 
+def test_incompatible_stored_profile_disables_speech():
+    raw = {"chat_experience": {**PROFILE, "future": True}}
+    with pytest.raises(ValidationError):
+        Graph.model_validate(raw)
+    assert Graph.for_execution(raw).chat_experience.modes == ["Text"]
+    effective = speech.effective({"multimodal": {"enabled": True, "microphone": True}}, raw)
+    assert not effective.enabled and not effective.microphone
+    assert raw["chat_experience"]["future"]
+
+
 async def test_profile_version_and_stream(api, engine, monkeypatch):
     h = await login(api)
     (stats,) = await services(api, h, "text-stats")
@@ -44,6 +55,12 @@ async def test_profile_version_and_stream(api, engine, monkeypatch):
     settings = {"default_mode": "Text", "tts_binding": "local"}
     inst = (await api.put(path, headers=h, json={"chat_enabled": True, "chat_settings": settings})).json()
     assert inst["chat_experience"]["default_mode"] == "Avatar"
+    with monkeypatch.context() as removed:
+        removed.setattr(cfg, "tts_bindings", {})
+        update = {"chat_settings": {**settings, "title": "New title"}}
+        assert (await api.put(path, headers=h, json=update)).status_code == 200
+        update["chat_settings"]["tts_binding"] = "other"
+        assert (await api.put(path, headers=h, json=update)).status_code == 422
     listed = (await api.get("/api/assistants", headers=h)).json()[0]
     assert listed["multimodal"]["experience"]["default_mode"] == "Text"
     assert listed["multimodal"]["microphone"] is False
@@ -72,6 +89,26 @@ async def test_profile_version_and_stream(api, engine, monkeypatch):
     endpoint = url + "/messages/" + reply["id"] + "/speech?progressive=true"
     assert (await api.post(endpoint)).status_code == 404
     monkeypatch.setattr(router, "PER_CONVERSATION", (1, 600))
+    quota = "speech:" + visitor["id"]
+    with monkeypatch.context() as stalled:
+        entered = asyncio.Event()
+
+        async def wait():
+            entered.set()
+            await asyncio.Event().wait()
+
+        stalled.setattr(speech.slots, "acquire", wait)
+        pending = asyncio.create_task(api.post(endpoint, headers=auth))
+        await asyncio.wait_for(entered.wait(), 3)
+        assert router._inflight[quota] == 1
+        assert (await api.post(endpoint, headers=auth)).status_code == 429
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert quota not in router._inflight
+        stalled.setattr(router, "SPEECH_ACQUIRE_TIMEOUT", 0.01)
+        assert (await api.post(endpoint, headers=auth)).status_code == 429
+        assert quota not in router._inflight
     res = await api.post(endpoint, headers=auth)
     assert res.headers["x-accel-buffering"] == "no" and "no-store" in res.headers["cache-control"]
     records = [json.loads(line) for line in res.text.splitlines()]
@@ -94,7 +131,6 @@ async def test_profile_version_and_stream(api, engine, monkeypatch):
 
 
 async def test_progressive_errors_and_cancellation(monkeypatch):
-    import asyncio
     import httpx
 
     provider = AsyncMock()
@@ -121,9 +157,23 @@ async def test_progressive_errors_and_cancellation(monkeypatch):
         await response({"type": "http", "asgi": {"spec_version": "2.4"}}, AsyncMock(), cancel)
     assert not speech.slots.locked() and quota not in router._inflight
 
+    async def stalled_send(event):
+        if event["type"] == "http.response.body":
+            await asyncio.Event().wait()
 
+    monkeypatch.setattr(router, "SPEECH_STREAM_TIMEOUT", 0.02)
+    provider.synthesize.side_effect = [b"audio"]
+    await speech.slots.acquire()
+    router._inflight[quota] += 1
+    response = router._SpeechStream(quota, text, speech.SpeechSettings(), None)
+    with pytest.raises(TimeoutError):
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, AsyncMock(), stalled_send)
+    assert response.charged and not speech.slots.locked() and quota not in router._inflight
+
+
+@pytest.mark.parametrize("switch", [True, False])
 @pytest.mark.skipif(not os.getenv("TEST_CHAT_UI"), reason="requires built UI and Playwright")
-async def test_authoring_and_default_mode(api, engine, monkeypatch):
+async def test_authoring_and_default_mode(api, engine, monkeypatch, switch):
     from playwright.async_api import async_playwright, expect
 
     h = await login(api)
@@ -156,8 +206,12 @@ async def test_authoring_and_default_mode(api, engine, monkeypatch):
         await page.get_by_label("Avatar", exact=True).uncheck()
         await page.get_by_label("Audio", exact=True).check()
         await page.get_by_label("Start in").select_option("Audio")
+        if switch:
+            await page.get_by_label("Allow mode switching").check()
         async with page.expect_response("**/draft"):
             await page.get_by_role("button", name="Save", exact=True).click()
+        await expect(page.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+        await expect(page.get_by_text("Unsaved changes", exact=True)).to_have_count(0)
         await page.reload()
         await expect(page.get_by_label("Start in")).to_have_value("Audio")
         assert (await api.post(root + "/versions", headers=h, json={})).status_code == 201
@@ -179,13 +233,27 @@ async def test_authoring_and_default_mode(api, engine, monkeypatch):
             await page.goto(ui + url)
             mute = page.get_by_role("button", name="Mute replies", exact=True)
             await expect(mute).to_be_visible()
-            await expect(page.locator(".chat select, .chat details")).to_have_count(0)
+            await expect(page.locator(".chat select")).to_have_count(0)
+            menu = page.locator('summary[aria-label="Chat options"]')
+            if switch:
+                await menu.click()
+                await expect(page.locator(".speech-options button")).to_have_text(["Text", "Audio"])
+                await page.get_by_role("button", name="Text", exact=True).click()
+                await expect(mute).to_have_count(0)
+                await menu.click()
+                await page.get_by_role("button", name="Audio", exact=True).click()
+                await expect(mute).to_be_visible()
+            else:
+                await expect(menu).to_have_count(0)
             await expect(page.get_by_text("Replay", exact=True)).to_have_count(0)
             await expect(page.get_by_role("button", name="Stop speaking")).to_have_count(0)
             await mute.click()
             await page.get_by_role("button", name="Unmute replies").click()
             await expect(mute).to_be_visible()
             await expect(page.locator(".mic-button")).to_have_count(0)
+            if switch and "embed" in url:
+                await page.evaluate("window.postMessage({type:'flowforge-chat:hidden'}, '*')")
+                await expect(mute).to_have_count(0)
         await browser.close()
 
 
@@ -207,3 +275,34 @@ async def test_workflow_microphone_language(api, engine, monkeypatch):
                             headers={**h, "Content-Type": "audio/pcm"}, content=pcm)
     assert result.json() == {"text": "Hello", "language": "en"}
     provider.transcribe.assert_awaited_once_with(pcm, vad=True, language="en")
+
+
+async def test_unknown_published_profile_keeps_text_chat_available(api, engine):
+    from sqlalchemy import select
+    from app import db
+    from app.models import WorkflowVersion
+    from .test_chat import assistant
+
+    h = await login(api)
+    (stats,) = await services(api, h, "text-stats")
+    inst = await assistant(api, h, stats)
+    async with db.SessionLocal() as session:
+        version = (await session.execute(select(WorkflowVersion))).scalar_one()
+        version.graph = {**version.graph, "chat_experience": {**PROFILE, "future": True}}
+        await session.commit()
+
+    info = (await api.get(f"/api/instances/{inst['id']}", headers=h)).json()
+    assert info["chat_experience"]["modes"] == ["Text"]
+    listed = (await api.get("/api/assistants", headers=h)).json()
+    assert not listed[0]["multimodal"]["enabled"]
+    conv = (await api.post("/api/conversations", headers=h, json={"instance_id": inst["id"]})).json()
+    url = f"/api/conversations/{conv['id']}"
+
+    async def read():
+        return (await api.get(url, headers=h)).json()
+
+    assert (await api.post(url + "/messages", headers=h, json={"content": "one two"})).status_code == 200
+    reply = (await answered(read, 2))["messages"][-1]
+    assert reply["content"] == "You wrote 2 words."
+    assert (await api.post(f"{url}/messages/{reply['id']}/speech", headers=h)).status_code == 404
+    assert (await api.post(url + "/transcriptions", headers=h)).status_code == 404

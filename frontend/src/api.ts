@@ -332,7 +332,7 @@ export interface ChatExperience {
   captions: "synchronized" | "immediate";
   microphone: boolean;
   vad: boolean;
-  input_language?: "auto" | "en" | "fr";
+  input_language: "auto" | "en" | "fr";
   speed: number;
   voice: SpeechSettings["voice"];
   avatar_preset: "portrait" | "relaxed";

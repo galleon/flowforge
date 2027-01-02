@@ -1,5 +1,5 @@
 import { AvatarStage } from "./AvatarStage";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { VoiceInput, type VoiceProps } from "./VoiceInput";
 import type { Assistant, Conversation, SpeechMode, SpeechSettings } from "../api";
 import { claimReply, completed, fetchSegments, fetchSpeech, Player, type Visitor } from "./speech";
@@ -8,9 +8,16 @@ export type { SpeechMode };
 export type Caption = { id: string; text: string };
 
 export function useChatMode(assistant?: Assistant) {
-  const [legacy, select] = useState<SpeechMode>("Text");
+  const policy = assistant?.multimodal?.experience;
+  const scope = policy ? assistant?.instance_id : undefined;
+  const [choice, setChoice] = useState<{ scope?: string; mode: SpeechMode }>();
+  const select = useCallback((mode: SpeechMode) => setChoice({ scope, mode }), [scope]);
   const [muted, setMuted] = useState(false);
-  return { selected: assistant?.multimodal?.experience?.default_mode ?? legacy, select, muted, setMuted };
+  const preferred = choice?.scope === scope ? choice?.mode : undefined;
+  const selected = policy
+    ? policy.allow_switch && preferred && policy.modes.includes(preferred) ? preferred : policy.default_mode
+    : preferred ?? "Text";
+  return { selected, select, muted, setMuted };
 }
 
 interface Props {
@@ -80,6 +87,8 @@ export function SpeechPanel({ header, mode: { selected, select, muted, setMuted 
     if (!muted && !hidden.current && mode !== "Text" && id && pendingId.current === id) play(id);
   }, [last?.id, last?.status, mode, muted]);
 
+  const modes = policy ? (policy.allow_switch ? policy.modes : [])
+    : ["Text", "Audio", ...(settings.avatar ? ["Avatar"] : []), ...(settings.microphone ? ["Voice"] : [])];
   const speaking = status === "Speaking";
   const failed = status.startsWith("Audio unavailable");
   const soundLabel = muted ? "Unmute replies" : "Mute replies";
@@ -87,10 +96,10 @@ export function SpeechPanel({ header, mode: { selected, select, muted, setMuted 
     <div className="chat-head">
       {header}
       <div className="speech-actions">
-        {!policy && settings.enabled && <details>
+        {modes.length > 1 && settings.enabled && <details>
           <summary aria-label="Chat options" title="Chat options">•••</summary>
           <div className="speech-options">
-            {["Text", "Audio", ...(settings.avatar ? ["Avatar"] : []), ...(settings.microphone ? ["Voice"] : [])].map(m =>
+            {modes.map(m =>
               <button type="button" className="ghost small" key={m} aria-pressed={mode === m}
                 onClick={e => { select(m as SpeechMode); e.currentTarget.closest("details")?.removeAttribute("open"); }}>{m}</button>)}
           </div>

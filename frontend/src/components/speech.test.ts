@@ -54,7 +54,7 @@ it("reports a provider failure without starting audio", async () => {
   const player = new Player();
   const status = vi.fn();
   await player.play(async () => { throw new Error("offline"); }, status);
-  expect(status).toHaveBeenLastCalledWith(expect.stringContaining("Audio unavailable"));
+  expect(status).toHaveBeenLastCalledWith("Audio unavailable. Please try again later.");
   player.dispose();
 });
 
@@ -150,4 +150,17 @@ it.each(["ready", "timeout", "stop", "failure"])("coordinates cold avatar startu
     expect(start).toHaveBeenCalledTimes(outcome === "stop" ? 0 : 1);
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
+});
+
+it("reserves the permissions hint for blocked audio startup", async () => {
+  vi.stubGlobal("navigator", { userActivation: { hasBeenActive: true } });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("AudioContext", class {
+    state = "suspended";
+    resume = async () => { throw new Error("blocked"); };
+  });
+  const status = vi.fn(), load = vi.fn();
+  await new Player().play(load, status);
+  expect(load).not.toHaveBeenCalled();
+  expect(status).toHaveBeenLastCalledWith(expect.stringContaining("sound permissions"));
 });

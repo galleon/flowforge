@@ -528,6 +528,10 @@ async def public_events(key: str, conversation_id: uuid.UUID, request: Request, 
     return _stream(conversation_id, False, request, alive)
 
 
+SPEECH_STREAM_TIMEOUT = 60
+SPEECH_ACQUIRE_TIMEOUT = 2
+
+
 class _SpeechStream(StreamingResponse):
     """Release the reservation even on disconnect before the first byte."""
     def __init__(self, quota: str, text: str, options: SpeechSettings, binding: str | None):
@@ -538,7 +542,9 @@ class _SpeechStream(StreamingResponse):
 
     async def __call__(self, scope, receive, send):
         try:
-            await super().__call__(scope, receive, send)
+            # Include downstream backpressure, even before the first body byte.
+            async with asyncio.timeout(SPEECH_STREAM_TIMEOUT):
+                await super().__call__(scope, receive, send)
         finally:
             speech.slots.release()
             if not self.charged:
@@ -547,12 +553,10 @@ class _SpeechStream(StreamingResponse):
     async def segments(self, text: str, options: SpeechSettings, binding: str | None):
         parts = speech.phrases(text)
         remaining = speech.MAX_BYTES
-        deadline = asyncio.get_running_loop().time() + 60
         try:
             provider = speech.synthesis(binding)
             for index, phrase in enumerate(parts):
-                async with asyncio.timeout_at(deadline):
-                    audio = await provider.synthesize(phrase, options)
+                audio = await provider.synthesize(phrase, options)
                 remaining -= len(audio)
                 if not audio or remaining < 0:
                     raise ValueError("invalid speech size")
@@ -586,11 +590,18 @@ async def _speech(db: AsyncSession, conv: Conversation, message_id: uuid.UUID, p
     # Check and reserve without yielding. Only successful replies enter the
     # rolling window, and cancellation must release the reservation too.
     _limit(quota, PER_CONVERSATION, "spoken replies", record=False)
-    if progressive:
-        await speech.slots.acquire()
-        _inflight[quota] += 1
-        return _SpeechStream(quota, text, options, binding)
     _inflight[quota] += 1
+    if progressive:
+        try:
+            stream = _SpeechStream(quota, text, options, binding)
+            async with asyncio.timeout(SPEECH_ACQUIRE_TIMEOUT):
+                await speech.slots.acquire()
+        except BaseException as exc:
+            _release_quota(quota)
+            if isinstance(exc, TimeoutError):
+                raise HTTPException(429, "speech busy") from None
+            raise
+        return stream
     try:
         async with speech.slots, asyncio.timeout(60):
             audio = await speech.synthesis(binding).synthesize(text, options)

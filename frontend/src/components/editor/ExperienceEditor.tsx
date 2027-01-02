@@ -4,7 +4,7 @@ import type { ChatExperience, SpeechMode } from "../../api";
 
 const initial: ChatExperience = {
   modes: ["Text"], default_mode: "Text", allow_switch: false, captions: "synchronized",
-  microphone: false, vad: true, voice: "af_heart", speed: 1, avatar_preset: "portrait",
+  microphone: false, input_language: "auto", vad: true, voice: "af_heart", speed: 1, avatar_preset: "portrait",
 };
 const choices: SpeechMode[] = ["Text", "Audio", "Avatar", "Voice"];
 
@@ -33,6 +33,8 @@ export function ExperienceEditor({ value, change, readOnly }: {
             {value.modes.map(m => <option key={m}>{m}</option>)}
           </select>
         </label>
+        {value.modes.length > 1 && <label><input type="checkbox" checked={value.allow_switch}
+          onChange={e => update({ allow_switch: e.target.checked })} /> Allow mode switching</label>}
         <label><input type="checkbox" checked={value.microphone} disabled={value.modes.includes("Voice")}
           onChange={e => update({ microphone: e.target.checked })} /> Enable push-to-talk</label>
         {value.microphone && <label>Spoken language

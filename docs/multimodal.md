@@ -21,7 +21,8 @@ the named services, and use **Test services** before turning on chat. This check
 health without sending conversation content. Use **Open in Chat** for an end-to-end preview.
 The instance may start in another mode allowed by that version. A stale override is
 ignored when it is outside the published choices. Launching the visitor page and embedded
-widget uses the same policy. Reload open tabs after a deployment change. The graph still accepts the legacy `allow_switch` field for compatibility. The chat UI ignores it.
+widget uses the same policy. Reload open tabs after a deployment change. Enable **Allow mode switching** to show the permitted modes under **Chat options** (•••).
+New editor profiles leave this off. A single permitted mode never shows a menu.
 
 For example, the following optional top-level workflow graph field starts the local
 avatar without a microphone. Both presets use the same character. Portrait frames the

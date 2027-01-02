@@ -125,9 +125,11 @@ export class Player {
       performance.clearMeasures(name);
       performance.measure(name, { start: requested });
     };
+    let startingAudio = false;
     status("Preparing audio");
     try {
       const ctx = this.audio();
+      startingAudio = ctx.state !== "running";
       if (ctx.state !== "running" && !navigator.userActivation?.hasBeenActive) throw new Error();
       if (ctx.state === "running") await ctx.resume();
       else {
@@ -139,6 +141,7 @@ export class Player {
         } finally { clearTimeout(timeout); }
       }
       signal.throwIfAborted();
+      startingAudio = false;
       timing("request");
       const parts = decoded(ctx, load, signal);
       let current = await parts.next();
@@ -222,7 +225,7 @@ export class Player {
     } catch {
       if (!signal.aborted) {
         this.stop();
-        status("Audio unavailable. Check your browser sound permissions.");
+        status(startingAudio ? "Audio unavailable. Check your browser sound permissions." : "Audio unavailable. Please try again later.");
       }
     }
   }

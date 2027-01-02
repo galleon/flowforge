@@ -76,6 +76,10 @@ class Edge(BaseModel):
 class Graph(BaseModel):
     chat_experience: ChatExperience | None = None
 
+    @classmethod
+    def for_execution(cls, raw: dict):
+        return cls.model_validate({**raw, "chat_experience": ChatExperience.stored(raw.get("chat_experience"))})
+
     @model_serializer(mode="wrap")
     def serialize(self, handler):
         # Keep legacy draft/version equality and exported graph shape.

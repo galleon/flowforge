@@ -25,11 +25,10 @@ def stored_settings(data) -> SpeechSettings | None:
 
 
 def effective(settings: dict, graph: dict | None) -> EffectiveSpeech | None:
-    raw = (graph or {}).get("chat_experience")
-    if raw is None:
+    profile = ChatExperience.stored((graph or {}).get("chat_experience"))
+    if profile is None:
         legacy = stored_settings(settings.get("multimodal"))
         return EffectiveSpeech(**legacy.model_dump()) if legacy else None
-    profile = ChatExperience.model_validate(raw)
     if settings.get("default_mode") in profile.modes:
         profile.default_mode = settings["default_mode"]
     return EffectiveSpeech(enabled=any(m != "Text" for m in profile.modes), avatar="Avatar" in profile.modes,

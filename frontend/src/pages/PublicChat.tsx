@@ -25,7 +25,7 @@ export function PublicChat() {
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [embed]);
+  }, [embed, setMode]);
   const store = `ffchat:${key}`;
   const [unavailable, setUnavailable] = useState(false);
   const [saved, setSaved] = useState<{ id: string; token: string } | null>(() => read(store));
